@@ -18186,11 +18186,13 @@ class WebDesignCodexLaunchModeEndpointTests(unittest.TestCase):
                 "owner_authorization_phrase",
                 "keep_running_on_window_observed",
                 "reuse_existing_window_if_present",
+                "prepare_keychain",
                 "agent_runtime_context",
             },
         )
         self.assertTrue(kwargs["keep_running_on_window_observed"])
         self.assertFalse(kwargs["reuse_existing_window_if_present"])
+        self.assertIs(kwargs["prepare_keychain"], False)
         self.assertEqual(kwargs["endpoint"], "http://127.0.0.1:9543/v1")
         self.assertEqual(kwargs["model"], "wbp-deepseek-v4-pro-max")
         self.assertEqual(

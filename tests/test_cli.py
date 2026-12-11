@@ -3105,8 +3105,8 @@ class CliTests(unittest.TestCase):
         )
         result = subprocess.run(
             [str(launcher_path), "--smoke-installer-init-json"],
-            cwd=ROOT,
-            env=self.env(),
+            cwd=output_dir,
+            env={key: value for key, value in self.env().items() if key != "PYTHONPATH"},
             text=True,
             capture_output=True,
             check=False,

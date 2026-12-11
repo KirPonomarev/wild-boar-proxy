@@ -289,6 +289,7 @@ EXPERIMENTAL_PACKAGE_EXCLUDED_STEM_TOKENS = {
     "token",
 }
 EXPERIMENTAL_PACKAGE_SOURCE_TOKEN_ALLOWED_PATHS = {
+    "wild_boar_proxy/custom_codex_auth_session_readiness.py",
     "wild_boar_proxy/review_bridge_session_store.py",
     "wild_boar_proxy/state_temp_prefix.py",
     "wild_boar_proxy/token_command.py",
@@ -6467,7 +6468,10 @@ def get_experimental_package_source_root() -> Path:
 def is_experimental_package_root_file_allowed(relative_path: Path) -> bool:
     return (
         len(relative_path.parts) == 1
-        and relative_path.suffix.lower() in EXPERIMENTAL_PACKAGE_ALLOWED_ROOT_SUFFIXES
+        and (
+            relative_path.suffix.lower() in EXPERIMENTAL_PACKAGE_ALLOWED_ROOT_SUFFIXES
+            or relative_path.name == "wbp_codex_auth_command.py"
+        )
     )
 
 

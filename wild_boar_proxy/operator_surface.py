@@ -3311,6 +3311,12 @@ class HybridOpenAICompatAdapter:
         path: str,
         headers: dict[str, str],
     ) -> tuple[int, dict[str, str], bytes]:
+        if self.forced_route_model_id in self._route_model_ids:
+            payload = {
+                "object": "list",
+                "data": [{"id": self.forced_route_model_id, "object": "model"}],
+            }
+            return 200, {"Content-Type": "application/json"}, json.dumps(payload).encode("utf-8")
         status, response_headers, response_body = self._forward_downstream(
             method="GET",
             path=path,

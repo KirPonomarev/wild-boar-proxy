@@ -126,10 +126,10 @@ class ApiTransportAdapter:
     ) -> None:
         self.external_models_dir = Path(
             external_models_dir
-            or ExternalModelsPaths().external_models_dir
+            or ExternalModelsPaths.from_env().root_dir
         )
         self.routes_file = Path(
-            routes_file or ExternalModelsPaths(external_models_dir=self.external_models_dir).routes_file
+            routes_file or self._external_models_paths().routes_file
         )
         self.managed_dir = Path(managed_dir) if managed_dir else None
         self._sessions: dict[str, str] = {}  # binding_id -> transport_session_id
@@ -249,7 +249,7 @@ class ApiTransportAdapter:
             return True, "route_auth_none"
         try:
             status = external_credentials.credential_status(
-                self.external_models_dir,
+                self._external_models_paths(),
                 provider=provider_id,
             )
         except Exception:  # noqa: BLE001 - presence probe must never crash

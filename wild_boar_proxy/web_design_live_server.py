@@ -3266,6 +3266,8 @@ class _CustomNativeFileBridgeWorker:
 
 
 def _custom_native_file_bridge_root() -> Path:
+    if managed_dir := os.environ.get("WBP_OWNER_MANAGED_DIR"):
+        return Path(managed_dir).expanduser().resolve() / "wbp-file-bridge"
     return ROOT / ".tmp" / "wbp-file-bridge"
 
 
@@ -7633,6 +7635,23 @@ def _server_owned_api_route_spec(runner: CommandRunner) -> dict[str, Any]:
     source = env if isinstance(env, dict) else os.environ
     route_id = _server_owned_api_route_id(runner) or "wbp-web-primary-openrouter"
     provider = str(source.get("WBP_SERVER_OWNED_API_ROUTE_PROVIDER") or "openrouter")
+    if provider == "deepseek":
+        from .deepseek_route_profile import build_deepseek_route_definition
+
+        route = build_deepseek_route_definition(route_id=route_id, enabled=True)
+        overrides = {
+            "display_name": "DISPLAY_NAME",
+            "base_url": "BASE_URL",
+            "endpoint_path": "ENDPOINT_PATH",
+            "upstream_model": "MODEL",
+            "cost_class": "COST_CLASS",
+        }
+        for field, suffix in overrides.items():
+            if value := source.get("WBP_SERVER_OWNED_API_ROUTE_" + suffix):
+                route[field] = value
+        if secret_ref := source.get("WBP_SERVER_OWNED_API_ROUTE_SECRET_REF"):
+            route["auth"]["secret_ref"] = secret_ref
+        return route
     display_name = str(source.get("WBP_SERVER_OWNED_API_ROUTE_DISPLAY_NAME") or "OpenRouter primary")
     base_url = str(source.get("WBP_SERVER_OWNED_API_ROUTE_BASE_URL") or "https://openrouter.ai/api/v1")
     endpoint_path = str(source.get("WBP_SERVER_OWNED_API_ROUTE_ENDPOINT_PATH") or "/chat/completions")
@@ -12605,6 +12624,7 @@ def _launch_custom_native_codex_packet(
         ),
         keep_running_on_window_observed=True,
         reuse_existing_window_if_present=not bool(route_record),
+        **({"prepare_keychain": False} if execution_mode == "api_only" else {}),
         agent_runtime_context=_custom_native_agent_runtime_context(
             execution_packet=execution_packet,
             launch_model_id=model_id,
@@ -17267,11 +17287,10 @@ def build_handler(
         )
         if packet.get("status") != "ok":
             return {}
-        return {
+        document = {
             key: packet.get(key)
             for key in (
                 "schema_version",
-                "packet_kind",
                 "registry_revision",
                 "actors",
                 "slot_bindings",
@@ -17279,6 +17298,8 @@ def build_handler(
                 "agent_bindings",
             )
         }
+        document["packet_kind"] = actor_registry.ACTOR_REGISTRY_PACKET_KIND
+        return document
 
     handler_workflow_control_state = workflow_control_state or web_workflow_control.WorkflowControlState(
         registry_loader=_load_workflow_actor_registry,

@@ -4859,6 +4859,8 @@ def launch_native_candidate(
             ACTIVE_PROJECT_ROOT_ENV: str(repo_root.resolve(strict=False)),
         }
     )
+    if external_models_dir := os.environ.get("WBP_EXTERNAL_MODELS_DIR"):
+        env["WBP_EXTERNAL_MODELS_DIR"] = external_models_dir
     stdout_handle = layout.launcher_stdout.open("w", encoding="utf-8")
     stderr_handle = layout.launcher_stderr.open("w", encoding="utf-8")
     process = subprocess.Popen(
