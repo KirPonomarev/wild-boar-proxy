@@ -11348,6 +11348,125 @@ class WebDesignLiveServerTests(unittest.TestCase):
             ],
         )
 
+    def test_workflow_only_provider_actions_use_configured_route_in_legacy_registry(self) -> None:
+        route_id = "wbp-deepseek-chat"
+        external_models_dir = Path("/tmp/wbp-workflow-test/external-models")
+        route_spec_path = external_models_dir / "server-owned-route-specs" / f"{route_id}.json"
+        snapshot_calls = [
+            ("external-models", "status", "--json"),
+            ("external-models", "models", "--json"),
+            ("external-models", "routes", "list", "--json"),
+        ]
+        credential_call = (
+            "external-models", "credentials", "status", "--provider", "deepseek", "--json"
+        )
+        add_call = ("external-models", "routes", "add", "--file", str(route_spec_path), "--json")
+        validate_call = ("external-models", "routes", "validate", "--route", route_id, "--json")
+        payloads = live_payloads()  # The existing API registry contains an enabled OpenRouter route.
+        payloads[credential_call] = credential_status_packet(
+            present=True,
+            provider="deepseek",
+            credential_ref="DEEPSEEK_API_KEY",
+        )
+        payloads[add_call] = command_packet(data={"route_id": route_id})
+        payloads[validate_call] = command_packet(data={"route_id": route_id})
+        runner = MappingRunner(payloads)
+        runner._env = {
+            "WBP_SERVER_OWNED_API_ROUTE_ID": route_id,
+            "WBP_SERVER_OWNED_API_ROUTE_PROVIDER": "deepseek",
+            "WBP_EXTERNAL_MODELS_DIR": str(external_models_dir),
+        }
+
+        with mock.patch.object(live_server, "_write_server_owned_api_route_spec") as write_spec:
+            credential = run_ui_action(
+                runner, {"ui_action": "api_route_credential_check"}, configured_api_route_only=True
+            )
+            connect = run_ui_action(
+                runner, {"ui_action": "api_route_connect"}, configured_api_route_only=True
+            )
+
+        for result in (credential, connect):
+            self.assertEqual(result["status"], "ok", result)
+            self.assertEqual(result["result"]["data"]["credential_provider"], "deepseek")
+            self.assertEqual(result["result"]["data"]["credential_ref"], "DEEPSEEK_API_KEY")
+        self.assertEqual(connect["result"]["data"]["route_id"], route_id)
+        self.assertEqual(connect["result"]["data"]["api_route_connect_phase"], "created_and_validated")
+        self.assertEqual(
+            runner.calls,
+            [*snapshot_calls, credential_call, *snapshot_calls, credential_call, add_call, validate_call],
+        )
+        write_spec.assert_called_once()
+        written_path, written_spec = write_spec.call_args.args
+        self.assertEqual(written_path, route_spec_path)
+        self.assertEqual(written_spec["route_id"], route_id)
+        self.assertEqual(written_spec["provider"], "deepseek")
+        self.assertEqual(written_spec["upstream_model"], "deepseek-flash")
+
+    def test_workflow_only_connect_checks_existing_configured_route(self) -> None:
+        route_id = "wbp-deepseek-chat"
+        credential_call = (
+            "external-models", "credentials", "status", "--provider", "deepseek", "--json"
+        )
+        validate_call = ("external-models", "routes", "validate", "--route", route_id, "--json")
+        cases = (
+            ("deepseek", "deepseek-flash", "OK"),
+            ("deepseek", None, "OK"),
+            ("openrouter", "deepseek-flash", "UI_CONFIGURED_API_ROUTE_PROVIDER_MISMATCH"),
+            ("deepseek", "deepseek-v4-pro", "UI_CONFIGURED_API_ROUTE_MODEL_MISMATCH"),
+        )
+        for provider, model, machine_error_code in cases:
+            with self.subTest(provider=provider, model=model):
+                runner = MappingRunner({
+                    credential_call: credential_status_packet(
+                        present=True, provider="deepseek", credential_ref="DEEPSEEK_API_KEY"
+                    ),
+                    validate_call: command_packet(data={"route_id": route_id}),
+                })
+                runner._env = {
+                    "WBP_SERVER_OWNED_API_ROUTE_ID": route_id,
+                    "WBP_SERVER_OWNED_API_ROUTE_PROVIDER": "deepseek",
+                }
+                snapshot = {
+                    "status": "ok",
+                    "source": "api_connections_readonly",
+                    "primary_truth_ok": True,
+                    "routes": [
+                        {
+                            "route_id": "wbp-deepseek-v4-pro",
+                            "provider": "deepseek",
+                            "upstream_model": "deepseek-v4-pro",
+                            "enabled": True,
+                            "is_primary": True,
+                        },
+                        {
+                            "route_id": route_id,
+                            "provider": provider,
+                            "enabled": True,
+                            **({"upstream_model": model} if model is not None else {}),
+                        },
+                    ],
+                }
+                with (
+                    mock.patch.object(
+                        live_server, "build_api_connections_readonly_snapshot", return_value=snapshot
+                    ),
+                    mock.patch.object(live_server, "_write_server_owned_api_route_spec") as write_spec,
+                ):
+                    result = run_ui_action(
+                        runner, {"ui_action": "api_route_connect"}, configured_api_route_only=True
+                    )
+
+                write_spec.assert_not_called()
+                self.assertEqual(result["result"]["machine_error_code"], machine_error_code)
+                if machine_error_code == "OK":
+                    self.assertEqual(result["status"], "ok", result)
+                    self.assertEqual(result["result"]["data"]["route_id"], route_id)
+                    self.assertEqual(result["result"]["data"]["api_route_connect_phase"], "adopted_existing_route")
+                    self.assertEqual(runner.calls, [credential_call, validate_call])
+                else:
+                    self.assertEqual(result["status"], "integration_failure", result)
+                    self.assertEqual(runner.calls, [])
+
     def test_api_route_connect_prefers_primary_route_snapshot_provider(self) -> None:
         payloads = live_payloads()
         payloads[("external-models", "models", "--json")] = command_packet(

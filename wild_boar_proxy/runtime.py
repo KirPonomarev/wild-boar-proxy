@@ -6667,12 +6667,14 @@ def probe_runtime_tk_support(runtime_executable: Path) -> dict[str, Any]:
     }
 
 
-def render_launchable_package_info_plist(*, workflow_release: bool = False) -> str:
+def render_launchable_package_info_plist(
+    *, workflow_release: bool = False, release_version: str | None = None
+) -> str:
     if workflow_release:
         from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
 
         identifier_suffix = "workflow"
-        version = WORKFLOW_DESKTOP_RELEASE_VERSION
+        version = release_version or WORKFLOW_DESKTOP_RELEASE_VERSION
     else:
         identifier_suffix = "experimental"
         version = "0.0-experimental"
@@ -7389,9 +7391,12 @@ def _run_package_launchable_verify_impl(
         violating_entries.append(f"Contents/MacOS/{LAUNCHABLE_PACKAGE_EXECUTABLE_NAME}")
     is_workflow_release = metadata.get("workflow_release") is True
     if workflow_release or is_workflow_release:
-        from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
-
-        if not is_workflow_release or metadata.get("version") != WORKFLOW_DESKTOP_RELEASE_VERSION:
+        version = metadata.get("version")
+        version_valid = (
+            isinstance(version, str)
+            and re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", version) is not None
+        )
+        if not is_workflow_release or not version_valid:
             violating_entries.append("workflow-release metadata")
         if executable_path.is_file() and not executable_path.is_symlink() and (
             not Path(runtime_executable).is_absolute()
@@ -7399,9 +7404,9 @@ def _run_package_launchable_verify_impl(
             != render_launchable_package_launcher_script(Path(runtime_executable), workflow_release=True) + "\n"
         ):
             violating_entries.append("workflow-release launcher")
-        if plist_path.is_file() and not plist_path.is_symlink() and (
+        if version_valid and plist_path.is_file() and not plist_path.is_symlink() and (
             plist_path.read_text(encoding="utf-8", errors="replace")
-            != render_launchable_package_info_plist(workflow_release=True).rstrip("\n") + "\n"
+            != render_launchable_package_info_plist(workflow_release=True, release_version=version).rstrip("\n") + "\n"
         ):
             violating_entries.append("workflow-release Info.plist")
     if violating_entries:

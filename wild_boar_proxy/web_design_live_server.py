@@ -227,6 +227,7 @@ from wild_boar_proxy.web_token import (
     delete_web_token,
     web_post_csrf_valid,
     web_post_token_valid,
+    workflow_panel_proof,
 )
 from wild_boar_proxy.operator_surface import (
     DEFAULT_ENDPOINT,
@@ -16809,6 +16810,7 @@ def run_ui_action(
     native_operator_status: dict[str, Any] | None = None,
     native_api_snapshot: dict[str, Any] | None = None,
     legacy_import_token_store: LegacyImportTokenStore | None = None,
+    configured_api_route_only: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(payload, dict):
         return _blocked_action("unknown", "Payload UI-действия должен быть объектом.")
@@ -17006,10 +17008,13 @@ def run_ui_action(
         return _run_account_login_complete_action(runner, structured_args or {})
     if ui_action == "account_login_cancel":
         return _run_account_login_cancel_action(runner, structured_args or {})
-    if ui_action == "api_route_credential_check":
-        return _run_api_route_credential_check_action(runner)
-    if ui_action == "api_route_connect":
-        return _run_api_route_connect_action(runner, launch_copy_contract)
+    if ui_action in {"api_route_credential_check", "api_route_connect"}:
+        configured_route = _server_owned_api_route_spec(runner) if configured_api_route_only else None
+        if ui_action == "api_route_credential_check":
+            return _run_api_route_credential_check_action(runner, configured_route=configured_route)
+        return _run_api_route_connect_action(
+            runner, launch_copy_contract, configured_route=configured_route
+        )
     if ui_action == "quick_start_check_all":
         return _run_quick_start_check_all_action(runner)
     if ui_action == "launch_custom_client_native":
@@ -18566,11 +18571,14 @@ def build_handler(
         def _handle_get_api_actions(self, request_path: str) -> None:
             if workflow_only:
                 metadata = ui_action_metadata(action_phase=action_phase)
+                query_key, _, nonce = urlparse(request_path).query.partition("=")
+                proof = workflow_panel_proof(handler_web_token_state.token, nonce) if query_key == "reopen_nonce" else ""
                 self._send_json({
                     "schema_version": 1,
                     "status": "ok",
                     "source": "ui_action_metadata",
                     "action_phase": "workflow_only",
+                    **({"reopen_proof": proof} if proof else {}),
                     "actions": {
                         name: action
                         for name, action in metadata["actions"].items()
@@ -19316,6 +19324,7 @@ def build_handler(
                 payload,
                 action_phase=action_phase,
                 owner_authorized=codex_custom_live_prompt_authorized,
+                configured_api_route_only=True,
             ))
 
         def _admit_workflow_only_route(self, method: str, path: str) -> None:
@@ -22961,13 +22970,21 @@ def _run_deepseek_v4_pro_reasoning_route_set_connect(
     return _ui_action_response_from_result("api_route_connect", result)
 
 
-def _run_api_route_credential_check_action(runner: CommandRunner) -> dict[str, Any]:
+def _run_api_route_credential_check_action(
+    runner: CommandRunner,
+    *,
+    configured_route: dict[str, Any] | None,
+) -> dict[str, Any]:
     api_snapshot_before = build_api_connections_readonly_snapshot(runner)
     preflight = _api_route_connect_preflight(api_snapshot_before)
     if preflight["status"] != "admitted":
         return _api_route_connect_preflight_denied("api_route_credential_check", preflight)
-    provider = _api_route_provider_from_snapshot(api_snapshot_before, runner)
-    credential_ref = _api_route_secret_ref_from_snapshot(api_snapshot_before, runner)
+    if configured_route is not None:
+        provider = str(configured_route["provider"])
+        credential_ref = str(configured_route["auth"]["secret_ref"])
+    else:
+        provider = _api_route_provider_from_snapshot(api_snapshot_before, runner)
+        credential_ref = _api_route_secret_ref_from_snapshot(api_snapshot_before, runner)
 
     credential_status_result = execute_command(
         runner,
@@ -23032,13 +23049,53 @@ def _run_api_route_credential_check_action(runner: CommandRunner) -> dict[str, A
 def _run_api_route_connect_action(
     runner: CommandRunner,
     launch_copy_contract: LaunchCopyContract | None,
+    *,
+    configured_route: dict[str, Any] | None,
 ) -> dict[str, Any]:
     api_snapshot_before = build_api_connections_readonly_snapshot(runner)
     preflight = _api_route_connect_preflight(api_snapshot_before)
     if preflight["status"] != "admitted":
         return _api_route_connect_preflight_denied("api_route_connect", preflight)
-    provider = _api_route_provider_from_snapshot(api_snapshot_before, runner)
-    credential_ref = _api_route_secret_ref_from_snapshot(api_snapshot_before, runner)
+    if configured_route is not None:
+        route_id = str(configured_route["route_id"])
+        provider = str(configured_route["provider"])
+        credential_ref = str(configured_route["auth"]["secret_ref"])
+        existing_route = next(
+            (
+                route for route in api_snapshot_before["routes"]
+                if _route_id_from_route(route) == route_id
+            ),
+            None,
+        )
+        if existing_route is not None:
+            configured_model = configured_route["upstream_model"]
+            existing_model = existing_route.get("upstream_model")
+            mismatch = None
+            if existing_route.get("provider") != provider:
+                mismatch = (
+                    "UI_CONFIGURED_API_ROUTE_PROVIDER_MISMATCH",
+                    f"Для маршрута {route_id} требуется провайдер {provider}.",
+                )
+            elif existing_model and existing_model != configured_model:
+                mismatch = (
+                    "UI_CONFIGURED_API_ROUTE_MODEL_MISMATCH",
+                    f"Для маршрута {route_id} требуется модель {configured_model}.",
+                )
+            if mismatch is not None:
+                machine_error_code, reason = mismatch
+                return _api_route_connect_preflight_denied(
+                    "api_route_connect",
+                    {
+                        **preflight,
+                        "status": "denied",
+                        "machine_error_code": machine_error_code,
+                        "reason": reason,
+                    },
+                )
+    else:
+        provider = _api_route_provider_from_snapshot(api_snapshot_before, runner)
+        credential_ref = _api_route_secret_ref_from_snapshot(api_snapshot_before, runner)
+        existing_route = _primary_api_route_from_snapshot(api_snapshot_before)
 
     (
         credential_status_result,
@@ -23066,21 +23123,21 @@ def _run_api_route_connect_action(
         )
         return _ui_action_response_from_result("api_route_connect", result)
 
-    deepseek_reasoning_route_set = _run_deepseek_v4_pro_reasoning_route_set_connect(
-        runner,
-        launch_copy_contract,
-        api_snapshot_before=api_snapshot_before,
-        preflight=preflight,
-        provider=provider,
-        credential_ref=credential_ref,
-        credential_status_result=credential_status_result,
-        credential_admit_result=credential_admit_result,
-        credential_phase=credential_phase,
-    )
-    if deepseek_reasoning_route_set is not None:
-        return deepseek_reasoning_route_set
+    if configured_route is None:
+        deepseek_reasoning_route_set = _run_deepseek_v4_pro_reasoning_route_set_connect(
+            runner,
+            launch_copy_contract,
+            api_snapshot_before=api_snapshot_before,
+            preflight=preflight,
+            provider=provider,
+            credential_ref=credential_ref,
+            credential_status_result=credential_status_result,
+            credential_admit_result=credential_admit_result,
+            credential_phase=credential_phase,
+        )
+        if deepseek_reasoning_route_set is not None:
+            return deepseek_reasoning_route_set
 
-    existing_route = _primary_api_route_from_snapshot(api_snapshot_before)
     if existing_route is not None:
         route_id = _route_id_from_route(existing_route)
         validate_result = execute_command(
@@ -23108,7 +23165,7 @@ def _run_api_route_connect_action(
         )
         return _ui_action_response_from_result("api_route_connect", result)
 
-    route_spec = _server_owned_api_route_spec(runner)
+    route_spec = configured_route or _server_owned_api_route_spec(runner)
     route_id = str(route_spec["route_id"])
     route_spec_path = _server_owned_api_route_spec_path(
         runner,

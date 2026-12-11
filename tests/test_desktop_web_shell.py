@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import socket
 import tempfile
@@ -21,7 +22,7 @@ from wild_boar_proxy.web_design_live_server import (
     OWNER_STANDING_AUTHORIZATION_PHRASE,
     WORKFLOW_ONLY_UI_ACTIONS,
 )
-from wild_boar_proxy.web_token import WEB_TOKEN_FILENAME
+from wild_boar_proxy.web_token import WEB_TOKEN_FILENAME, create_web_token
 
 
 class DesktopWebShellTest(unittest.TestCase):
@@ -456,6 +457,54 @@ class DesktopWebShellTest(unittest.TestCase):
             desktop_web_shell.DESKTOP_WEB_SHELL_BIND_ERROR,
         )
         self.assertFalse((self.managed_dir / WEB_TOKEN_FILENAME).exists())
+
+    def test_workflow_desktop_reopen_keeps_the_existing_panel_and_web_token(self) -> None:
+        server, token = desktop_web_shell.build_desktop_web_shell_server(port=0, workflow_only=True)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+
+        with mock.patch.object(desktop_web_shell.webbrowser, "open") as open_url:
+            code = desktop_web_shell.run_desktop_web_shell(port=server.server_port, workflow_only=True)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(token.token_path.read_text(encoding="utf-8"), token.token)
+        open_url.assert_called_once_with(f"http://127.0.0.1:{server.server_port}/?screen=workflows")
+
+    def test_workflow_desktop_never_reopens_a_listener_with_the_wrong_proof(self) -> None:
+        token = create_web_token(self.managed_dir)
+        requests = []
+
+        class OtherListener(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                requests.append((self.path, self.headers.get("Authorization")))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"action_phase":"workflow_only","reopen_proof":"wrong"}')
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), OtherListener)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+
+        with (
+            mock.patch.object(desktop_web_shell.webbrowser, "open") as open_url,
+            self.assertRaises(desktop_web_shell.DesktopWebShellError) as raised,
+        ):
+            desktop_web_shell.run_desktop_web_shell(port=server.server_port, workflow_only=True)
+
+        self.assertEqual(raised.exception.machine_error_code, desktop_web_shell.DESKTOP_WEB_SHELL_BIND_ERROR)
+        self.assertEqual(token.token_path.read_text(encoding="utf-8"), token.token)
+        self.assertEqual(len(requests), 1)
+        path, authorization = requests[0]
+        self.assertTrue(path.startswith("/api/actions?reopen_nonce="))
+        self.assertNotIn(token.token, path)
+        self.assertIsNone(authorization)
+        open_url.assert_not_called()
 
     def test_smoke_returns_packet_for_fetch_failure(self) -> None:
         with mock.patch.object(

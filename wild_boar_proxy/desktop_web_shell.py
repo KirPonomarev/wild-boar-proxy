@@ -6,11 +6,18 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
+import errno
+import hmac
+import http.client
+from http.server import BaseHTTPRequestHandler
 import ipaddress
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
+import stat
 import sys
 import tempfile
 import threading
@@ -35,6 +42,8 @@ from .web_token import (
     WEB_TOKEN_META_NAME,
     create_web_token,
     delete_web_token,
+    web_token_path,
+    workflow_panel_proof,
 )
 
 NO_PROXY_OPENER = request.build_opener(request.ProxyHandler({}))
@@ -216,34 +225,66 @@ def build_desktop_web_shell_server(
             "Desktop web shell full action phase requires exact owner authorization phrase.",
             machine_error_code="DESKTOP_WEB_SHELL_OWNER_AUTHORIZATION_REQUIRED",
         )
-    web_token_state = create_web_token(RuntimePaths.from_env().managed_dir)
-    launch_copy_contract = _desktop_launch_copy_contract_for_phase(
-        action_phase=action_phase,
-        action_server_port=port,
-    )
+    server = None
     try:
         server = LoopbackThreadingHTTPServer(
-            (admitted_host, port),
-            build_handler(
-                action_phase=action_phase,
-                launch_copy_contract=launch_copy_contract,
-                owner_authorization_phrase=owner_authorization_phrase,
-                web_token_state=web_token_state,
-                workflow_only=workflow_only,
-            ),
+            (admitted_host, port), BaseHTTPRequestHandler, bind_and_activate=False,
         )
+        server.server_bind()
+        server.server_activate()
     except OSError as exc:
-        delete_web_token(web_token_state)
-        _cleanup_desktop_sandbox_root_if_needed(action_phase)
+        if server is not None:
+            server.server_close()
         raise DesktopWebShellError(
             f"Desktop web shell failed to bind {admitted_host}:{port}.",
             machine_error_code=DESKTOP_WEB_SHELL_BIND_ERROR,
         ) from exc
+
+    web_token_state = None
+    try:
+        web_token_state = create_web_token(RuntimePaths.from_env().managed_dir)
+        launch_copy_contract = _desktop_launch_copy_contract_for_phase(
+            action_phase=action_phase,
+            action_server_port=int(server.server_port),
+        )
+        server.RequestHandlerClass = build_handler(
+            action_phase=action_phase,
+            launch_copy_contract=launch_copy_contract,
+            owner_authorization_phrase=owner_authorization_phrase,
+            web_token_state=web_token_state,
+            workflow_only=workflow_only,
+        )
     except Exception:
         delete_web_token(web_token_state)
+        server.server_close()
         _cleanup_desktop_sandbox_root_if_needed(action_phase)
         raise
     return server, web_token_state
+
+
+def _is_running_workflow_panel(host: str, port: int, managed_dir: Path) -> bool:
+    """Prove ownership of the listener without sending its web token."""
+    try:
+        with os.fdopen(os.open(web_token_path(managed_dir), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                return False
+            token = handle.read(128).strip()
+        if not token:
+            return False
+        nonce = secrets.token_urlsafe(24)
+        with closing(http.client.HTTPConnection(host, port, timeout=1.5)) as connection:
+            connection.request("GET", f"/api/actions?reopen_nonce={nonce}")
+            response = connection.getresponse()
+            if response.status != 200:
+                return False
+            packet = json.loads(response.read(65536))
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    if not isinstance(packet, dict) or packet.get("action_phase") != "workflow_only":
+        return False
+    proof = packet.get("reopen_proof")
+    return isinstance(proof, str) and proof.isascii() and hmac.compare_digest(proof, workflow_panel_proof(token, nonce))
 
 
 def build_desktop_web_shell_packet(
@@ -495,8 +536,8 @@ def run_desktop_web_shell_smoke(
     finally:
         server.shutdown()
         thread.join(timeout=5)
-        server.server_close()
         delete_web_token(web_token_state)
+        server.server_close()
         _cleanup_desktop_sandbox_root_if_needed(action_phase)
 
 
@@ -509,13 +550,27 @@ def run_desktop_web_shell(
     owner_authorization_phrase: str | None = None,
     workflow_only: bool = False,
 ) -> int:
-    server, web_token_state = build_desktop_web_shell_server(
-        host=host,
-        port=port,
-        action_phase=action_phase,
-        owner_authorization_phrase=owner_authorization_phrase,
-        workflow_only=workflow_only,
-    )
+    try:
+        server, web_token_state = build_desktop_web_shell_server(
+            host=host,
+            port=port,
+            action_phase=action_phase,
+            owner_authorization_phrase=owner_authorization_phrase,
+            workflow_only=workflow_only,
+        )
+    except DesktopWebShellError as exc:
+        cause = exc.__cause__
+        if not (
+            workflow_only and exc.machine_error_code == DESKTOP_WEB_SHELL_BIND_ERROR
+            and isinstance(cause, OSError) and cause.errno == errno.EADDRINUSE
+            and _is_running_workflow_panel(host, port, RuntimePaths.from_env().managed_dir)
+        ):
+            raise
+        base_url = _base_url(validate_desktop_bind_host(host), port)
+        print(base_url, flush=True)
+        if open_browser:
+            webbrowser.open(f"{base_url}/?screen=workflows")
+        return 0
     base_url = _base_url(validate_desktop_bind_host(host), int(server.server_port))
     print(base_url, flush=True)
     try:
@@ -525,8 +580,8 @@ def run_desktop_web_shell(
     except KeyboardInterrupt:
         return 0
     finally:
-        server.server_close()
         delete_web_token(web_token_state)
+        server.server_close()
         _cleanup_desktop_sandbox_root_if_needed(action_phase)
     return 0
 

@@ -134,7 +134,8 @@ path of the private WBP directory containing `home`, `profile`, and `managed`.
 Set `port` to the local panel's port and `owner_authorization_phrase` to the
 operator's authorization for live dispatch. The provider key stays in the
 existing credential store under `managed`; the build does not package it.
-Copy `WildBoarProxy.app` to Applications and open it. For package smoke
+Copy `WildBoarProxy.app` to Applications and open it. Opening it again reuses
+the running panel for the same deployment. For package smoke
 verification, the executable accepts `--smoke-web-shell-json` and uses an
 isolated temporary deployment.
 
