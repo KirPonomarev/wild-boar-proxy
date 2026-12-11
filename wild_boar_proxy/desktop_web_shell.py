@@ -196,6 +196,7 @@ def build_desktop_web_shell_server(
     port: int = DESKTOP_WEB_SHELL_DEFAULT_PORT,
     action_phase: str = LIVE_READONLY_ACTION_PHASE,
     owner_authorization_phrase: str | None = None,
+    workflow_only: bool = False,
 ) -> tuple[LoopbackThreadingHTTPServer, Any]:
     admitted_host = validate_desktop_bind_host(host)
     if port < 0:
@@ -228,6 +229,7 @@ def build_desktop_web_shell_server(
                 launch_copy_contract=launch_copy_contract,
                 owner_authorization_phrase=owner_authorization_phrase,
                 web_token_state=web_token_state,
+                workflow_only=workflow_only,
             ),
         )
     except OSError as exc:
@@ -256,6 +258,7 @@ def build_desktop_web_shell_packet(
     api_connections_readonly: dict[str, Any],
     action_metadata: dict[str, Any],
     unauthorized_post: dict[str, Any],
+    workflow_only: bool = False,
 ) -> dict[str, Any]:
     unauthorized_payload = unauthorized_post.get("payload")
     if not isinstance(unauthorized_payload, dict):
@@ -279,7 +282,12 @@ def build_desktop_web_shell_packet(
     if not isinstance(api_summary, dict):
         api_summary = {}
     live_readonly_endpoint_ok = "status" in live_readonly
-    accounts_readonly_endpoint_ok = "status" in accounts_readonly
+    accounts_readonly_endpoint_ok = "status" in accounts_readonly and not workflow_only
+    account_boundary_ok = (
+        accounts_readonly.get("machine_error_code") == "WEB_WORKFLOW_ONLY_ROUTE_BLOCKED"
+        if workflow_only
+        else accounts_readonly_endpoint_ok
+    )
     api_connections_readonly_endpoint_ok = "status" in api_connections_readonly
     actions_metadata = action_metadata.get("actions")
     if not isinstance(actions_metadata, dict):
@@ -302,7 +310,7 @@ def build_desktop_web_shell_packet(
         and csrf_meta_present
         and unauthorized_post_rejected
         and live_readonly_endpoint_ok
-        and accounts_readonly_endpoint_ok
+        and account_boundary_ok
         and api_connections_readonly_endpoint_ok
         and isinstance(action_metadata, dict)
         and action_metadata.get("status") == "ok"
@@ -326,6 +334,7 @@ def build_desktop_web_shell_packet(
             "local_only_bind": True,
             "public_bind_allowed": False,
             "action_phase": action_phase,
+            "workflow_only": workflow_only,
             "full_action_phase_admitted_by_desktop_shell": action_phase
             == FULL_ACTION_PHASE,
         },
@@ -341,6 +350,7 @@ def build_desktop_web_shell_packet(
             ),
             "mode_truth_present": isinstance(live_commands.get("mode_get"), dict),
             "accounts_readonly_endpoint_ok": accounts_readonly_endpoint_ok,
+            "account_reads_blocked": workflow_only and account_boundary_ok,
             "accounts_visible_count": accounts_summary.get("visible_count"),
             "accounts_machine_error_code": accounts_summary.get("machine_error_code"),
             "api_connections_readonly_endpoint_ok": api_connections_readonly_endpoint_ok,
@@ -390,6 +400,7 @@ def run_desktop_web_shell_smoke(
     port: int = 0,
     action_phase: str = LIVE_READONLY_ACTION_PHASE,
     owner_authorization_phrase: str | None = None,
+    workflow_only: bool = False,
 ) -> tuple[dict[str, Any], int]:
     try:
         server, web_token_state = build_desktop_web_shell_server(
@@ -397,6 +408,7 @@ def run_desktop_web_shell_smoke(
             port=port,
             action_phase=action_phase,
             owner_authorization_phrase=owner_authorization_phrase,
+            workflow_only=workflow_only,
         )
     except DesktopWebShellError as exc:
         return (
@@ -427,10 +439,16 @@ def run_desktop_web_shell_smoke(
             f"{base_url}/api/live-readonly",
             timeout_seconds=_remaining_smoke_timeout(smoke_deadline),
         )
-        accounts_readonly = _fetch_json(
-            f"{base_url}/api/accounts-readonly",
-            timeout_seconds=_remaining_smoke_timeout(smoke_deadline),
-        )
+        try:
+            accounts_readonly = _fetch_json(
+                f"{base_url}/api/accounts-readonly",
+                timeout_seconds=_remaining_smoke_timeout(smoke_deadline),
+            )
+        except error.HTTPError as exc:
+            if not workflow_only or exc.code != 403:
+                raise
+            with exc:
+                accounts_readonly = json.load(exc)
         api_connections_readonly = _fetch_json(
             f"{base_url}/api/api-connections-readonly",
             timeout_seconds=_remaining_smoke_timeout(smoke_deadline),
@@ -456,6 +474,7 @@ def run_desktop_web_shell_smoke(
             api_connections_readonly=api_connections_readonly,
             action_metadata=action_metadata,
             unauthorized_post=unauthorized_post,
+            workflow_only=workflow_only,
         )
         return packet, 0 if packet["status"] == "ok" else 1
     except Exception as exc:
@@ -488,12 +507,14 @@ def run_desktop_web_shell(
     open_browser: bool = True,
     action_phase: str = LIVE_READONLY_ACTION_PHASE,
     owner_authorization_phrase: str | None = None,
+    workflow_only: bool = False,
 ) -> int:
     server, web_token_state = build_desktop_web_shell_server(
         host=host,
         port=port,
         action_phase=action_phase,
         owner_authorization_phrase=owner_authorization_phrase,
+        workflow_only=workflow_only,
     )
     base_url = _base_url(validate_desktop_bind_host(host), int(server.server_port))
     print(base_url, flush=True)
@@ -522,13 +543,20 @@ def main(argv: list[str] | None = None) -> int:
         choices=DESKTOP_WEB_SHELL_ACTION_PHASES,
     )
     parser.add_argument("--owner-authorization-phrase", default=None)
+    parser.add_argument(
+        "--workflow-only",
+        action="store_true",
+        help="Serve the API workflow without authority to launch or control Codex clients.",
+    )
     args = parser.parse_args(argv)
+    workflow_options = {"workflow_only": True} if args.workflow_only else {}
     if args.smoke_json:
         packet, exit_code = run_desktop_web_shell_smoke(
             host=args.host,
             port=args.port if args.port is not None else 0,
             action_phase=args.action_phase,
             owner_authorization_phrase=args.owner_authorization_phrase,
+            **workflow_options,
         )
         print(json.dumps(packet, ensure_ascii=False, sort_keys=True))
         return exit_code
@@ -539,6 +567,7 @@ def main(argv: list[str] | None = None) -> int:
             open_browser=not args.no_open_browser,
             action_phase=args.action_phase,
             owner_authorization_phrase=args.owner_authorization_phrase,
+            **workflow_options,
         )
     except DesktopWebShellError as exc:
         print(f"{exc.machine_error_code}: {exc}", file=sys.stderr)

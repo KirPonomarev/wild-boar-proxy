@@ -17190,6 +17190,17 @@ def _default_review_apply_context_or_none(repo_root: Path) -> ReviewApplyContext
         return None
 
 
+WORKFLOW_ONLY_API_ROUTES = frozenset({
+    ("GET", "/api/actions"),
+    ("GET", "/api/api-connections-readonly"),
+    ("GET", "/api/live-readonly"),
+    ("GET", "/api/workflow/gate"),
+    ("GET", "/api/workflow/status"),
+    ("GET", "/api/workflow/history"),
+    ("POST", "/api/workflow/run"),
+})
+
+
 def build_handler(
     *,
     runner: CommandRunner | None = None,
@@ -17205,6 +17216,7 @@ def build_handler(
     post_rate_limiter: WebPostRateLimiter | None = None,
     post_rate_limit_per_second: int = DEFAULT_WEB_POST_RATE_LIMIT_PER_SECOND,
     workflow_control_state: web_workflow_control.WorkflowControlState | None = None,
+    workflow_only: bool = False,
 ) -> type[BaseHTTPRequestHandler]:
     custom_profile_paths = RuntimePaths.from_env()
     owner_paths = _owner_runtime_paths_for_live_server(custom_profile_paths)
@@ -18448,6 +18460,7 @@ def build_handler(
             parsed = urlparse(self.path)
             route_spec = WEB_DESIGN_LIVE_ROUTE_TABLE.lookup("GET", parsed.path)
             if route_spec is not None:
+                self._admit_workflow_only_route("GET", parsed.path)
                 self._dispatch_get_route(route_spec, self.path)
                 return
             if self._is_api_request_path(parsed.path):
@@ -18539,6 +18552,15 @@ def build_handler(
             return
 
         def _handle_get_api_actions(self, request_path: str) -> None:
+            if workflow_only:
+                self._send_json({
+                    "schema_version": 1,
+                    "status": "ok",
+                    "source": "ui_action_metadata",
+                    "action_phase": "workflow_only",
+                    "actions": {},
+                })
+                return
             parsed = urlparse(request_path)
             self._send_json(
                 ui_action_metadata(
@@ -19261,7 +19283,16 @@ def build_handler(
         def _handle_post(self) -> None:
             parsed = urlparse(self.path)
             route_spec = self._admit_post_request(parsed.path)
+            self._admit_workflow_only_route("POST", parsed.path)
             self._dispatch_post_route(route_spec, parsed.path)
+
+        def _admit_workflow_only_route(self, method: str, path: str) -> None:
+            if workflow_only and (method, path) not in WORKFLOW_ONLY_API_ROUTES:
+                raise _HttpIngressRejection(
+                    status=HTTPStatus.FORBIDDEN,
+                    machine_error_code="WEB_WORKFLOW_ONLY_ROUTE_BLOCKED",
+                    human_message="This local panel only serves the API workflow and its status endpoints.",
+                )
 
         def _dispatch_post_route(self, route_spec: RouteSpec, request_path: str) -> None:
             handler_id = str(route_spec.handler_id or "").strip()

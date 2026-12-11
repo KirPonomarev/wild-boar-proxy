@@ -110,20 +110,17 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-This local build uses the existing Quick Start and Workflow screens and an
-isolated Custom Codex profile. It adds DeepSeek Flash to the local desktop
-setup while retaining `wbp-deepseek-chat` as the route identifier.
+This local build retains the existing panel and the DeepSeek Flash route
+`wbp-deepseek-chat`. Start the installed panel with `--workflow-only` to admit
+API workflows and their status endpoints. This server rejects desktop launch,
+app copy, account actions, and native client control before dispatch.
 
 Open the local WBP panel. For a live run in Workflow, select the `DIP` or
-`Agent 2` slot and choose Live. To open the separate Codex window with this
-provider, select **API** and **DeepSeek Flash** in Quick Start, then launch
-Custom Codex. Keep the panel running while using that window.
+`Agent 2` slot and choose Live.
 
-The API mode authenticates to WBP's local bridge. For native ChatGPT sign-in,
-open Codex with a dedicated `CODEX_HOME` and Electron user-data directory, then
-sign in there manually. Keep this account profile separate from the API mode
-profile. The local build does not import history, logs, or account credentials
-from the standard Codex profile.
+Keep the separately signed-in Codex instance under its own launcher,
+`CODEX_HOME`, and Electron user-data directory. Its account, history, and
+credentials stay in that profile. WBP uses its own local API credential store.
 
 ```bash
 python3 -m wild_boar_proxy package launchable build --output-dir /tmp/wbp-local-build --json
@@ -134,13 +131,12 @@ The bundle requires the selected Python on the same Mac. Keep the provider
 credential in the local WBP credential store outside the checkout. The
 operator must authorize live dispatch when starting the panel.
 
-The compatibility checkpoint before the Flash setup is
-`bf9f674be74fe9e5e799930b5da1516d643d00b0`. To roll back, close the local
-panel and its Custom Codex window, then open the previous verified bundle
-or rebuild it from that revision into a separate output directory. If you
-use a local launcher, point it at that bundle. Keep the local profile and
-credential store for recovery. The standard ChatGPT app uses its own
-independent profile.
+To roll back, stop the panel and keep its local profile and credential store
+for recovery. Point the launcher at a verified bundle that supports
+`--workflow-only`. The compatibility checkpoint before the Flash setup is
+`bf9f674be74fe9e5e799930b5da1516d643d00b0`. That revision predates
+`--workflow-only`; run it with the default read-only panel if you need that
+checkpoint for diagnosis.
 
 ### Development and verification
 
