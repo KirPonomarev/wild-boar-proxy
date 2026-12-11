@@ -110,10 +110,11 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-The macOS workflow release opens the existing panel from Finder. Its launcher
-admits API workflows, API route controls, health refresh, and local redacted
-diagnostic export. The server blocks Codex launch, app copy, native control,
-and account onboarding before dispatch.
+The macOS workflow release 0.3.6 opens the local panel from Finder. By default
+it admits API workflows, API route controls, health refresh, and redacted
+diagnostic export. The explicit `--workflow-only` mode always blocks Codex
+launch. Both desktop modes block app copies, native window control, account
+onboarding, and the general launcher.
 
 Open Wild Boar Proxy from Applications. Start and Overview show the local
 workflow configuration, including disabled routes and missing keys. Check the
@@ -122,9 +123,29 @@ or `Agent 2`, and choose Live. Use the role menu to choose a preset or enter
 an instruction for each step. The configured `wbp-deepseek-chat` route is
 visible in API Connections.
 
-Keep the separately signed-in Codex instance under its own launcher,
-`CODEX_HOME`, and Electron user-data directory. Its account, history, and
-credentials stay in that profile. WBP uses its own local API credential store.
+### Custom Codex chat on a provisioned Mac
+
+On the Workflow screen, choose roles in the steps. Press **Открыть Custom
+Codex** above the execution modes. A separate WBP window shows the profile
+and model after Codex confirms the pinned Free account. A browser that blocks
+pop-ups gets the same chat in a dialog. Select the role for each message.
+Only the selected instruction and the text entered in the chat go to Codex.
+Step drafts stay in the panel. Run DIP separately with **Запустить воркфлоу**.
+
+The window uses a signed Codex app-server over private stdio. The chat is
+text-only and ephemeral. It has no project access. Closing the window or
+leaving it idle for 15 minutes ends the session. Opening a new chat in a
+different panel replaces the active one. The ChatGPT desktop app stays closed
+if it was closed, and existing desktop instances receive no commands.
+
+The separate companion mode requires a private owner-provisioned
+`workflow-companion.json` in the deployment data root. It binds a dedicated
+profile directory, display label, account ID digest and saved sign-in file
+metadata. The profile keeps its own `codex-home` and private `runtime`
+directory. A changed sign-in file or wrong account blocks the chat. The
+launcher cannot import a login, refresh the saved file, or switch accounts.
+Keep this binding and all account files out of the repo and the package.
+WBP uses its own local API credential store for DIP.
 
 ```bash
 python3 -m wild_boar_proxy package launchable build --workflow-release --output-dir /tmp/wbp-local-release --json
@@ -143,9 +164,10 @@ the running panel for the same deployment. For package smoke
 verification, the executable accepts `--smoke-web-shell-json` and uses an
 isolated temporary deployment.
 
-To roll back, stop the panel and keep its local profile and credential store
-for recovery. Restore the previous protected local launcher and its matching
-bundle. The compatibility checkpoint before the Flash setup is
+To roll back 0.3.6, finish any active workflow, close the chat and stop the
+panel. Move only the companion binding into private rollback storage, restore
+the previous 0.3.4 WBP bundle and reopen it. Keep the profile directories,
+sign-in and credential store in place. The compatibility checkpoint before the Flash setup is
 `bf9f674be74fe9e5e799930b5da1516d643d00b0`. That revision predates
 `--workflow-only`; run it with the default read-only panel if you need that
 checkpoint for diagnosis.

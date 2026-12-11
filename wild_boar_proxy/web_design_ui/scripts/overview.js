@@ -821,6 +821,16 @@ async function loadActionMetadata(signal = null) {
     actionMetadata = payload.actions || {};
     actionPhase = payload.action_phase || "live_readonly";
     sandboxActionPreflight = payload.sandbox_preflight || null;
+    const companion = document.getElementById("workflowOpenCompanion");
+    if (companion) {
+      const bar = document.getElementById("workflowCompanionBar");
+      bar.hidden = actionPhase !== "workflow_companion" || !payload.workflow_companion?.label;
+      companion.title = bar.hidden ? "" : payload.workflow_companion.label;
+      if (!bar.hidden && !companionView) {
+        document.getElementById("workflowCompanionStatus").textContent =
+          companion.title + " · отдельный чат с выбранными ролями";
+      }
+    }
   } catch (error) {
     if (signal?.aborted) {
       return;
@@ -888,6 +898,191 @@ function webPostHeaders(extraHeaders = {}) {
     Authorization: `Bearer ${webBootstrapValue("wbp-web-token")}`,
     "X-WBP-CSRF": webBootstrapValue("wbp-csrf-token")
   };
+}
+
+let companionView = null;
+
+async function companionRequest(ui_action, fields = {}) {
+  const response = await fetch("api/action", {
+    method: "POST",
+    cache: "no-store",
+    keepalive: ui_action === "close_workflow_companion",
+    headers: webPostHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ ui_action, ...fields })
+  });
+  const packet = await response.json();
+  if (!response.ok || packet.status !== "ok") {
+    throw new Error(packet.human_message || "Панель не подтвердила запрос. Обновите WBP.");
+  }
+  return packet;
+}
+
+function openWorkflowCompanion() {
+  const bar = document.getElementById("workflowCompanionBar");
+  if (bar.hidden) return;
+  if (companionView?.active()) {
+    companionView.updateRoles();
+    companionView.focus();
+    return;
+  }
+  const popup = window.open("", "_blank", "popup,width=720,height=790");
+  const chat = document.getElementById("workflowCompanionTemplate").content.firstElementChild.cloneNode(true);
+  const dialog = popup ? null : document.createElement("dialog");
+  if (popup) {
+    popup.opener = null;
+    popup.document.title = "Custom Codex · WBP";
+    popup.document.documentElement.lang = "ru";
+    const css = popup.document.createElement("style");
+    const sheet = document.querySelector('link[href="styles/overview.css"]')?.sheet;
+    css.textContent = Array.from(sheet?.cssRules || [], rule => rule.cssText).join("\n");
+    popup.document.head.append(css);
+    popup.document.body.append(chat);
+  } else {
+    dialog.className = "codex-dialog";
+    dialog.append(chat);
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+  const get = selector => chat.querySelector(selector);
+  const account = get("[data-account]");
+  const status = get("[data-status]");
+  const messages = get(".codex-messages");
+  const roles = get("select");
+  const form = get("form");
+  const input = get("textarea");
+  const submit = get('[type="submit"]');
+  const retry = get("[data-retry]");
+  const panelStatus = document.getElementById("workflowCompanionStatus");
+  const label = document.getElementById("workflowOpenCompanion").title;
+  let session = "";
+  let closed = false;
+
+  function updateRoles() {
+    const choices = [];
+    for (const [index, step] of workflowDraftSteps.entries()) {
+      const preset = WORKFLOW_ROLE_PRESETS.get(step.role_preset);
+      if (preset) {
+        choices.push(new Option(`Шаг ${index + 1} · ${preset.label}`, preset.label + ". " + preset.instruction));
+      } else if (step.role_preset === "custom" && step.role_instruction.trim()) {
+        choices.push(new Option(`Шаг ${index + 1} · Своя инструкция`, step.role_instruction.trim()));
+      }
+    }
+    if (!choices.length) {
+      choices.push(new Option("Без роли", ""));
+      for (const { label, instruction } of WORKFLOW_ROLE_PRESETS.values()) {
+        choices.push(new Option(label, label + ". " + instruction));
+      }
+    } else {
+      choices.push(new Option("Без роли", ""));
+    }
+    roles.replaceChildren(...choices);
+  }
+
+  function release() {
+    if (session) {
+      companionRequest("close_workflow_companion", { session }).catch(() => {});
+      session = "";
+    }
+  }
+
+  function close() {
+    if (closed) return;
+    closed = true;
+    release();
+    window.removeEventListener("pagehide", close);
+    if (companionView === view) {
+      companionView = null;
+      panelStatus.textContent = label + " · отдельный чат с выбранными ролями";
+    }
+    dialog?.remove();
+    if (popup && !popup.closed) popup.close();
+  }
+
+  function showError(error) {
+    status.textContent = error.message || "Связь с WBP прервана.";
+    panelStatus.textContent = status.textContent;
+    retry.hidden = false;
+  }
+
+  async function connect() {
+    retry.hidden = true;
+    submit.disabled = true;
+    account.textContent = label;
+    panelStatus.textContent = status.textContent = "Проверяю вход Free…";
+    try {
+      const packet = await companionRequest("open_workflow_companion");
+      session = packet.session;
+      if (closed) return release();
+      if (!session || packet.profile_bound !== true || packet.label !== label) {
+        release();
+        throw new Error("Профиль не подтверждён.");
+      }
+      while (messages.children.length > 1) messages.lastElementChild.remove();
+      account.textContent = label + " · " + packet.model;
+      panelStatus.textContent = label + " · чат открыт";
+      status.textContent = "Вход подтверждён. Чат закроется через 15 минут бездействия.";
+      submit.disabled = false;
+      input.focus();
+    } catch (error) {
+      if (!closed) showError(error);
+    }
+  }
+
+  function append(author, text) {
+    const item = messages.ownerDocument.createElement("article");
+    const title = messages.ownerDocument.createElement("strong");
+    title.textContent = author;
+    item.append(title, text);
+    messages.append(item);
+    messages.scrollTop = messages.scrollHeight;
+  }
+
+  const view = {
+    active: () => !closed && (!popup || !popup.closed),
+    updateRoles,
+    focus: () => { popup?.focus(); input.focus(); }
+  };
+  companionView = view;
+  updateRoles();
+  window.addEventListener("pagehide", close, { once: true });
+  popup?.addEventListener("pagehide", close, { once: true });
+  dialog?.addEventListener("close", close, { once: true });
+  get("[data-close]").addEventListener("click", close);
+  retry.addEventListener("click", connect);
+  input.addEventListener("keydown", event => {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      if (!submit.disabled) form.requestSubmit();
+    }
+  });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!session || submit.disabled || !text) return;
+    if (/^\s*(?:[a-z][\w-]*|Agent +\d+)\s*:/i.test(text)) {
+      status.textContent = "Сообщения с адресатом отправляйте через «Воркфлоу».";
+      return;
+    }
+    const role = roles.value;
+    const author = roles.selectedOptions[0].textContent;
+    submit.disabled = roles.disabled = input.disabled = true;
+    status.textContent = "Codex отвечает…";
+    try {
+      const packet = await companionRequest("ask_workflow_companion", { session, role, text });
+      if (closed) return;
+      append("Вы", text);
+      append("Codex · " + author, packet.output_text);
+      input.value = "";
+      status.textContent = "Ответ получен.";
+      submit.disabled = false;
+    } catch (error) {
+      if (!closed) showError(error);
+    } finally {
+      roles.disabled = input.disabled = false;
+      input.focus();
+    }
+  });
+  connect();
 }
 
 function workflowFixtureBundle(stateId = "unknown") {
@@ -1302,6 +1497,10 @@ function renderWorkflowControl(bundle, source) {
   text("workflowHistoryCount", Array.isArray(bundle?.history?.history) ? bundle.history.history.length : 0);
   text("workflowRegistryRevision", `revision ${status?.registry?.registry_revision ?? "—"}`);
   const readyTitle = release ? "Реестр агентов загружен" : "Воркфлоу готов к запуску";
+  if (release && source === "live") {
+    setClassName(document.getElementById("sidebarDot"), "dot", workflowExecutionAdmitted ? "green" : "amber");
+    text("sidebarStatus", workflowExecutionAdmitted ? "Воркфлоу доступен" : "Воркфлоу недоступен");
+  }
   text("workflowReadinessTitle", executionReady ? readyTitle : "Воркфлоу пока недоступен");
   text("workflowReadinessCopy", executionReady
     ? (release
@@ -1314,8 +1513,8 @@ function renderWorkflowControl(bundle, source) {
     banner.className = `fixture-banner ${workflowExecutionAdmitted ? "green" : (source === "live" ? "amber" : "blue")}`;
     banner.textContent = source === "live"
       ? (workflowExecutionAdmitted
-        ? "Live server truth загружена. Controlled не вызывает provider network; live требует отдельного server-owned допуска."
-        : "Server truth загружена, но запуск заблокирован до восстановления readiness.")
+        ? "Выберите роли в шагах ниже. Для запуска DIP режим Controlled проверяет сценарий локально, а Live отправляет задачи провайдеру."
+        : "Воркфлоу пока недоступен. Проверьте подключение и обновите статус.")
       : "Демо показывает компоновку. Запуск доступен только при источнике Live.";
   }
   const liveInput = document.getElementById("workflowModeLive");
@@ -18304,6 +18503,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.querySelector(".workflow-step:last-child textarea")?.focus();
   });
   document.getElementById("workflowRun")?.addEventListener("click", () => runWorkflowControl());
+  document.getElementById("workflowOpenCompanion")?.addEventListener("click", openWorkflowCompanion);
   document.getElementById("workflowsScreen")?.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();

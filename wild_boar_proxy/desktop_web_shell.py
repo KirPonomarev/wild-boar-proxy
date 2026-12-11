@@ -45,6 +45,7 @@ from .web_token import (
     web_token_path,
     workflow_panel_proof,
 )
+from .workflow_companion import COMPANION_PHASE, WorkflowCompanion
 
 NO_PROXY_OPENER = request.build_opener(request.ProxyHandler({}))
 DESKTOP_WEB_SHELL_SCHEMA_VERSION = 1
@@ -206,6 +207,7 @@ def build_desktop_web_shell_server(
     action_phase: str = LIVE_READONLY_ACTION_PHASE,
     owner_authorization_phrase: str | None = None,
     workflow_only: bool = False,
+    workflow_companion: WorkflowCompanion | None = None,
 ) -> tuple[LoopbackThreadingHTTPServer, Any]:
     admitted_host = validate_desktop_bind_host(host)
     if port < 0:
@@ -253,6 +255,7 @@ def build_desktop_web_shell_server(
             owner_authorization_phrase=owner_authorization_phrase,
             web_token_state=web_token_state,
             workflow_only=workflow_only,
+            workflow_companion=workflow_companion,
         )
     except Exception:
         delete_web_token(web_token_state)
@@ -262,7 +265,9 @@ def build_desktop_web_shell_server(
     return server, web_token_state
 
 
-def _is_running_workflow_panel(host: str, port: int, managed_dir: Path) -> bool:
+def _is_running_workflow_panel(
+    host: str, port: int, managed_dir: Path, *, expected_phase: str = "workflow_only",
+) -> bool:
     """Prove ownership of the listener without sending its web token."""
     try:
         with os.fdopen(os.open(web_token_path(managed_dir), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
@@ -281,7 +286,7 @@ def _is_running_workflow_panel(host: str, port: int, managed_dir: Path) -> bool:
             packet = json.loads(response.read(65536))
     except (OSError, ValueError, http.client.HTTPException):
         return False
-    if not isinstance(packet, dict) or packet.get("action_phase") != "workflow_only":
+    if not isinstance(packet, dict) or packet.get("action_phase") != expected_phase:
         return False
     proof = packet.get("reopen_proof")
     return isinstance(proof, str) and proof.isascii() and hmac.compare_digest(proof, workflow_panel_proof(token, nonce))
@@ -555,7 +560,9 @@ def run_desktop_web_shell(
     action_phase: str = LIVE_READONLY_ACTION_PHASE,
     owner_authorization_phrase: str | None = None,
     workflow_only: bool = False,
+    workflow_companion: WorkflowCompanion | None = None,
 ) -> int:
+    restricted_workflow = workflow_only or workflow_companion is not None
     try:
         server, web_token_state = build_desktop_web_shell_server(
             host=host,
@@ -563,13 +570,17 @@ def run_desktop_web_shell(
             action_phase=action_phase,
             owner_authorization_phrase=owner_authorization_phrase,
             workflow_only=workflow_only,
+            workflow_companion=workflow_companion,
         )
     except DesktopWebShellError as exc:
         cause = exc.__cause__
         if not (
-            workflow_only and exc.machine_error_code == DESKTOP_WEB_SHELL_BIND_ERROR
+            restricted_workflow and exc.machine_error_code == DESKTOP_WEB_SHELL_BIND_ERROR
             and isinstance(cause, OSError) and cause.errno == errno.EADDRINUSE
-            and _is_running_workflow_panel(host, port, RuntimePaths.from_env().managed_dir)
+            and _is_running_workflow_panel(
+                host, port, RuntimePaths.from_env().managed_dir,
+                expected_phase=COMPANION_PHASE if workflow_companion else "workflow_only",
+            )
         ):
             raise
         base_url = _base_url(validate_desktop_bind_host(host), port)
@@ -581,11 +592,13 @@ def run_desktop_web_shell(
     print(base_url, flush=True)
     try:
         if open_browser:
-            webbrowser.open(f"{base_url}/?screen=workflows" if workflow_only else base_url)
+            webbrowser.open(f"{base_url}/?screen=workflows" if restricted_workflow else base_url)
         server.serve_forever()
     except KeyboardInterrupt:
         return 0
     finally:
+        if workflow_companion is not None:
+            workflow_companion.close()
         delete_web_token(web_token_state)
         server.server_close()
         _cleanup_desktop_sandbox_root_if_needed(action_phase)

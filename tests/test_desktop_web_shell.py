@@ -165,6 +165,62 @@ class DesktopWebShellTest(unittest.TestCase):
         self.assertTrue(packet["package_boundary"]["requires_package_launchable_verify"])
         self.assertFalse((self.managed_dir / WEB_TOKEN_FILENAME).exists())
 
+    def test_companion_mode_dispatches_only_bound_chat_requests(self) -> None:
+        companion = mock.Mock(label="Separate account")
+        companion.label = "Separate account"
+        companion.open.return_value = {"status": "ok", "profile_bound": True, "session": "local-chat"}
+        server, token = desktop_web_shell.build_desktop_web_shell_server(
+            port=0, action_phase=FULL_ACTION_PHASE, workflow_companion=companion,
+            owner_authorization_phrase=OWNER_STANDING_AUTHORIZATION_PHRASE,
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        headers = {
+            "Authorization": "Bearer " + token.token,
+            "X-WBP-CSRF": token.csrf_token,
+            "Origin": base,
+            "Content-Type": "application/json",
+        }
+        self.assertEqual(desktop_web_shell._fetch_json(base + "/api/actions")["action_phase"], "workflow_companion")
+        for path, data in (
+            ("/api/action", b'{"ui_action":"open_workflow_companion","profile":"other"}'),
+            ("/api/action", b'{"ui_action":"launch_custom_client_native"}'),
+            ("/api/codex/custom/native-launch", b"{}"),
+        ):
+            request_open = request.Request(base + path, data=data, headers=headers)
+            with self.assertRaises(error.HTTPError) as rejected:
+                desktop_web_shell.NO_PROXY_OPENER.open(request_open, timeout=5)
+            with rejected.exception as response:
+                self.assertEqual(response.code, 403)
+                self.assertEqual(json.load(response)["machine_error_code"], "WEB_WORKFLOW_ONLY_ROUTE_BLOCKED")
+        companion.open.assert_not_called()
+        request_open = request.Request(
+            base + "/api/action", data=b'{"ui_action":"open_workflow_companion"}', headers=headers,
+        )
+        with desktop_web_shell.NO_PROXY_OPENER.open(request_open, timeout=5) as response:
+            self.assertEqual(json.load(response)["session"], "local-chat")
+        companion.open.assert_called_once_with()
+        for action, fields in (
+            ("ask", {"session": "local-chat", "role": "tester", "text": "test"}),
+            ("close", {"session": "local-chat"}),
+        ):
+            getattr(companion, action).return_value = {"status": "ok"}
+            data = json.dumps({"ui_action": action + "_workflow_companion", **fields}).encode()
+            req = request.Request(base + "/api/action", data=data, headers=headers)
+            with desktop_web_shell.NO_PROXY_OPENER.open(req, timeout=5) as response:
+                self.assertEqual(json.load(response)["status"], "ok")
+        companion.ask.assert_called_once_with("local-chat", "test", "tester")
+        companion.close.assert_called_once_with("local-chat")
+        with self.assertRaises(ValueError):
+            desktop_web_shell.build_desktop_web_shell_server(
+                port=0, action_phase=FULL_ACTION_PHASE, workflow_only=True, workflow_companion=companion,
+                owner_authorization_phrase=OWNER_STANDING_AUTHORIZATION_PHRASE,
+            )
+
     def test_workflow_only_health_check_reads_api_truth_instead_of_legacy_runtime(self) -> None:
         server, token = desktop_web_shell.build_desktop_web_shell_server(
             port=0, action_phase=FULL_ACTION_PHASE, workflow_only=True,

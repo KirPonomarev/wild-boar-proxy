@@ -127,6 +127,18 @@ class WebWorkflowUiTests(unittest.TestCase):
         self.assertIn('.workflow-control-layout', self.css)
         self.assertIn('font-size: 16px;', self.css)
 
+    def test_companion_keeps_workflow_drafts_local_and_uses_plain_text(self) -> None:
+        chat = self.js.split("function openWorkflowCompanion()", 1)[1].split("function workflowFixtureBundle", 1)[0]
+        self.assertIn('id="workflowCompanionBar" hidden', self.html)
+        self.assertIn('actionPhase !== "workflow_companion"', self.js)
+        self.assertIn('popup.opener = null', chat)
+        self.assertIn('dialog.showModal()', chat)
+        self.assertIn('step.role_preset', chat)
+        self.assertNotIn('step.prompt', chat)
+        self.assertNotIn('innerHTML', chat)
+        self.assertIn('companionRequest("ask_workflow_companion", { session, role, text })', chat)
+        self.assertIn('text("sidebarStatus", workflowExecutionAdmitted', self.js)
+
     def test_javascript_is_syntactically_valid(self) -> None:
         node = Path(
             os.environ.get("WBP_NODE_BIN")

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Kirill Ponomarev
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Finder entry point for the workflow-only desktop release."""
+"""Finder entry point for the protected workflow desktop release."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ import pwd
 import stat
 import sys
 import tempfile
+
+from .workflow_companion import load_workflow_companion
 
 DEPLOYMENT_CONFIG = Path("Library/Application Support/Wild Boar Proxy/desktop.json")
 _DEPLOYMENT_FIELDS = {"data_root", "port", "owner_authorization_phrase"}
@@ -91,9 +93,15 @@ def main(argv: list[str]) -> int:
     if argv not in ([], ["--no-open-browser"]):
         print("Unsupported workflow desktop release argument.", file=sys.stderr)
         return 2
-    config = Path(pwd.getpwuid(os.getuid()).pw_dir) / DEPLOYMENT_CONFIG
+    owner_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    config = owner_home / DEPLOYMENT_CONFIG
     try:
         root, port, authorization = load_deployment(config)
+        try:
+            companion = load_workflow_companion(root)
+        except (OSError, ValueError):
+            print("Workflow companion binding is unavailable. The API workflow panel remains available.", file=sys.stderr)
+            companion = None
         configure_process(root)
         from .desktop_web_shell import FULL_ACTION_PHASE, run_desktop_web_shell
 
@@ -101,7 +109,8 @@ def main(argv: list[str]) -> int:
             port=port,
             open_browser=not argv,
             action_phase=FULL_ACTION_PHASE,
-            workflow_only=True,
+            workflow_only=companion is None,
+            workflow_companion=companion,
             owner_authorization_phrase=authorization,
         )
     except (OSError, ValueError) as exc:

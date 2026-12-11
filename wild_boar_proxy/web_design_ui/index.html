@@ -2092,6 +2092,32 @@
                 <span id="workflowStepCount" class="mini-pill blue">0 шагов</span>
               </div>
 
+              <div id="workflowCompanionBar" hidden>
+                <button id="workflowOpenCompanion" class="button primary" type="button">Открыть Custom Codex</button>
+                <span id="workflowCompanionStatus" class="secondary" role="status"></span>
+              </div>
+              <template id="workflowCompanionTemplate">
+                <section class="codex-chat" aria-label="Custom Codex">
+                  <header>
+                    <strong>Custom Codex</strong>
+                    <button class="button small" type="button" data-close>Закрыть</button>
+                  </header>
+                  <div class="secondary" data-account></div>
+                  <div class="codex-messages" role="log" aria-label="Переписка">
+                    <p class="secondary">Чат без доступа к проектам. Выберите роль и задайте вопрос. Черновики шагов остаются в WBP.</p>
+                  </div>
+                  <div role="status" data-status>Проверяю вход…</div>
+                  <form>
+                    <label>Роль Codex <select aria-label="Роль Codex"></select></label>
+                    <textarea aria-label="Сообщение Codex" rows="4" maxlength="8000" placeholder="Напишите сообщение" required></textarea>
+                    <footer>
+                      <span class="secondary">⌘ / Ctrl + Enter</span>
+                      <button class="button" data-retry type="button" hidden>Открыть новый чат</button>
+                      <button class="button primary" type="submit" disabled>Отправить</button>
+                    </footer>
+                  </form>
+                </section>
+              </template>
               <fieldset class="workflow-mode-control">
                 <legend>Режим исполнения</legend>
                 <label>

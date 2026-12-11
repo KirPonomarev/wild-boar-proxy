@@ -45,6 +45,7 @@ from wild_boar_proxy import state_store
 from wild_boar_proxy import actor_registry
 from wild_boar_proxy import web_workflow_control
 from wild_boar_proxy.api_transport_adapter import ApiTransportAdapter
+from wild_boar_proxy.workflow_companion import COMPANION_ACTION, COMPANION_PHASE, WorkflowCompanion
 from wild_boar_proxy.core import packets as command_packets
 from wild_boar_proxy.external_models.paths import ExternalModelsPaths
 from wild_boar_proxy.ui_shell import (
@@ -17351,7 +17352,14 @@ def build_handler(
     post_rate_limit_per_second: int = DEFAULT_WEB_POST_RATE_LIMIT_PER_SECOND,
     workflow_control_state: web_workflow_control.WorkflowControlState | None = None,
     workflow_only: bool = False,
+    workflow_companion: WorkflowCompanion | None = None,
 ) -> type[BaseHTTPRequestHandler]:
+    if workflow_companion is not None and (
+        workflow_only or action_phase != FULL_ACTION_PHASE
+        or not owner_authorization_phrase_present(owner_authorization_phrase)
+    ):
+        raise ValueError("A workflow companion requires its own owner-authorized desktop mode.")
+    restricted_workflow = workflow_only or workflow_companion is not None
     custom_profile_paths = RuntimePaths.from_env()
     owner_paths = _owner_runtime_paths_for_live_server(custom_profile_paths)
     command_runner = runner or (
@@ -18567,7 +18575,7 @@ def build_handler(
             },
         )
 
-    if not workflow_only and (
+    if not restricted_workflow and (
         runtime_context_required_profile_dir != custom_profile_paths.profile_dir
         or runtime_context_optional_profile_dirs
     ):
@@ -18641,7 +18649,7 @@ def build_handler(
         def _handle_get_api_live_readonly(self, request_path: str) -> None:
             self._send_json(
                 build_workflow_health_snapshot(handler_workflow_control_state, api_connections_readonly_runner)
-                if workflow_only else build_live_readonly_snapshot(readonly_runner)
+                if restricted_workflow else build_live_readonly_snapshot(readonly_runner)
             )
             return
 
@@ -18688,7 +18696,7 @@ def build_handler(
             return
 
         def _handle_get_api_actions(self, request_path: str) -> None:
-            if workflow_only:
+            if restricted_workflow:
                 metadata = ui_action_metadata(action_phase=action_phase)
                 query_key, _, nonce = urlparse(request_path).query.partition("=")
                 proof = workflow_panel_proof(handler_web_token_state.token, nonce) if query_key == "reopen_nonce" else ""
@@ -18696,7 +18704,8 @@ def build_handler(
                     "schema_version": 1,
                     "status": "ok",
                     "source": "ui_action_metadata",
-                    "action_phase": "workflow_only",
+                    "action_phase": "workflow_only" if workflow_companion is None else COMPANION_PHASE,
+                    **({"workflow_companion": {"label": workflow_companion.label}} if workflow_companion else {}),
                     **({"reopen_proof": proof} if proof else {}),
                     "actions": {
                         name: action
@@ -19427,7 +19436,7 @@ def build_handler(
         def _handle_post(self) -> None:
             parsed = urlparse(self.path)
             route_spec = self._admit_post_request(parsed.path)
-            if workflow_only and parsed.path == "/api/action":
+            if restricted_workflow and parsed.path == "/api/action":
                 self._handle_workflow_only_ui_action()
                 return
             self._admit_workflow_only_route("POST", parsed.path)
@@ -19436,6 +19445,17 @@ def build_handler(
         def _handle_workflow_only_ui_action(self) -> None:
             payload = self._read_json_body()
             action = payload.get("ui_action")
+            if workflow_companion is not None:
+                if action == COMPANION_ACTION and payload.keys() == {"ui_action"}:
+                    self._send_json(workflow_companion.open())
+                    return
+                if action == "ask_workflow_companion" and payload.keys() == {"ui_action", "session", "text", "role"}:
+                    self._send_json(workflow_companion.ask(payload["session"], payload["text"], payload["role"]))
+                    return
+                if (action == "close_workflow_companion" and payload.keys() == {"ui_action", "session"}
+                        and isinstance(payload["session"], str)):
+                    self._send_json(workflow_companion.close(payload["session"]))
+                    return
             if not isinstance(action, str) or action not in WORKFLOW_ONLY_UI_ACTIONS:
                 self._admit_workflow_only_route("POST", "/api/action")
             if action in {"refresh_health_detail", "export_diagnostics"} and payload.keys() == {"ui_action"}:
@@ -19465,7 +19485,7 @@ def build_handler(
             ))
 
         def _admit_workflow_only_route(self, method: str, path: str) -> None:
-            if workflow_only and (method, path) not in WORKFLOW_ONLY_API_ROUTES:
+            if restricted_workflow and (method, path) not in WORKFLOW_ONLY_API_ROUTES:
                 raise _HttpIngressRejection(
                     status=HTTPStatus.FORBIDDEN,
                     machine_error_code="WEB_WORKFLOW_ONLY_ROUTE_BLOCKED",
@@ -21780,7 +21800,7 @@ def build_handler(
                 return body
             if static_root == WEB_DESIGN_UI.resolve():
                 text = text.replace('data-source="fixture"', 'data-source="live"', 1)
-                if workflow_only:
+                if restricted_workflow:
                     text = text.replace('class="desktop"', 'class="desktop" data-workflow-release', 1)
             tags = (
                 f'<meta name="{WEB_TOKEN_META_NAME}" '
