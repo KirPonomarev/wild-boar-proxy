@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -77,6 +78,34 @@ class WebWorkflowUiTests(unittest.TestCase):
             "credential_ref",
         ):
             self.assertNotIn(forbidden, payload_source)
+
+    def test_role_selection_serializes_only_the_effective_instruction(self) -> None:
+        node = os.environ.get("WBP_NODE_BIN") or shutil.which("node")
+        if not node:
+            self.skipTest("node runtime unavailable for workflow payload probe")
+        presets = self.js.split("const WORKFLOW_ROLE_PRESETS", 1)[1].split("let workflowActorSlots", 1)[0]
+        payload = self.js.split("function workflowRunPayload()", 1)[1].split("function validateWorkflowDraft()", 1)[0]
+        steps = [
+            {"role_preset": "reviewer", "role_instruction": "Stale custom instruction"},
+            {"role_preset": "custom", "role_instruction": "  Сравни два решения  "},
+            {"role_preset": "", "role_instruction": "Stale custom instruction"},
+        ]
+        for index, step in enumerate(steps):
+            step.update(step_request_id=f"step-{index + 1}", alias="DIP", prompt="Task", context_policy="fresh")
+        program = (
+            "const WORKFLOW_ROLE_PRESETS" + presets
+            + f"const workflowDraftSteps = {json.dumps(steps)};\n"
+            + "const document = {querySelector: () => ({value: 'live'})};\n"
+            + "function workflowRunPayload()" + payload
+            + "console.log(JSON.stringify(workflowRunPayload()));"
+        )
+        completed = subprocess.run([node, "-e", program], check=True, capture_output=True, text=True)
+        outgoing = json.loads(completed.stdout)["steps"]
+        self.assertIn("Проверь решение из контекста", outgoing[0]["role_instruction"])
+        self.assertNotIn("Stale custom instruction", outgoing[0]["role_instruction"])
+        self.assertEqual(outgoing[1]["role_instruction"], "Сравни два решения")
+        self.assertNotIn("role_instruction", outgoing[2])
+        self.assertTrue(all("role_preset" not in step for step in outgoing))
 
     def test_post_uses_shared_web_auth_headers_and_live_is_server_gated(self) -> None:
         run_source = self.js.split("async function runWorkflowControl()", 1)[1].split(

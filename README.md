@@ -116,7 +116,9 @@ diagnostic export. The server blocks Codex launch, app copy, native control,
 and account onboarding before dispatch.
 
 Open the panel in Workflow. For a live run, select `DIP` or `Agent 2` and
-choose Live. Inspect the active `wbp-deepseek-chat` route in API Connections.
+choose Live. Use the role menu to choose a preset or enter an instruction
+for each step. The configured `wbp-deepseek-chat` route is visible in API
+Connections.
 
 Keep the separately signed-in Codex instance under its own launcher,
 `CODEX_HOME`, and Electron user-data directory. Its account, history, and

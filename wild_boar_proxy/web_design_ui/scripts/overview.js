@@ -86,6 +86,24 @@ const ACTION_STATUS_VISUAL_CLASS = {
 
 const SCREENS = ["quick-start", "overview", "accounts", "api-connections", "workflows", "diagnostics", "settings", "setup", "select-client", "import-existing"];
 const WORKFLOW_MAX_STEPS = 12;
+const WORKFLOW_ROLE_PRESETS = new Map([
+  ["planner", {
+    label: "Планировщик",
+    instruction: "Разбей задачу на выполнимые шаги. Укажи зависимости, риски и критерий готовности."
+  }],
+  ["developer", {
+    label: "Разработчик",
+    instruction: "Предложи минимальное рабочее решение. Укажи, что нужно изменить и как это проверить. Не выдавай предложенные действия за выполненные."
+  }],
+  ["reviewer", {
+    label: "Ревьюер",
+    instruction: "Проверь решение из контекста. Сначала перечисли конкретные ошибки и риски с указанием места, затем дай краткий вывод."
+  }],
+  ["tester", {
+    label: "Тестировщик",
+    instruction: "Подбери проверки для основного сценария, пограничных случаев и ошибок. Для каждой укажи ожидаемый результат."
+  }]
+]);
 let workflowActorSlots = [];
 let workflowDraftSteps = [];
 let workflowLastResult = null;
@@ -931,6 +949,7 @@ function newWorkflowStep(alias = "") {
     step_request_id: `step-${stepNumber}`,
     alias,
     prompt: "",
+    role_preset: "",
     role_instruction: "",
     context_policy: stepNumber === 1 ? "fresh" : "continue",
     fork_from: "",
@@ -1076,18 +1095,35 @@ function renderWorkflowSteps() {
     prompt.value = step.prompt;
     prompt.addEventListener("input", () => { step.prompt = prompt.value; });
 
-    const role = document.createElement("input");
-    role.type = "text";
-    role.maxLength = 4096;
-    role.placeholder = "Например: проверь решение как reviewer";
-    role.value = step.role_instruction;
-    role.addEventListener("input", () => { step.role_instruction = role.value; });
+    const role = document.createElement("select");
+    role.setAttribute("aria-label", `Роль шага ${index + 1}`);
+    role.add(new Option("Без роли", ""));
+    for (const [value, { label }] of WORKFLOW_ROLE_PRESETS) {
+      role.add(new Option(label, value));
+    }
+    role.add(new Option("Своя инструкция", "custom"));
+    role.value = step.role_preset;
+
+    const instruction = document.createElement("input");
+    instruction.type = "text";
+    instruction.maxLength = 4096;
+    instruction.setAttribute("aria-label", `Инструкция роли шага ${index + 1}`);
+    instruction.placeholder = "Например: проверь, что решение выдерживает повторный запуск";
+    instruction.value = step.role_instruction;
+    instruction.addEventListener("input", () => { step.role_instruction = instruction.value; });
+    const customRole = workflowField("Инструкция роли", instruction, "workflow-role-field workflow-custom-role");
+    customRole.hidden = role.value !== "custom";
+    role.addEventListener("change", () => {
+      step.role_preset = role.value;
+      customRole.hidden = role.value !== "custom";
+    });
 
     grid.append(
       workflowField("Агент", alias),
       workflowField("Контекст", context),
       workflowField("Задача", prompt, "workflow-prompt-field"),
-      workflowField("Роль в этом шаге · необязательно", role, "workflow-role-field")
+      workflowField("Роль шага", role, "workflow-role-field"),
+      customRole
     );
 
     const options = document.createElement("div");
@@ -1294,8 +1330,11 @@ function workflowRunPayload() {
         context_policy: step.context_policy,
         repo_touching: step.repo_touching === true
       };
-      if (step.role_instruction.trim()) {
-        item.role_instruction = step.role_instruction.trim();
+      const instruction = step.role_preset === "custom"
+        ? step.role_instruction.trim()
+        : WORKFLOW_ROLE_PRESETS.get(step.role_preset)?.instruction;
+      if (instruction) {
+        item.role_instruction = instruction;
       }
       if (step.context_policy === "fork") {
         item.fork_from = step.fork_from;
@@ -1318,6 +1357,9 @@ function validateWorkflowDraft() {
     if (!step.prompt.trim()) {
       return { message: `Добавьте задачу для шага ${index + 1}.`, index };
     }
+    if (step.role_preset === "custom" && !step.role_instruction.trim()) {
+      return { message: `Введите инструкцию роли для шага ${index + 1}.`, index, control: ".workflow-custom-role input" };
+    }
     if (seen.has(step.step_request_id)) {
       return { message: `Идентификатор шага ${index + 1} повторяется.`, index };
     }
@@ -1338,7 +1380,8 @@ async function runWorkflowControl() {
   if (error) {
     validation.hidden = false;
     validation.textContent = error.message;
-    document.querySelector(`.workflow-step[data-step-index="${error.index}"] textarea, .workflow-step[data-step-index="${error.index}"] select`)?.focus();
+    document.querySelector(`.workflow-step[data-step-index="${error.index}"]`)
+      ?.querySelector(error.control || "textarea, select")?.focus();
     return;
   }
   validation.hidden = true;
