@@ -6124,7 +6124,7 @@ def run_native_window_probe(
 
     real_runtime_paths = RuntimePaths.from_env()
     local_token = emit_local_token(real_runtime_paths)
-    tmp_root = Path(tempfile.mkdtemp(prefix="wbp-native-window-", dir="/tmp"))
+    tmp_root = Path(tempfile.mkdtemp(prefix="wbp-cdx-native-window-", dir="/tmp"))
     layout: NativeProbeLayout = create_native_probe_layout(tmp_root)
     materialized = materialize_probe_profile(
         layout=layout,
@@ -6200,6 +6200,13 @@ def run_native_window_probe(
         original_deferred_packet=original_deferred,
     )
     window_proof_pass = window_observed and input_capable
+    blocked_reason_class = ""
+    if not launch_result["custom_process_observed"]:
+        blocked_reason_class = "native_custom_process_not_observed"
+    elif not window_observed:
+        blocked_reason_class = "pid_visible_but_accessible_window_absent"
+    elif not input_capable:
+        blocked_reason_class = "input_capable_window_not_proven_for_pid"
     summary = {
         "captured_at_utc": utc_now(),
         "status": "ok" if window_proof_pass else "blocked",
@@ -6211,11 +6218,7 @@ def run_native_window_probe(
         "window_observed": window_observed,
         "input_capable_ui_surface_observed": input_capable,
         "window_proof_pass": window_proof_pass,
-        "blocked_reason_class": "" if window_proof_pass else (
-            "input_capable_window_not_proven_for_pid" if window_observed and not input_capable
-            else "pid_visible_but_accessible_window_absent" if not window_observed
-            else "native_custom_window_not_proven"
-        ),
+        "blocked_reason_class": blocked_reason_class,
         "materialized_profile": materialized,
         "custom_native_launch_packet": custom_dispatch,
     }

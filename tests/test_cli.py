@@ -24027,7 +24027,7 @@ class CliTests(unittest.TestCase):
         )
         self.assertIn('workspace_dependencies = false', launcher_text)
         self.assertIn('"$CONFIG_TOML" "$CODEX_APP_RESOURCES"', launcher_text)
-        self.assertIn("'CODEX_CLI_PATH': resource_root / 'codex'", launcher_text)
+        self.assertIn("'CODEX_CLI_PATH': cli_path", launcher_text)
         self.assertIn("'command': resource_root / 'cua_node/bin/node_repl'", launcher_text)
         self.assertIn("'/Contents/Resources/' in stripped", launcher_text)
         self.assertIn("with NamedTemporaryFile('w'", launcher_text)
@@ -24036,11 +24036,7 @@ class CliTests(unittest.TestCase):
         self.assertIn('export CODEX_ELECTRON_USER_DATA_PATH="$APP_USER_DATA_DIR"', launcher_text)
         self.assertIn('export CODEX_SPARKLE_ENABLED', launcher_text)
         self.assertIn(
-            'launchctl_setenv WBP_STABLE_CONFIG "$OWNER_STABLE_CONFIG"',
-            launcher_text,
-        )
-        self.assertIn(
-            'launchctl_setenv CODEX_SPARKLE_ENABLED "$CODEX_SPARKLE_ENABLED"',
+            'export WBP_STABLE_CONFIG="$OWNER_STABLE_CONFIG"',
             launcher_text,
         )
         self.assertIn('WORKSPACE_PATH="${1:-}"', launcher_text)
@@ -24079,20 +24075,12 @@ class CliTests(unittest.TestCase):
         self.assertIn('"$CODEX_APP_BIN"', launcher_text)
         self.assertNotIn('proxy_env "$CODEX_APP_BIN"', launcher_text)
         self.assertNotIn('/usr/bin/open -n -a "$CODEX_APP_PATH"', launcher_text)
-        self.assertIn('/usr/bin/open -n "$CODEX_APP_PATH" --args', launcher_text)
-        self.assertIn("set_launch_env", launcher_text)
         self.assertIn(
-            'LAUNCH_ENV_LOCK_DIR="${WBP_LAUNCH_ENV_LOCK_DIR:-$OWNER_HOME/.codex-custom-cli/managed/launch-locks/launch-env.lock}"',
-            launcher_text,
+            'executable = "/usr/bin/osascript"', launcher_text
         )
-        self.assertIn(
-            '/usr/bin/lockf -s -t 40 9 || exit 9',
-            launcher_text,
-        )
-        self.assertIn("trap cleanup_launch_env EXIT", launcher_text)
-        self.assertIn("trap 'terminate_launch_env 143' TERM", launcher_text)
-        self.assertNotIn("trap cleanup_launch_env EXIT HUP INT TERM", launcher_text)
-        self.assertIn("find_launched_pid() {", launcher_text)
+        self.assertIn("$.NSWorkspaceLaunchNewInstance", launcher_text)
+        self.assertIn("$.NSWorkspaceLaunchConfigurationEnvironment", launcher_text)
+        self.assertNotIn("/bin/launchctl", launcher_text)
         self.assertIn('"--user-data-dir=$APP_USER_DATA_DIR"', launcher_text)
         self.assertIn('launch_codex_app "--open-project=$WORKSPACE_PATH"', launcher_text)
         self.assertIn(
@@ -24168,7 +24156,7 @@ class CliTests(unittest.TestCase):
         )
         self.assertIn('workspace_dependencies = false', payload)
         self.assertIn('"$CONFIG_TOML" "$CODEX_APP_RESOURCES"', payload)
-        self.assertIn("'CODEX_CLI_PATH': resource_root / 'codex'", payload)
+        self.assertIn("'CODEX_CLI_PATH': cli_path", payload)
         self.assertIn("'command': resource_root / 'cua_node/bin/node_repl'", payload)
         self.assertIn("'/Contents/Resources/' in stripped", payload)
         self.assertIn("toml_section == '[mcp_servers.node_repl]'", payload)
@@ -24182,16 +24170,10 @@ class CliTests(unittest.TestCase):
         self.assertIn('APP_PYTHON_BIN_DIR="$(CDPATH= cd -- "$(dirname -- "$APP_PYTHON_BIN")"', payload)
         self.assertIn('export WBP_PYTHON_BIN="$APP_PYTHON_BIN"', payload)
         self.assertIn('export PATH="$APP_PYTHON_BIN_DIR${PATH:+:$PATH}"', payload)
-        self.assertIn('launchctl_setenv WBP_PYTHON_BIN "$APP_PYTHON_BIN"', payload)
         self.assertIn(
-            'launchctl_setenv WBP_STABLE_CONFIG "$OWNER_STABLE_CONFIG"',
+            'export WBP_STABLE_CONFIG="$OWNER_STABLE_CONFIG"',
             payload,
         )
-        self.assertIn(
-            'launchctl_setenv CODEX_SPARKLE_ENABLED "$CODEX_SPARKLE_ENABLED"',
-            payload,
-        )
-        self.assertIn('launchctl_setenv PATH "$PATH"', payload)
         self.assertIn('AUTH_MODE="$(${WBP_PYTHON_BIN:-/usr/bin/python3}', payload)
         self.assertIn('OPENAI_API_KEY_FROM_AUTH="$(${WBP_PYTHON_BIN:-/usr/bin/python3}', payload)
         self.assertIn('CONFIG_OPENAI_API_KEY_REQUIRED="$(${WBP_PYTHON_BIN:-/usr/bin/python3}', payload)
@@ -24233,20 +24215,12 @@ class CliTests(unittest.TestCase):
         self.assertIn('"$CODEX_APP_BIN"', payload)
         self.assertNotIn('proxy_env "$CODEX_APP_BIN"', payload)
         self.assertNotIn('/usr/bin/open -n -a "$CODEX_APP_PATH"', payload)
-        self.assertIn('/usr/bin/open -n "$CODEX_APP_PATH" --args', payload)
-        self.assertIn("set_launch_env", payload)
         self.assertIn(
-            'LAUNCH_ENV_LOCK_DIR="${WBP_LAUNCH_ENV_LOCK_DIR:-$OWNER_HOME/.codex-custom-cli/managed/launch-locks/launch-env.lock}"',
-            payload,
+            'executable = "/usr/bin/osascript"', payload
         )
-        self.assertIn(
-            '/usr/bin/lockf -s -t 40 9 || exit 9',
-            payload,
-        )
-        self.assertIn("trap cleanup_launch_env EXIT", payload)
-        self.assertIn("trap 'terminate_launch_env 143' TERM", payload)
-        self.assertNotIn("trap cleanup_launch_env EXIT HUP INT TERM", payload)
-        self.assertIn("find_launched_pid() {", payload)
+        self.assertIn("$.NSWorkspaceLaunchNewInstance", payload)
+        self.assertIn("$.NSWorkspaceLaunchConfigurationEnvironment", payload)
+        self.assertNotIn("/bin/launchctl", payload)
         self.assertIn('"--user-data-dir=$APP_USER_DATA_DIR"', payload)
         self.assertIn('launch_codex_app "--open-project=$WORKSPACE_PATH"', payload)
         self.assertIn(
@@ -24319,144 +24293,6 @@ class CliTests(unittest.TestCase):
                 repaired,
             )
 
-    def test_repo_owned_launcher_serializes_launchctl_environment_mutation(self) -> None:
-        payload = runtime_mod.build_repo_owned_default_launcher_script_payload()
-        lines = payload.splitlines()
-        start = next(
-            index
-            for index, line in enumerate(lines)
-            if line.startswith('  LAUNCH_ENV_LOCK_DIR=')
-        )
-        end = next(
-            index
-            for index, line in enumerate(lines[start + 1 :], start + 1)
-            if line.startswith('  LAUNCH_ENV_KEYS=')
-        )
-        lock_functions = "\n".join(line[2:] for line in lines[start:end])
-
-        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
-            root = Path(tmp)
-            lock_dir = root / "launch-env.lock"
-            script = root / "lock.sh"
-            script.write_text(
-                "set -eu\n"
-                f"APP_STDERR_LOG={shlex.quote(str(root / 'launcher.stderr.log'))}\n"
-                f"WBP_LAUNCH_ENV_LOCK_DIR={shlex.quote(str(lock_dir))}\n"
-                f"{lock_functions}\n"
-                "acquire_launch_env_lock\n"
-                "sleep \"$1\"\n"
-                "release_launch_env_lock\n",
-                encoding="utf-8",
-            )
-            first = subprocess.Popen(["/bin/sh", str(script), "0.5"])
-            time.sleep(0.1)
-            started = time.monotonic()
-            second = subprocess.run(
-                ["/bin/sh", str(script), "0"],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            elapsed = time.monotonic() - started
-            first_returncode = first.wait(timeout=5)
-
-            self.assertEqual(first_returncode, 0)
-            self.assertEqual(second.returncode, 0, second.stderr)
-            self.assertGreaterEqual(elapsed, 0.3)
-            self.assertTrue(lock_dir.is_file())
-            lock_dir.unlink()
-
-    def test_repo_owned_launcher_default_lock_is_shared_across_profile_homes(
-        self,
-    ) -> None:
-        payload = runtime_mod.build_repo_owned_default_launcher_script_payload()
-        lines = payload.splitlines()
-        owner_setup_end = next(
-            index for index, line in enumerate(lines) if line.startswith("AUTH_FILE=")
-        )
-        owner_setup = "\n".join(lines[:owner_setup_end])
-        lock_start = next(
-            index
-            for index, line in enumerate(lines)
-            if line.startswith('  LAUNCH_ENV_LOCK_DIR=')
-        )
-        lock_end = next(
-            index
-            for index, line in enumerate(lines[lock_start + 1 :], lock_start + 1)
-            if line.startswith('  LAUNCH_ENV_KEYS=')
-        )
-        lock_functions = "\n".join(line[2:] for line in lines[lock_start:lock_end])
-
-        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
-            root = Path(tmp)
-            owner_home = root / "owner-home"
-            owner_home.mkdir()
-            profiles = [root / "profile-a", root / "profile-b"]
-            for profile in profiles:
-                profile.mkdir()
-            # Pre-create the shared launch-lock directory with owner-only
-            # permissions before spawning the two competing launcher scripts.
-            # The production launcher creates this directory once during
-            # onboarding; in this concurrency test, leaving its creation to
-            # two parallel `mkdir -p` + `chmod 700` + `stat` checks inside
-            # acquire_launch_env_lock exposes a benign startup race that only
-            # surfaces under full-suite CPU load. Pre-creating it matches the
-            # real launcher steady state and makes the test deterministic.
-            shared_lock_dir = (
-                owner_home
-                / ".codex-custom-cli"
-                / "managed"
-                / "launch-locks"
-                / "launch-env.lock"
-            )
-            shared_lock_dir.parent.mkdir(parents=True, exist_ok=True)
-            shared_lock_dir.parent.chmod(0o700)
-            shared_lock_dir.touch()
-            active_file = root / "active"
-            overlap_file = root / "overlap"
-            script = root / "lock.sh"
-            script.write_text(
-                f"{owner_setup}\n"
-                f"APP_STDERR_LOG={shlex.quote(str(root / 'launcher.stderr.log'))}\n"
-                f"{lock_functions}\n"
-                "acquire_launch_env_lock\n"
-                f"if [ -e {shlex.quote(str(active_file))} ]; then printf overlap > {shlex.quote(str(overlap_file))}; fi\n"
-                f"printf active > {shlex.quote(str(active_file))}\n"
-                "sleep 0.25\n"
-                f"rm -f {shlex.quote(str(active_file))}\n"
-                "release_launch_env_lock\n",
-                encoding="utf-8",
-            )
-            base_env = os.environ.copy()
-            base_env.pop("WBP_LAUNCH_ENV_LOCK_DIR", None)
-            base_env["WBP_OWNER_HOME"] = str(owner_home)
-            processes = []
-            for profile in profiles:
-                env = dict(base_env)
-                env["HOME"] = str(profile)
-                env["WBP_PROFILE_DIR"] = str(profile)
-                processes.append(
-                    subprocess.Popen(
-                        ["/bin/sh", str(script)],
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                        env=env,
-                    )
-                )
-            results = [process.communicate(timeout=5) for process in processes]
-
-            for process, (stdout, stderr) in zip(processes, results, strict=True):
-                self.assertEqual(process.returncode, 0, f"{stdout}\n{stderr}")
-            self.assertFalse(overlap_file.exists())
-            self.assertTrue(
-                (
-                    owner_home
-                    / ".codex-custom-cli/managed/launch-locks/launch-env.lock"
-                ).is_file()
-            )
-
     def test_repo_owned_launcher_owner_home_ignores_profile_specific_home(
         self,
     ) -> None:
@@ -24492,237 +24328,6 @@ class CliTests(unittest.TestCase):
             completed.stdout.strip(),
             pwd.getpwuid(os.getuid()).pw_dir,
         )
-
-    def test_repo_owned_launcher_signal_cleanup_terminates_without_continuing(
-        self,
-    ) -> None:
-        payload = runtime_mod.build_repo_owned_default_launcher_script_payload()
-        lines = payload.splitlines()
-        cleanup_start = next(
-            index
-            for index, line in enumerate(lines)
-            if line == "  cleanup_launch_env() {"
-        )
-        cleanup_end = next(
-            index
-            for index, line in enumerate(lines[cleanup_start + 1 :], cleanup_start + 1)
-            if line == "  launch_codex_app() {"
-        )
-        cleanup_block = "\n".join(
-            line[2:] for line in lines[cleanup_start:cleanup_end]
-        )
-
-        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
-            root = Path(tmp)
-            ready_file = root / "ready"
-            after_file = root / "after"
-            cleanup_file = root / "cleanup"
-            script = root / "signal.sh"
-            script.write_text(
-                "set -eu\n"
-                "restore_launch_env() { :; }\n"
-                f"release_launch_env_lock() {{ printf c >> {shlex.quote(str(cleanup_file))}; }}\n"
-                f"{cleanup_block}\n"
-                f"printf ready > {shlex.quote(str(ready_file))}\n"
-                "sleep 1\n"
-                f"printf after > {shlex.quote(str(after_file))}\n",
-                encoding="utf-8",
-            )
-            process = subprocess.Popen(["/bin/sh", str(script)])
-            try:
-                for _ in range(50):
-                    if ready_file.exists():
-                        break
-                    time.sleep(0.02)
-                self.assertTrue(ready_file.exists())
-                process.terminate()
-                returncode = process.wait(timeout=5)
-            finally:
-                if process.poll() is None:
-                    process.kill()
-                    process.wait(timeout=5)
-
-            self.assertEqual(returncode, 143)
-            self.assertFalse(after_file.exists())
-            self.assertEqual(cleanup_file.read_text(encoding="utf-8"), "c")
-
-    def test_repo_owned_launcher_serializes_with_persistent_stale_lock_file(self) -> None:
-        payload = runtime_mod.build_repo_owned_default_launcher_script_payload()
-        lines = payload.splitlines()
-        start = next(
-            index
-            for index, line in enumerate(lines)
-            if line.startswith('  LAUNCH_ENV_LOCK_DIR=')
-        )
-        end = next(
-            index
-            for index, line in enumerate(lines[start + 1 :], start + 1)
-            if line.startswith('  LAUNCH_ENV_KEYS=')
-        )
-        lock_functions = "\n".join(line[2:] for line in lines[start:end])
-
-        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
-            root = Path(tmp)
-            lock_dir = root / "launch-env.lock"
-            lock_dir.write_text("2147483647:1\n", encoding="utf-8")
-            active_file = root / "active"
-            overlap_file = root / "overlap"
-            script = root / "lock.sh"
-            script.write_text(
-                "set -eu\n"
-                f"APP_STDERR_LOG={shlex.quote(str(root / 'launcher.stderr.log'))}\n"
-                f"WBP_LAUNCH_ENV_LOCK_DIR={shlex.quote(str(lock_dir))}\n"
-                f"{lock_functions}\n"
-                "acquire_launch_env_lock\n"
-                f"if [ -e {shlex.quote(str(active_file))} ]; then printf overlap > {shlex.quote(str(overlap_file))}; fi\n"
-                f"printf active > {shlex.quote(str(active_file))}\n"
-                "sleep 0.25\n"
-                f"rm -f {shlex.quote(str(active_file))}\n"
-                "release_launch_env_lock\n",
-                encoding="utf-8",
-            )
-            first = subprocess.Popen(
-                ["/bin/sh", str(script)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            second = subprocess.Popen(
-                ["/bin/sh", str(script)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            first_stdout, first_stderr = first.communicate(timeout=5)
-            second_stdout, second_stderr = second.communicate(timeout=5)
-
-            self.assertEqual(first.returncode, 0, f"{first_stdout}\n{first_stderr}")
-            self.assertEqual(second.returncode, 0, f"{second_stdout}\n{second_stderr}")
-            self.assertFalse(overlap_file.exists())
-            self.assertTrue(lock_dir.is_file())
-            lock_dir.unlink()
-
-    def test_repo_owned_launcher_kernel_lock_recovers_after_killed_holder_child_exits(
-        self,
-    ) -> None:
-        payload = runtime_mod.build_repo_owned_default_launcher_script_payload()
-        lines = payload.splitlines()
-        start = next(
-            index
-            for index, line in enumerate(lines)
-            if line.startswith('  LAUNCH_ENV_LOCK_DIR=')
-        )
-        end = next(
-            index
-            for index, line in enumerate(lines[start + 1 :], start + 1)
-            if line.startswith('  LAUNCH_ENV_KEYS=')
-        )
-        lock_functions = "\n".join(line[2:] for line in lines[start:end])
-
-        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
-            root = Path(tmp)
-            lock_dir = root / "launch-env.lock"
-            lock_dir.unlink(missing_ok=True)
-            ready_file = root / "ready"
-            holder_script = root / "holder.sh"
-            holder_script.write_text(
-                "set -eu\n"
-                f"APP_STDERR_LOG={shlex.quote(str(root / 'holder.stderr.log'))}\n"
-                f"WBP_LAUNCH_ENV_LOCK_DIR={shlex.quote(str(lock_dir))}\n"
-                f"{lock_functions}\n"
-                "acquire_launch_env_lock\n"
-                f"printf ready > {shlex.quote(str(ready_file))}\n"
-                "sleep 1\n",
-                encoding="utf-8",
-            )
-            contender_script = root / "contender.sh"
-            contender_script.write_text(
-                "set -eu\n"
-                f"APP_STDERR_LOG={shlex.quote(str(root / 'contender.stderr.log'))}\n"
-                f"WBP_LAUNCH_ENV_LOCK_DIR={shlex.quote(str(lock_dir))}\n"
-                f"{lock_functions}\n"
-                "acquire_launch_env_lock\n"
-                "release_launch_env_lock\n",
-                encoding="utf-8",
-            )
-            holder = subprocess.Popen(["/bin/sh", str(holder_script)])
-            try:
-                for _ in range(50):
-                    if ready_file.exists():
-                        break
-                    time.sleep(0.02)
-                self.assertTrue(ready_file.exists())
-                holder.kill()
-                holder.wait(timeout=5)
-                started = time.monotonic()
-                contender = subprocess.run(
-                    ["/bin/sh", str(contender_script)],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                )
-                elapsed = time.monotonic() - started
-            finally:
-                if holder.poll() is None:
-                    holder.kill()
-                    holder.wait(timeout=5)
-                lock_dir.unlink(missing_ok=True)
-
-            self.assertEqual(contender.returncode, 0, contender.stderr)
-            self.assertLess(elapsed, 2.0)
-
-    def test_repo_owned_launcher_rejects_non_regular_lock_nodes_without_hanging(
-        self,
-    ) -> None:
-        payload = runtime_mod.build_repo_owned_default_launcher_script_payload()
-        lines = payload.splitlines()
-        start = next(
-            index
-            for index, line in enumerate(lines)
-            if line.startswith('  LAUNCH_ENV_LOCK_DIR=')
-        )
-        end = next(
-            index
-            for index, line in enumerate(lines[start + 1 :], start + 1)
-            if line.startswith('  LAUNCH_ENV_KEYS=')
-        )
-        lock_functions = "\n".join(line[2:] for line in lines[start:end])
-
-        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
-            root = Path(tmp)
-            target = root / "target"
-            target.write_text("not a lock\n", encoding="utf-8")
-            nodes = {
-                "fifo": root / "fifo.lock",
-                "symlink": root / "symlink.lock",
-            }
-            os.mkfifo(nodes["fifo"])
-            nodes["symlink"].symlink_to(target)
-
-            for label, lock_path in nodes.items():
-                with self.subTest(label=label):
-                    script = root / f"{label}.sh"
-                    script.write_text(
-                        "set -eu\n"
-                        f"APP_STDERR_LOG={shlex.quote(str(root / f'{label}.stderr.log'))}\n"
-                        f"WBP_LAUNCH_ENV_LOCK_DIR={shlex.quote(str(lock_path))}\n"
-                        f"{lock_functions}\n"
-                        "acquire_launch_env_lock\n",
-                        encoding="utf-8",
-                    )
-                    started = time.monotonic()
-                    completed = subprocess.run(
-                        ["/bin/sh", str(script)],
-                        check=False,
-                        capture_output=True,
-                        text=True,
-                        timeout=2,
-                    )
-                    elapsed = time.monotonic() - started
-
-                    self.assertEqual(completed.returncode, 9, completed.stderr)
-                    self.assertLess(elapsed, 1.0)
 
     def test_launch_smoke_does_not_overwrite_unmarked_default_launcher_file(self) -> None:
         original_text = "#!/bin/sh\nmode=\"$1\"\n[ \"$mode\" = smoke ] || exit 7\nexit 9\n"

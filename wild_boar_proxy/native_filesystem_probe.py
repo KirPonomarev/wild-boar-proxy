@@ -4924,7 +4924,7 @@ def run_native_filesystem_probe(
 ) -> dict[str, Any]:
     real_runtime_paths = RuntimePaths.from_env()
     local_token = emit_local_token(real_runtime_paths)
-    tmp_root = Path(tempfile.mkdtemp(prefix="wbp-native-fs-", dir="/tmp"))
+    tmp_root = Path(tempfile.mkdtemp(prefix="wbp-cdx-native-fs-", dir="/tmp"))
     layout = create_native_probe_layout(tmp_root)
     materialized = materialize_probe_profile(
         layout=layout,
