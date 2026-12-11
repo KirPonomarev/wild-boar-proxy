@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -19,7 +20,10 @@ import tempfile
 from threading import Lock, Timer, current_thread
 import time
 import tomllib
-from typing import Any
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .web_workflow_control import WorkflowControlState
 
 COMPANION_ACTION = "open_workflow_companion"
 COMPANION_CONFIG = "workflow-companion.json"
@@ -209,6 +213,9 @@ class WorkflowCompanion:
     _rpc: _Channel | None = field(default=None, init=False)
     _session: str = field(default="", init=False)
     _thread: str = field(default="", init=False)
+    _roster: list[dict[str, Any]] = field(default_factory=list, init=False)
+    _registry: dict[str, Any] = field(default_factory=dict, init=False)
+    _primary_role: str | None = field(default=None, init=False)
 
     def _verify_profile(self) -> None:
         profile = self.root / "codex-home"
@@ -245,6 +252,9 @@ class WorkflowCompanion:
 
     def _dispose(self) -> None:
         self._session = self._thread = ""
+        self._roster = []
+        self._registry = {}
+        self._primary_role = None
         if self._timer:
             self._timer.cancel()
             self._timer = None
@@ -277,13 +287,32 @@ class WorkflowCompanion:
             return _blocked("WBP_COMPANION_ALIAS", "Сообщения с адресатом отправляйте через «Воркфлоу».")
         return self._run(session, text, role)
 
-    def _run(self, session: str | None, text: str, role: str) -> dict[str, Any]:
+    def open_chat(self, state: WorkflowControlState, mode: str) -> dict[str, Any]:
+        if mode not in ("chatgpt_only", "api_only", "chatgpt_plus_api"):
+            return _blocked("WBP_CHAT_MODE", "Выберите режим запуска.")
+        return self._run(None, "", "", state=state, mode=mode)
+
+    def message(self, state: WorkflowControlState, session: str, alias: str, text: str, role: str) -> dict[str, Any]:
+        if (not isinstance(session, str) or not session or not isinstance(alias, str) or not alias
+                or not isinstance(text, str) or not text.strip() or len(text) > 8000
+                or not isinstance(role, str) or len(role) > 4096):
+            return _blocked("WBP_COMPANION_INPUT", "Проверьте адресата, текст и роль.")
+        return self._run(session, text.strip(), role, state=state, alias=alias)
+
+    def _run(
+        self, session: str | None, text: str, role: str, *, state: WorkflowControlState | None = None,
+        mode: str = "", alias: str = "",
+    ) -> dict[str, Any]:
         if not self._lock.acquire(blocking=False):
             return _blocked("WBP_COMPANION_BUSY", "Дождитесь завершения предыдущего запроса.")
         try:
-            if session is not None and (session != self._session or self._rpc is None):
+            if session is not None and (session != self._session or bool(self._roster) != (state is not None)):
                 return _blocked("WBP_COMPANION_EXPIRED", "Чат закрыт. Откройте Custom Codex заново.")
-            if session is None:
+            if state is not None:
+                result = self._chat(state, mode, alias, text, role)
+                if result.get("status") == "blocked":
+                    return result
+            elif session is None:
                 self._dispose()
                 result = self._launch()
             else:
@@ -306,6 +335,50 @@ class WorkflowCompanion:
         finally:
             self._lock.release()
 
+    def _chat(
+        self, state: WorkflowControlState, mode: str, alias: str, text: str, role: str,
+    ) -> dict[str, Any]:
+        from .web_workflow_control import chat_actors, run_chat_turn
+
+        document = state.registry_document()
+        if mode:
+            roster = chat_actors(document)
+            primary = [a for a in roster if a["primary"]] if mode != "api_only" else []
+            external = [a for a in roster if not a["primary"]] if mode != "chatgpt_only" else []
+            if ((mode != "api_only" and len(primary) != 1) or
+                    (mode != "chatgpt_only" and (not external or not state.live_dispatch_authorized or not state.adapter))):
+                return _blocked("WBP_CHAT_MODE_UNAVAILABLE", "Не все участники доступны. Проверьте подключения.")
+            self._dispose()
+            if primary:
+                result = self._launch()
+            else:
+                self._session = secrets.token_urlsafe(24)
+                result = {"session": self._session, "profile_bound": False}
+            self._registry = deepcopy(document)
+            self._roster = primary + external
+            return {**result, "actors": self._roster, "mode": mode}
+        if document != self._registry:
+            raise CompanionError("WBP_CHAT_REGISTRY_CHANGED", "Состав агентов изменился. Откройте чат заново.")
+        actors = [a for a in self._roster if a["alias"] == alias]
+        if len(actors) != 1:
+            return _blocked("WBP_CHAT_ALIAS", "Участник недоступен в этом режиме.")
+        actor = actors[0]
+        prefix, sep, body = text.partition(":")
+        aliases = {a.casefold() for a in actor["aliases"]}
+        if sep and prefix.strip().casefold() in aliases:
+            text = body.strip()
+            if not text:
+                return _blocked("WBP_COMPANION_INPUT", "Добавьте текст после имени участника.")
+        elif sep and (re.fullmatch(r"[a-zA-Z][\w-]*|Agent +\d+|\d+", prefix.strip(), re.I)
+                      or any(prefix.strip().casefold() == key.casefold() for a in self._roster for key in a["aliases"])):
+            return _blocked("WBP_CHAT_ALIAS", "Имя в сообщении не совпадает с адресатом.")
+        if actor["primary"]:
+            result = self._turn(text, role)
+            self._primary_role = role
+        else:
+            result = run_chat_turn(state, self._registry, alias, text, role)
+        return {**result, "alias": alias}
+
     def _launch(self) -> dict[str, Any]:
         self._verify_profile()
         if EXECUTABLE.resolve(strict=True) != EXECUTABLE or subprocess.run(
@@ -316,24 +389,30 @@ class WorkflowCompanion:
         self._scratch = tempfile.TemporaryDirectory(dir=self.root / "runtime", prefix="wbp-chat-")
         scratch = Path(self._scratch.name)
         self._rpc = _Channel(self.root / "codex-home", scratch)
-        self._rpc.request("initialize", clientInfo={"name": "wbp", "version": "0.3.6"})
+        self._rpc.request("initialize", clientInfo={"name": "wbp", "version": "0.3.7"})
         self._rpc.send({"method": "initialized", "params": {}})
         self._verify_account()
+        model = self._start_thread()
+        self._session = secrets.token_urlsafe(24)
+        return {"session": self._session, "profile_bound": True, "label": self.label, "model": model}
+
+    def _start_thread(self) -> str:
         result = self._rpc.request(
-            "thread/start", cwd=str(scratch), ephemeral=True, sandbox="read-only", approvalPolicy="never",
+            "thread/start", cwd=self._scratch.name, ephemeral=True, sandbox="read-only", approvalPolicy="never",
             developerInstructions="Text-only chat. Never use tools, inspect files, or claim to have edited a project.",
         )
         if (result["approvalPolicy"] != "never" or result["sandbox"]["type"] != "readOnly"
                 or result["modelProvider"] != "openai" or result.get("instructionSources")):
             raise CompanionError("WBP_COMPANION_POLICY", "Codex не подтвердил ограничения чата.")
         self._thread = result["thread"]["id"]
-        self._session = secrets.token_urlsafe(24)
-        return {"session": self._session, "profile_bound": True, "label": self.label, "model": result["model"]}
+        return result["model"]
 
     def _turn(self, text: str, role: str) -> dict[str, Any]:
         self._verify_profile()
         self._rpc.deadline = time.monotonic() + 90
         self._verify_account()
+        if self._primary_role is not None and role != self._primary_role:
+            self._start_thread()
         prompt = f"Роль для этого сообщения. {role}\n\n{text}" if role else text
         response = self._rpc.request("turn/start", threadId=self._thread,
                                      input=[{"type": "text", "text": prompt, "textElements": []}])

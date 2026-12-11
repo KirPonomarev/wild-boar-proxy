@@ -110,7 +110,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-The macOS workflow release 0.3.6 opens the local panel from Finder. By default
+The macOS workflow release 0.3.7 opens the local panel from Finder. By default
 it admits API workflows, API route controls, health refresh, and redacted
 diagnostic export. The explicit `--workflow-only` mode always blocks Codex
 launch. Both desktop modes block app copies, native window control, account
@@ -125,12 +125,29 @@ visible in API Connections.
 
 ### Custom Codex chat on a provisioned Mac
 
-On the Workflow screen, choose roles in the steps. Press **Открыть Custom
-Codex** above the execution modes. A separate WBP window shows the profile
-and model after Codex confirms the pinned Free account. A browser that blocks
-pop-ups gets the same chat in a dialog. Select the role for each message.
-Only the selected instruction and the text entered in the chat go to Codex.
-Step drafts stay in the panel. Run DIP separately with **Запустить воркфлоу**.
+1. Open **Wild Boar Proxy** in Applications. On **Старт**, press **Проверить
+   статус** for a local route and key check. Only a live reply verifies delivery.
+2. Choose **Codex + API**, **Только Codex** or **Только API**. The server
+   supplies the available participants. Assign each a role independently.
+   The presets cover orchestration, development, review, scanning, reasoning,
+   research, planning and testing. You can also clear the role or supply your
+   own instruction. A role grants no permissions. The browser remembers preset
+   choices per slot. Custom instructions stay in page memory.
+3. Press **Открыть Custom Codex**. The WBP window displays the profile and
+   model after the pinned Free account passes verification. If the browser
+   blocks pop-ups, WBP opens the same chat inside the panel. **Открыть чат
+   API** in API-only mode starts no Codex process.
+4. Choose **Кому** and check **Роль** before sending. A registered prefix
+   such as `DIP:` selects the recipient. Each message goes to one participant.
+   To ask Codex to review DIP's work, press **В черновик для Codex**, edit
+   the draft, then press **Отправить**. There is no automatic forwarding.
+
+Changing the Codex role starts a new thread. Each API chat question starts
+fresh and uses a single live workflow dispatch, billed by the provider.
+The panel retains bounded API receipts for the running session. To run
+multiple steps, choose **Воркфлоу**, assign each step's role and select
+`fresh`, `continue` or `fork` for context. Step drafts stay separate from
+chat. The workflow shows delivered answers alongside the receipts.
 
 The window uses a signed Codex app-server over private stdio. The chat is
 text-only and ephemeral. It has no project access. Closing the window or
@@ -164,9 +181,9 @@ the running panel for the same deployment. For package smoke
 verification, the executable accepts `--smoke-web-shell-json` and uses an
 isolated temporary deployment.
 
-To roll back 0.3.6, finish any active workflow, close the chat and stop the
-panel. Move only the companion binding into private rollback storage, restore
-the previous 0.3.4 WBP bundle and reopen it. Keep the profile directories,
+To roll back 0.3.7, finish any active workflow, close the chat and stop the
+WBP panel. Restore the saved 0.3.6 WBP bundle in Applications and reopen it.
+Keep the companion binding, profile directories,
 sign-in and credential store in place. The compatibility checkpoint before the Flash setup is
 `bf9f674be74fe9e5e799930b5da1516d643d00b0`. That revision predates
 `--workflow-only`; run it with the default read-only panel if you need that

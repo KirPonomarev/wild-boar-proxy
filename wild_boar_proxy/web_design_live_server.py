@@ -18705,7 +18705,11 @@ def build_handler(
                     "status": "ok",
                     "source": "ui_action_metadata",
                     "action_phase": "workflow_only" if workflow_companion is None else COMPANION_PHASE,
-                    **({"workflow_companion": {"label": workflow_companion.label}} if workflow_companion else {}),
+                    **({"workflow_companion": {
+                        "label": workflow_companion.label,
+                        "actors": web_workflow_control.chat_actors(handler_workflow_control_state.registry_document()),
+                        "live_admitted": handler_workflow_control_state.live_dispatch_authorized,
+                    }} if workflow_companion else {}),
                     **({"reopen_proof": proof} if proof else {}),
                     "actions": {
                         name: action
@@ -19446,6 +19450,24 @@ def build_handler(
             payload = self._read_json_body()
             action = payload.get("ui_action")
             if workflow_companion is not None:
+                if action == "open_workflow_chat" and payload.keys() == {"ui_action", "mode"}:
+                    if payload["mode"] in ("api_only", "chatgpt_plus_api"):
+                        snapshot = build_workflow_health_snapshot(
+                            handler_workflow_control_state, api_connections_readonly_runner,
+                        )
+                        if snapshot.get("workflow_health", {}).get("live_configuration_ready") is not True:
+                            self._send_json({
+                                "status": "blocked", "machine_error_code": "WBP_CHAT_API_UNAVAILABLE",
+                                "human_message": "API недоступен. Проверьте маршрут и ключ или выберите «Только Codex».",
+                            })
+                            return
+                    self._send_json(workflow_companion.open_chat(handler_workflow_control_state, payload["mode"]))
+                    return
+                if action == "message_workflow_chat" and payload.keys() == {"ui_action", "session", "alias", "text", "role"}:
+                    self._send_json(workflow_companion.message(
+                        handler_workflow_control_state, payload["session"], payload["alias"], payload["text"], payload["role"],
+                    ))
+                    return
                 if action == COMPANION_ACTION and payload.keys() == {"ui_action"}:
                     self._send_json(workflow_companion.open())
                     return
@@ -21802,6 +21824,10 @@ def build_handler(
                 text = text.replace('data-source="fixture"', 'data-source="live"', 1)
                 if restricted_workflow:
                     text = text.replace('class="desktop"', 'class="desktop" data-workflow-release', 1)
+                    text = text.replace("Wild Boar Proxy - предпросмотр операторского интерфейса", "Wild Boar Proxy", 1)
+                    text = text.replace("Демо-состояние неизвестно", "Проверяю состояние…", 1)
+                    text = text.replace("Предпросмотр UI · без live-команд", "Локальный профиль WBP", 1)
+                    text = text.replace("демо-просмотр UI", "", 1).replace(">Demo</span>", ">Локально</span>", 1)
             tags = (
                 f'<meta name="{WEB_TOKEN_META_NAME}" '
                 f'content="{html.escape(handler_web_token_state.token, quote=True)}">'

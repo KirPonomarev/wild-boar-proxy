@@ -87,6 +87,22 @@ const ACTION_STATUS_VISUAL_CLASS = {
 const SCREENS = ["quick-start", "overview", "accounts", "api-connections", "workflows", "diagnostics", "settings", "setup", "select-client", "import-existing"];
 const WORKFLOW_MAX_STEPS = 12;
 const WORKFLOW_ROLE_PRESETS = new Map([
+  ["orchestrator", {
+    label: "Оркестратор",
+    instruction: "Уточни цель, разбей задачу на этапы и составь задание исполнителю. Если получен его ответ, независимо проверь его и дай итог. Передачу выполняет пользователь."
+  }],
+  ["scanner", {
+    label: "Сканер",
+    instruction: "Быстро просмотри предоставленный материал и выдели важные места, пробелы и риски. Укажи, что стоит проверить подробнее."
+  }],
+  ["reasoner", {
+    label: "Глубокий анализ",
+    instruction: "Сравни возможные решения по единым критериям. Проверь допущения и пограничные случаи. Дай обоснованный вывод."
+  }],
+  ["researcher", {
+    label: "Исследователь",
+    instruction: "Собери факты из доступного материала, отдели их от предположений и укажи, каких данных не хватает."
+  }],
   ["planner", {
     label: "Планировщик",
     instruction: "Разбей задачу на выполнимые шаги. Укажи зависимости, риски и критерий готовности."
@@ -821,20 +837,12 @@ async function loadActionMetadata(signal = null) {
     actionMetadata = payload.actions || {};
     actionPhase = payload.action_phase || "live_readonly";
     sandboxActionPreflight = payload.sandbox_preflight || null;
-    const companion = document.getElementById("workflowOpenCompanion");
-    if (companion) {
-      const bar = document.getElementById("workflowCompanionBar");
-      bar.hidden = actionPhase !== "workflow_companion" || !payload.workflow_companion?.label;
-      companion.title = bar.hidden ? "" : payload.workflow_companion.label;
-      if (!bar.hidden && !companionView) {
-        document.getElementById("workflowCompanionStatus").textContent =
-          companion.title + " · отдельный чат с выбранными ролями";
-      }
-    }
+    configureChat(actionPhase === "workflow_companion" ? payload.workflow_companion : null);
   } catch (error) {
     if (signal?.aborted) {
       return;
     }
+    configureChat(null);
     actionMetadata = {};
     actionPhase = "live_readonly";
     sandboxActionPreflight = null;
@@ -901,6 +909,125 @@ function webPostHeaders(extraHeaders = {}) {
 }
 
 let companionView = null;
+let chatProfile = null;
+let chatApiReady = null;
+const chatRoles = new Map();
+
+function presetOptions() {
+  const options = [];
+  for (const [key, spec] of WORKFLOW_ROLE_PRESETS) options.push(new Option(spec.label, key));
+  return [...options, new Option("Без роли", "")];
+}
+
+function chatRole(actor) {
+  const key = actor.provider + "/" + actor.alias;
+  if (!chatRoles.has(key)) {
+    const defaults = { coding: "developer", coding_agent: "developer", primary: "orchestrator", reasoning: "reasoner" };
+    const initial = defaults[actor.role] || actor.role;
+    let preset = WORKFLOW_ROLE_PRESETS.has(initial) ? initial : (actor.primary ? "orchestrator" : "developer");
+    const saved = savedRolePreset(actor.slot);
+    if (saved === "" || WORKFLOW_ROLE_PRESETS.has(saved)) preset = saved;
+    chatRoles.set(key, { preset, custom: "" });
+  }
+  return chatRoles.get(key);
+}
+
+function activeChatActors(mode) {
+  return (chatProfile?.actors || []).filter(actor => actor.primary ? mode !== "api_only" : mode !== "chatgpt_only");
+}
+
+function updateChatMode() {
+  const mode = document.getElementById("chatMode").value;
+  const actors = activeChatActors(mode);
+  for (const row of document.querySelectorAll("#chatAssignments [data-alias]")) {
+    row.hidden = !actors.some(actor => actor.alias === row.dataset.alias);
+  }
+  const api = mode !== "chatgpt_only";
+  const allowed = (!api || (chatApiReady !== false && chatProfile?.live_admitted && actors.some(a => !a.primary)))
+    && (mode === "api_only" || actors.some(a => a.primary));
+  for (const id of ["startChat", "workflowOpenCompanion"]) {
+    const btn = document.getElementById(id);
+    btn.disabled = !allowed;
+    btn.textContent = mode === "api_only" ? "Открыть чат API" : "Открыть Custom Codex";
+  }
+  text("chatHint", !allowed ? "Проверьте подключения или выберите другой режим."
+    : [mode !== "api_only" ? "Вход Free проверяется при открытии." : "",
+      api ? "Запросы к API оплачиваются по тарифу провайдера." : "",
+      "Каждое сообщение получает один адресат."].filter(Boolean).join(" "));
+  text("workflowCompanionStatus", actors.map(a => a.alias + " · " +
+    (WORKFLOW_ROLE_PRESETS.get(chatRole(a).preset)?.label || (chatRole(a).preset ? "Своя роль" : "Без роли"))).join(" / "));
+}
+
+function configureChat(profile) {
+  if (!workflowDesktopRelease()) return;
+  const settings = document.getElementById("chatSettings");
+  if (!settings) return;
+  chatProfile = profile;
+  const start = document.getElementById("startChat");
+  const bar = document.getElementById("workflowCompanionBar");
+  settings.hidden = start.hidden = bar.hidden = !profile;
+  const connections = document.getElementById("chatConnections");
+  const assignments = document.getElementById("chatAssignments");
+  connections.replaceChildren();
+  assignments.replaceChildren();
+  if (!profile) {
+    connections.textContent = actionPhase === "workflow_only" ? "Панель API. Отдельный профиль Codex не подключён."
+      : "Не удалось получить список участников. Нажмите «Обновить».";
+    text("chatHint", "");
+    return;
+  }
+  document.title = "Wild Boar Proxy";
+  const mode = document.getElementById("chatMode");
+  if (!profile.actors.length) connections.textContent = "Проверьте реестр участников, затем нажмите «Обновить».";
+  for (const actor of profile.actors) {
+    const row = document.createElement("div");
+    row.className = "launch-row";
+    const title = document.createElement("div");
+    const name = document.createElement("strong");
+    name.textContent = actor.alias;
+    const aliases = document.createElement("span");
+    aliases.className = "secondary";
+    aliases.textContent = actor.aliases.slice(1).join(" · ");
+    title.append(name, aliases);
+    const provider = document.createElement("strong");
+    provider.textContent = actor.primary ? profile.label : (actor.provider === "deepseek" ? "DeepSeek" : actor.provider);
+    row.append(title, provider);
+    connections.append(row);
+
+    const editor = document.createElement("div");
+    editor.dataset.alias = actor.alias;
+    const label = document.createElement("label");
+    label.className = "launch-row";
+    const select = document.createElement("select");
+    select.setAttribute("aria-label", "Роль " + actor.alias);
+    select.replaceChildren(...presetOptions(), new Option("Своя инструкция", "custom"));
+    const chosen = chatRole(actor);
+    select.value = chosen.preset;
+    const custom = document.createElement("textarea");
+    custom.setAttribute("aria-label", "Инструкция " + actor.alias);
+    custom.maxLength = 4096;
+    custom.rows = 2;
+    custom.placeholder = "Что делает " + actor.alias + "?";
+    custom.value = chosen.custom;
+    custom.hidden = chosen.preset !== "custom";
+    custom.oninput = () => { chosen.custom = custom.value; text("startChatStatus", ""); };
+    select.onchange = () => {
+      chosen.preset = select.value;
+      text("startChatStatus", "");
+      custom.hidden = chosen.preset !== "custom";
+      saveRolePreset(actor.slot, chosen.preset);
+      if (!custom.hidden) custom.focus();
+      updateChatMode();
+    };
+    label.append("Роль " + actor.alias, select);
+    editor.append(label, custom);
+    assignments.append(editor);
+  }
+  mode.onchange = () => { text("startChatStatus", ""); updateChatMode(); };
+  updateChatMode();
+}
+
+
 
 async function companionRequest(ui_action, fields = {}) {
   const response = await fetch("api/action", {
@@ -918,19 +1045,37 @@ async function companionRequest(ui_action, fields = {}) {
 }
 
 function openWorkflowCompanion() {
-  const bar = document.getElementById("workflowCompanionBar");
-  if (bar.hidden) return;
-  if (companionView?.active()) {
-    companionView.updateRoles();
-    companionView.focus();
+  if (!chatProfile) return;
+  const mode = document.getElementById("chatMode").value;
+  const actors = activeChatActors(mode);
+  const primary = mode !== "api_only";
+  const title = primary ? "Custom Codex" : "Чат API";
+  const label = chatProfile.label;
+  const notice = message => {
+    text("startChatStatus", message);
+    text("workflowCompanionStatus", message);
+  };
+  if (actors.some(a => chatRole(a).preset === "custom" && !chatRole(a).custom.trim())) {
+    notice("Заполните свою инструкцию на экране «Старт».");
+    document.querySelector("#chatAssignments [data-alias]:not([hidden]) textarea:not([hidden])")?.focus();
     return;
   }
-  const popup = window.open("", "_blank", "popup,width=720,height=790");
+  const key = JSON.stringify([mode, actors]);
+  if (companionView?.active()) {
+    if (companionView.key !== key) {
+      notice("Закройте текущий чат перед сменой режима.");
+    } else {
+      companionView.updateRoles();
+      companionView.focus();
+    }
+    return;
+  }
+  const popup = window.open("", "_blank", "popup,width=760,height=840");
   const chat = document.getElementById("workflowCompanionTemplate").content.firstElementChild.cloneNode(true);
   const dialog = popup ? null : document.createElement("dialog");
   if (popup) {
     popup.opener = null;
-    popup.document.title = "Custom Codex · WBP";
+    popup.document.title = title + " · WBP";
     popup.document.documentElement.lang = "ru";
     const css = popup.document.createElement("style");
     const sheet = document.querySelector('link[href="styles/overview.css"]')?.sheet;
@@ -944,47 +1089,49 @@ function openWorkflowCompanion() {
     dialog.showModal();
   }
   const get = selector => chat.querySelector(selector);
+  get("[data-heading]").textContent = title;
   const account = get("[data-account]");
   const status = get("[data-status]");
   const messages = get(".codex-messages");
-  const roles = get("select");
+  const to = get("[data-to]");
+  const roles = get("[data-role]");
   const form = get("form");
   const input = get("textarea");
   const submit = get('[type="submit"]');
   const retry = get("[data-retry]");
-  const panelStatus = document.getElementById("workflowCompanionStatus");
-  const label = document.getElementById("workflowOpenCompanion").title;
+  const handoff = get("[data-handoff]");
   let session = "";
   let closed = false;
-
-  function updateRoles() {
-    const choices = [];
-    for (const [index, step] of workflowDraftSteps.entries()) {
-      const preset = WORKFLOW_ROLE_PRESETS.get(step.role_preset);
-      if (preset) {
-        choices.push(new Option(`Шаг ${index + 1} · ${preset.label}`, preset.label + ". " + preset.instruction));
-      } else if (step.role_preset === "custom" && step.role_instruction.trim()) {
-        choices.push(new Option(`Шаг ${index + 1} · Своя инструкция`, step.role_instruction.trim()));
-      }
-    }
-    if (!choices.length) {
-      choices.push(new Option("Без роли", ""));
-      for (const { label, instruction } of WORKFLOW_ROLE_PRESETS.values()) {
-        choices.push(new Option(label, label + ". " + instruction));
-      }
-    } else {
-      choices.push(new Option("Без роли", ""));
-    }
-    roles.replaceChildren(...choices);
+  let previous = null;
+  let choices = new Map();
+  const current = () => actors.find(a => a.alias === to.value);
+  to.replaceChildren(...actors.map(actor => new Option(actor.alias, actor.alias)));
+  function selectRecipient() {
+    const choice = choices.get(to.value);
+    roles.replaceChildren(...presetOptions());
+    if (choice.custom) roles.add(new Option("Своя инструкция", "custom"));
+    roles.value = choice.preset;
+    submit.textContent = "Отправить · " + to.value;
+    status.textContent = current().primary ? "При смене роли Codex начинает новый контекст."
+      : "Запрос к API оплачивается отдельно. Каждый вопрос начинает новый контекст.";
   }
-
+  function updateRoles() {
+    choices = new Map(actors.map(a => [a.alias, { ...chatRole(a) }]));
+    selectRecipient();
+  }
+  function recipientFor(text) {
+    const prefix = text.trimStart().split(":", 1)[0].trim();
+    if (!text.includes(":")) return current();
+    const actor = actors.find(a => a.aliases.some(k => k.toLowerCase() === prefix.toLowerCase()));
+    if (actor) return actor;
+    return /^(?:[a-z][\w-]*|Agent +\d+|\d+)$/i.test(prefix) ? null : current();
+  }
   function release() {
     if (session) {
       companionRequest("close_workflow_companion", { session }).catch(() => {});
       session = "";
     }
   }
-
   function close() {
     if (closed) return;
     closed = true;
@@ -992,56 +1139,54 @@ function openWorkflowCompanion() {
     window.removeEventListener("pagehide", close);
     if (companionView === view) {
       companionView = null;
-      panelStatus.textContent = label + " · отдельный чат с выбранными ролями";
+      text("startChatStatus", "");
+      updateChatMode();
     }
     dialog?.remove();
     if (popup && !popup.closed) popup.close();
   }
-
   function showError(error) {
     status.textContent = error.message || "Связь с WBP прервана.";
-    panelStatus.textContent = status.textContent;
+    notice(status.textContent);
     retry.hidden = false;
   }
-
   async function connect() {
-    retry.hidden = true;
+    retry.hidden = handoff.hidden = true;
     submit.disabled = true;
-    account.textContent = label;
-    panelStatus.textContent = status.textContent = "Проверяю вход Free…";
+    account.textContent = actors.map(a => a.alias).join(" + ");
+    status.textContent = primary ? "Проверяю вход Free…" : "Проверяю маршрут…";
+    notice(status.textContent);
     try {
-      const packet = await companionRequest("open_workflow_companion");
+      const packet = await companionRequest("open_workflow_chat", { mode });
       session = packet.session;
       if (closed) return release();
-      if (!session || packet.profile_bound !== true || packet.label !== label) {
+      if (!session || packet.mode !== mode || JSON.stringify(packet.actors) !== JSON.stringify(actors)
+          || (primary && (packet.profile_bound !== true || packet.label !== label))) {
         release();
-        throw new Error("Профиль не подтверждён.");
+        throw new Error("Состав участников изменился. Обновите WBP.");
       }
       while (messages.children.length > 1) messages.lastElementChild.remove();
-      account.textContent = label + " · " + packet.model;
-      panelStatus.textContent = label + " · чат открыт";
-      status.textContent = "Вход подтверждён. Чат закроется через 15 минут бездействия.";
+      previous = null;
+      account.textContent = [primary ? label + " · " + packet.model : "",
+        ...actors.filter(a => !a.primary).map(a => a.alias + " · " + a.provider)].filter(Boolean).join("   /   ");
+      notice(title + " открыт. Сеанс завершается через 15 минут бездействия.");
+      selectRecipient();
       submit.disabled = false;
       input.focus();
     } catch (error) {
       if (!closed) showError(error);
     }
   }
-
   function append(author, text) {
     const item = messages.ownerDocument.createElement("article");
-    const title = messages.ownerDocument.createElement("strong");
-    title.textContent = author;
-    item.append(title, text);
+    const heading = messages.ownerDocument.createElement("strong");
+    heading.textContent = author;
+    item.append(heading, text);
     messages.append(item);
     messages.scrollTop = messages.scrollHeight;
   }
-
-  const view = {
-    active: () => !closed && (!popup || !popup.closed),
-    updateRoles,
-    focus: () => { popup?.focus(); input.focus(); }
-  };
+  const view = { key, active: () => !closed && (!popup || !popup.closed),
+    updateRoles, focus: () => { popup?.focus(); input.focus(); } };
   companionView = view;
   updateRoles();
   window.addEventListener("pagehide", close, { once: true });
@@ -1049,6 +1194,28 @@ function openWorkflowCompanion() {
   dialog?.addEventListener("close", close, { once: true });
   get("[data-close]").addEventListener("click", close);
   retry.addEventListener("click", connect);
+  to.onchange = selectRecipient;
+  roles.onchange = () => { choices.get(to.value).preset = roles.value; };
+  input.oninput = () => {
+    const actor = recipientFor(input.value);
+    if (actor && to.value !== actor.alias) {
+      to.value = actor.alias;
+      selectRecipient();
+    }
+  };
+  handoff.onclick = () => {
+    if (!previous) return;
+    if (input.value.trim()) {
+      status.textContent = "Сначала отправьте или уберите черновик.";
+      return;
+    }
+    const next = actors.find(a => a.alias !== previous.alias);
+    to.value = next.alias;
+    selectRecipient();
+    input.value = "Проверь ответ от " + previous.alias + " и предложи следующий шаг.\n\n" + previous.output;
+    status.textContent = "Ответ вставлен в черновик. Проверьте текст перед отправкой.";
+    input.focus();
+  };
   input.addEventListener("keydown", event => {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
@@ -1059,26 +1226,40 @@ function openWorkflowCompanion() {
     event.preventDefault();
     const text = input.value.trim();
     if (!session || submit.disabled || !text) return;
-    if (/^\s*(?:[a-z][\w-]*|Agent +\d+)\s*:/i.test(text)) {
-      status.textContent = "Сообщения с адресатом отправляйте через «Воркфлоу».";
+    const actor = recipientFor(text);
+    if (!actor || actor !== current()) {
+      status.textContent = "Проверьте адресата и имя перед двоеточием.";
       return;
     }
-    const role = roles.value;
+    if (text.length > 8000) {
+      status.textContent = "Сократите сообщение до 8000 символов.";
+      return;
+    }
+    const alias = actor.alias;
+    const preset = WORKFLOW_ROLE_PRESETS.get(roles.value);
+    const role = roles.value === "custom" ? choices.get(alias).custom.trim()
+      : (preset ? preset.label + ". " + preset.instruction : "");
     const author = roles.selectedOptions[0].textContent;
-    submit.disabled = roles.disabled = input.disabled = true;
-    status.textContent = "Codex отвечает…";
+    submit.disabled = to.disabled = roles.disabled = input.disabled = handoff.disabled = true;
+    status.textContent = alias + " отвечает…";
     try {
-      const packet = await companionRequest("ask_workflow_companion", { session, role, text });
+      const packet = await companionRequest("message_workflow_chat", { session, alias, role, text });
       if (closed) return;
-      append("Вы", text);
-      append("Codex · " + author, packet.output_text);
+      if (packet.alias !== alias || !packet.output_text || (!actor.primary && !packet.live_provider_proven)) {
+        throw new Error("WBP не подтвердил источник ответа.");
+      }
+      append("Вы → " + alias, text);
+      append(alias + " · " + author, packet.output_text);
+      previous = { alias, output: packet.output_text };
+      handoff.hidden = actors.length < 2;
+      handoff.textContent = "В черновик для " + (actors.find(a => a.alias !== alias)?.alias || "");
       input.value = "";
-      status.textContent = "Ответ получен.";
-      submit.disabled = false;
+      retry.hidden = true;
+      status.textContent = "Ответ получен · " + (actor.primary ? label : actor.provider);
     } catch (error) {
       if (!closed) showError(error);
     } finally {
-      roles.disabled = input.disabled = false;
+      submit.disabled = to.disabled = roles.disabled = input.disabled = handoff.disabled = false;
       input.focus();
     }
   });
@@ -1435,6 +1616,12 @@ function renderWorkflowRunResult(packet) {
       ? `Источник контекста: ${receipt.visible_context_source_step}`
       : "Новый контекст";
     row.append(title, state, code, source);
+    if (delivered && receipt.live_provider_proven === true && receipt.output_text) {
+      const answer = document.createElement("div");
+      answer.className = "workflow-answer";
+      answer.textContent = receipt.output_text;
+      row.append(answer);
+    }
     list.append(row);
   });
   progress.append(list);
@@ -4287,6 +4474,21 @@ function codexRouteSelectionHasValue(selection) {
       || selection.api_reasoning_option_id
     )
   );
+}
+
+// Store only the preset name for a numbered slot. Assignments, aliases,
+// instructions and messages never come from the browser's preference store.
+function savedRolePreset(slot) {
+  try { return window.localStorage.getItem("wbp.role.v1/" + slot); }
+  catch { return null; }
+}
+
+function saveRolePreset(slot, preset) {
+  const key = "wbp.role.v1/" + slot;
+  try {
+    if (preset === "" || WORKFLOW_ROLE_PRESETS.has(preset)) window.localStorage.setItem(key, preset);
+    else window.localStorage.removeItem(key);
+  } catch {}
 }
 
 function readStoredCodexRouteSelection() {
@@ -13438,7 +13640,7 @@ function setSourceCopy(source) {
   const screen = currentScreen();
   if (workflowDesktopRelease()) {
     const subtitles = {
-      "quick-start": "Проверьте настройку и запустите воркфлоу.",
+      "quick-start": "Выберите участников и назначьте роли перед запуском.",
       overview: "",
       "api-connections": "Маршруты и ключи провайдеров.",
       workflows: "Агенты, роли и результаты шагов.",
@@ -18257,6 +18459,10 @@ function renderSnapshot(snapshot) {
 
   const healthSummary = document.querySelector(`[data-workflow-health="${currentScreen()}"]`);
   if (workflowDesktopRelease() && healthSummary) {
+    if (chatProfile) {
+      chatApiReady = safeSnapshot.workflow_health?.live_configuration_ready === true;
+      updateChatMode();
+    }
     const route = runtime.endpoint === "unknown" || runtime.endpoint === "—" ? "" : `${runtime.endpoint}. `;
     healthSummary.textContent = route + runtime.human_message;
     return;
@@ -18503,6 +18709,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.querySelector(".workflow-step:last-child textarea")?.focus();
   });
   document.getElementById("workflowRun")?.addEventListener("click", () => runWorkflowControl());
+  document.getElementById("startChat")?.addEventListener("click", openWorkflowCompanion);
   document.getElementById("workflowOpenCompanion")?.addEventListener("click", openWorkflowCompanion);
   document.getElementById("workflowsScreen")?.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {

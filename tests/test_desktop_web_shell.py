@@ -188,6 +188,9 @@ class DesktopWebShellTest(unittest.TestCase):
         self.assertEqual(desktop_web_shell._fetch_json(base + "/api/actions")["action_phase"], "workflow_companion")
         for path, data in (
             ("/api/action", b'{"ui_action":"open_workflow_companion","profile":"other"}'),
+            ("/api/action", b'{"ui_action":"open_workflow_chat","mode":"chatgpt_only","profile":"other"}'),
+            ("/api/action", b'{"ui_action":"message_workflow_chat","session":"s","alias":"DIP","role":"r",'
+                            b'"text":"hello","route_id":"other"}'),
             ("/api/action", b'{"ui_action":"launch_custom_client_native"}'),
             ("/api/codex/custom/native-launch", b"{}"),
         ):
@@ -198,6 +201,19 @@ class DesktopWebShellTest(unittest.TestCase):
                 self.assertEqual(response.code, 403)
                 self.assertEqual(json.load(response)["machine_error_code"], "WEB_WORKFLOW_ONLY_ROUTE_BLOCKED")
         companion.open.assert_not_called()
+        companion.open_chat.assert_not_called()
+        companion.message.assert_not_called()
+        companion.open_chat.return_value = {"status": "ok", "session": "local"}
+        companion.message.return_value = {"status": "ok", "output_text": "hello"}
+        for action in (
+            {"ui_action": "open_workflow_chat", "mode": "chatgpt_only"},
+            {"ui_action": "message_workflow_chat", "session": "local", "alias": "Codex", "text": "test", "role": "r"},
+        ):
+            req = request.Request(base + "/api/action", data=json.dumps(action).encode(), headers=headers)
+            with desktop_web_shell.NO_PROXY_OPENER.open(req, timeout=5) as response:
+                self.assertEqual(json.load(response)["status"], "ok")
+        companion.open_chat.assert_called_once_with(mock.ANY, "chatgpt_only")
+        companion.message.assert_called_once_with(companion.open_chat.call_args.args[0], "local", "Codex", "test", "r")
         request_open = request.Request(
             base + "/api/action", data=b'{"ui_action":"open_workflow_companion"}', headers=headers,
         )

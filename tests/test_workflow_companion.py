@@ -10,6 +10,9 @@ import unittest
 from unittest import mock
 
 from wild_boar_proxy import workflow_companion as companion
+from wild_boar_proxy import actor_registry, web_workflow_control as control
+from wild_boar_proxy.custom_agent_bindings import default_agent_bindings
+from wild_boar_proxy.deepseek_route_profile import build_deepseek_route_definition
 
 
 class WorkflowCompanionTest(unittest.TestCase):
@@ -51,13 +54,80 @@ class WorkflowCompanionTest(unittest.TestCase):
         self.addCleanup(instance.close)
         return instance
 
-    def start(self):
+    def chat_state(self):
+        route = build_deepseek_route_definition(enabled=True)
+        document = actor_registry.build_actor_registry_document(
+            default_agent_bindings(primary_model_id="gpt-5.5", api_route_id=route["route_id"]),
+            route_records=[route],
+        )
+        return control.WorkflowControlState(
+            registry_document=document, adapter=mock.Mock(), live_dispatch_authorized=True,
+        )
+
+    def start(self, state=None):
         instance = self.bind()
         with (mock.patch.object(companion, "EXECUTABLE", self.profile / "installation_id"),
               mock.patch.object(companion.subprocess, "run", return_value=mock.Mock(returncode=0)),
               mock.patch.object(companion, "_Channel", return_value=self.rpc)):
-            result = instance.open()
+            result = instance.open_chat(state, "chatgpt_plus_api") if state else instance.open()
         return instance, result
+
+    def test_api_only_binds_registry_without_opening_codex(self):
+        state = self.chat_state()
+        instance = self.bind()
+        with mock.patch.object(instance, "_launch") as launch, mock.patch.object(control, "run_chat_turn") as dispatch:
+            for mode in ("unknown", None, {}):
+                self.assertEqual(instance.open_chat(state, mode)["machine_error_code"], "WBP_CHAT_MODE")
+            state.live_dispatch_authorized = False
+            for mode in ("api_only", "chatgpt_plus_api"):
+                self.assertEqual(instance.open_chat(state, mode)["machine_error_code"], "WBP_CHAT_MODE_UNAVAILABLE")
+            state.live_dispatch_authorized = True
+            result = instance.open_chat(state, "api_only")
+            self.assertFalse(result["profile_bound"])
+            self.assertEqual([a["alias"] for a in result["actors"]], ["DIP"])
+            sid = result["session"]
+            for alias, text in (("Codex", "test"), ("DIP", "DIPP: test"), ("DIP", "Codex: message"),
+                                ("DIP", "DIP:  "), ("DIP", []), ("", "test")):
+                self.assertEqual(instance.message(state, sid, alias, text, "")["status"], "blocked")
+            self.assertEqual(instance.ask(sid, "test", "")["status"], "blocked")
+            dispatch.assert_not_called()
+            dispatch.return_value = {"status": "ok", "output_text": "answer", "live_provider_proven": True}
+            result = instance.message(state, sid, "DIP", "agent 2: question", "independent check")
+            self.assertEqual(result["alias"], "DIP")
+            dispatch.assert_called_once_with(state, state.registry_document(), "DIP", "question", "independent check")
+            state.registry_document()["slot_bindings"][1]["aliases"].append("Other")
+            changed = instance.message(state, sid, "DIP", "question", "")
+            self.assertEqual(changed["machine_error_code"], "WBP_CHAT_REGISTRY_CHANGED")
+            self.assertEqual(instance.message(state, sid, "DIP", "question", "")["machine_error_code"],
+                             "WBP_COMPANION_EXPIRED")
+            dispatch.assert_called_once()
+            launch.assert_not_called()
+
+    def test_mixed_chat_no_relay_new_context_after_role_change_and_identity_recheck(self):
+        state = self.chat_state()
+        instance, result = self.start(state)
+        self.assertTrue(result["profile_bound"])
+        sid = result["session"]
+        self.rpc.receive.side_effect = [
+            {"method": "item/completed", "params": {"threadId": "test-thread", "turnId": "test-turn",
+             "item": {"type": "agentMessage", "phase": "final_answer", "text": "answer"}}},
+            {"method": "turn/completed", "params": {"threadId": "test-thread",
+             "turn": {"id": "test-turn", "status": "completed"}}},
+        ] * 3
+        with mock.patch.object(control, "run_chat_turn") as dispatch:
+            self.assertEqual(instance.message(state, sid, "Codex", "DIP: wrong", "")["status"], "blocked")
+            for role in ("orchestrator", "orchestrator", "reviewer"):
+                answer = instance.message(state, sid, "Codex", "Codex: test", role)
+                self.assertEqual(answer["output_text"], "answer")
+                self.assertEqual(self.rpc.request.call_args.kwargs["input"][0]["text"],
+                                 f"Роль для этого сообщения. {role}\n\ntest")
+            self.account["account"]["planType"] = "plus"
+            self.assertEqual(instance.message(state, sid, "Codex", "test", "scanner")["machine_error_code"],
+                             "WBP_COMPANION_ACCOUNT")
+            dispatch.assert_not_called()
+        methods = [call.args[0] for call in self.rpc.request.call_args_list]
+        self.assertEqual(methods.count("thread/start"), 2)
+        self.assertEqual(methods.count("turn/start"), 3)
 
     def test_owner_binding_only(self):
         self.assertIsNone(companion.load_workflow_companion(self.root))

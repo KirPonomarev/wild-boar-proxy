@@ -9058,3 +9058,135 @@ button:disabled {
 }
 .codex-messages article:nth-of-type(odd) { background: var(--blue-bg); margin-left: 12%; }
 .codex-messages article strong { display: block; color: var(--blue); margin-bottom: 6px; }
+
+/* Local launch panel. Geometry and colors follow the owner's Open Paper Clean screen. */
+.desktop[data-workflow-release] {
+  --surface: #f7eedf;
+  --canvas: #efe5d4;
+  --secondary: #62594f;
+  --muted: #685e54;
+  --border: #d7cdba;
+  --blue: #2e644d;
+  --blue-bg: #e6eadb;
+  --sidebar-width: clamp(215px, 17vw, 270px);
+  --radius-button: 3px;
+  --radius-chip: 3px;
+  --radius-card: 5px;
+  padding: 0;
+}
+.desktop[data-workflow-release] .window {
+  width: 100%;
+  height: 100dvh;
+  min-height: 0;
+  border: none;
+  border-radius: 0;
+}
+.desktop[data-workflow-release] .window::after { display: none; }
+.desktop[data-workflow-release] .window::before {
+  content: "WBP  /  LOCAL DESKTOP  0.3.7";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 30px;
+  z-index: 4;
+  padding-inline: 32px;
+  background: #201d19;
+  color: #f3e7d2;
+  font: 600 11px/30px var(--font-mono);
+  letter-spacing: 1.6px;
+}
+.desktop[data-workflow-release] .traffic { top: 57px; left: 32px; }
+.desktop[data-workflow-release] .traffic span { height: 9px; width: 9px; }
+.desktop[data-workflow-release] .sidebar { top: 30px; background: var(--canvas); padding: 65px 28px 20px; overflow-y: auto; }
+.desktop[data-workflow-release] .brand .name { font-size: 15px; letter-spacing: 3px; }
+.desktop[data-workflow-release] .brand img { width: 164px; }
+.desktop[data-workflow-release] .nav { gap: 2px; padding-top: 16px; border-top: 1px solid var(--border); }
+.desktop[data-workflow-release] .nav-item { border-radius: 0; border-left: 3px solid transparent; }
+.desktop[data-workflow-release] .nav-item.active { background: #e6dcc9; border-left-color: var(--blue); }
+.desktop[data-workflow-release] .main { top: 30px; }
+.desktop[data-workflow-release][data-screen="quick-start"] .main {
+  padding: clamp(25px, 5vh, 60px) clamp(28px, 3.5vw, 62px) 25px;
+}
+.desktop[data-workflow-release][data-screen="quick-start"] .main-header {
+  background: none;
+  position: static;
+  border: none;
+  box-shadow: none;
+  border-radius: 0;
+  border-bottom: 1px solid var(--border);
+  padding: 0 0 clamp(20px, 4vh, 46px);
+  margin: 0 0 clamp(20px, 4vh, 46px);
+}
+.desktop[data-workflow-release][data-screen="quick-start"] .main-header > div:first-child { display: block; }
+.desktop[data-workflow-release][data-screen="quick-start"] .main-header > div:first-child::before { display: none; }
+.desktop[data-workflow-release][data-screen="quick-start"] h1 {
+  display: block;
+  font-size: 24px;
+  line-height: 32px;
+  letter-spacing: .16em;
+  font-weight: 500;
+  text-transform: uppercase;
+}
+.desktop[data-workflow-release][data-screen="quick-start"] .subtitle,
+.desktop[data-workflow-release][data-screen="quick-start"] #workflowReleaseReceipt { display: block; }
+.desktop[data-workflow-release] .button.primary, .codex-chat .button.primary {
+  background: #2e6049; color: #fffaf0; border-color: #2e6049;
+}
+.desktop[data-workflow-release] .button.primary:hover, .codex-chat .button.primary:hover { background: #234e3b; }
+.launch-desk { display: grid; gap: clamp(26px, 5vh, 54px); }
+.launch-desk small {
+  color: #746859;
+  text-transform: uppercase;
+  letter-spacing: .26em;
+  font: 600 11px/14px var(--font-ui);
+}
+.launch-desk h2 { font-size: 20px; font-weight: 500; margin: 9px 0 22px; }
+.launch-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5%; }
+.launch-row {
+  display: grid;
+  grid-template-columns: minmax(95px, 1fr) minmax(120px, 1.35fr);
+  align-items: center;
+  min-height: 59px;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.launch-row .secondary { display: block; font-size: 12px; }
+.launch-row strong { font-weight: 600; overflow-wrap: anywhere; }
+.launch-desk select, .launch-desk textarea {
+  font: 500 15px/20px var(--font-ui);
+  color: var(--text);
+  background: #fffaf266;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #cfc2ae;
+  border-radius: 3px;
+  padding: 9px;
+}
+.launch-desk textarea { margin-block: 8px; resize: vertical; }
+.launch-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 13px; justify-content: space-between; margin-top: 24px; }
+.launch-tools .launch-link { border: none; padding: 6px 0; cursor: pointer; background: none; font: inherit; }
+.launch-tools a, .launch-tools .launch-link { font-size: 14px; color: var(--blue); text-underline-offset: 4px; text-decoration: underline; }
+.launch-check { border-top: 1px solid var(--border); padding-top: clamp(18px, 3vh, 30px); }
+.launch-check p { max-width: 830px; line-height: 1.55; margin: 8px 0; }
+#startChatStatus { min-height: 20px; margin-top: 10px; text-align: right; }
+.desktop[data-workflow-release][data-screen="quick-start"] #startChat { height: 46px; padding-inline: 22px; font-size: 15px; }
+.chat-controls { display: flex; gap: 14px; flex-wrap: wrap; }
+.chat-controls label { flex: 1 1 210px; }
+.chat-controls select { flex: 1; }
+.codex-chat { --surface: #f7eedf; --surface-muted: #ece1ce; --blue: #264e3e; --blue-bg: #e5ecde; --radius-button: 5px; }
+.workflow-answer { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); padding-block: 8px; }
+@media (max-width: 980px) {
+  .desktop[data-workflow-release] .window { height: auto; padding-top: 30px; }
+  .desktop[data-workflow-release] .sidebar { padding: 10px 12px; }
+  .desktop[data-workflow-release] .nav { padding: 0; border: 0; grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .desktop[data-workflow-release] .nav-item { font-size: 13px; padding-inline: 5px; gap: 6px; }
+}
+@media (max-width: 740px) {
+  .desktop[data-workflow-release][data-screen="quick-start"] .main { padding: 22px 16px; }
+  .desktop[data-workflow-release][data-screen="quick-start"] .main-header { display: grid; gap: 12px; }
+  .desktop[data-workflow-release][data-screen="quick-start"] h1 { font-size: 20px; }
+  .launch-columns { grid-template-columns: minmax(0,1fr); gap: 25px; }
+  .launch-desk h2 { margin-bottom: 12px; }
+  .launch-row { min-height: 50px; }
+  .launch-tools { margin-top: 15px; }
+  .launch-tools .button { flex: 1; justify-content: center; }
+}

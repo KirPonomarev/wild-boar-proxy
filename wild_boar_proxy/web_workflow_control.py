@@ -545,7 +545,69 @@ def _history_entry(
     }
 
 
-def _run_packet(state: WorkflowControlState, payload: Mapping[str, Any]) -> dict[str, Any]:
+def chat_actors(document: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Public labels only. The session keeps the full registry snapshot on the server."""
+    if actor_registry.validate_actor_registry_document(document).get("valid") is not True:
+        return []
+    actors = {a["actor_id"]: a for a in document["actors"]}
+    assignments = {a["slot_id"]: a for a in document["role_assignments"]}
+    roster = []
+    seen = set()
+    for binding in document["slot_bindings"]:
+        actor = actors.get(binding["actor_id"], {})
+        if binding.get("enabled") is not True or actor.get("enabled") is not True:
+            continue
+        primary = binding["slot_id"] == actor_registry.PRIMARY_SLOT_ID
+        if actor.get("transport_adapter_id") != (
+            actor_registry.NATIVE_PRIMARY_ADAPTER if primary else actor_registry.API_ADAPTER
+        ):
+            continue
+        if any(not isinstance(alias, str) or len(alias) > MAX_ALIAS_CHARS for alias in binding["aliases"]):
+            return []
+        aliases = [alias.strip() for alias in binding["aliases"]]
+        if not aliases or any(alias.casefold() in seen for alias in aliases):
+            return []
+        seen.update(alias.casefold() for alias in aliases)
+        roster.append({
+            "primary": primary, "slot": binding["slot_id"], "alias": aliases[0], "aliases": aliases,
+            "provider": actor["provider_id"], "role": assignments.get(binding["slot_id"], {}).get("role_label"),
+        })
+    if sum(not a["primary"] for a in roster) > 2:
+        return []
+    return sorted(roster, key=lambda a: not a["primary"])
+
+
+def run_chat_turn(
+    state: WorkflowControlState, registry: Mapping[str, Any], alias: str, text: str, role: str,
+) -> dict[str, Any]:
+    """Exactly one explicit addressed API request through the normal live writer and receipts."""
+    packet = _run_packet(state, {
+        "execution_mode": DISPATCH_MODE_LIVE,
+        "steps": [{"alias": alias, "prompt": text, "role_instruction": role,
+                   "context_policy": "fresh", "repo_touching": False}],
+    }, expected_registry=registry)
+    receipts = packet.get("receipts") or []
+    receipt = receipts[0] if isinstance(receipts, list) and len(receipts) == 1 and isinstance(receipts[0], dict) else {}
+    ref = actor_registry.resolve_binding_reference(registry, alias=alias)
+    provider = next((a["provider_id"] for a in registry["actors"] if a["actor_id"] == ref.get("actor_id")), None)
+    if (packet.get("status") != "ok" or packet.get("live_provider_proven") is not True
+            or packet.get("execution_mode") != DISPATCH_MODE_LIVE or packet.get("all_steps_delivered") is not True
+            or not provider or receipt.get("provider") != provider or not receipt.get("dispatch_id")
+            or packet.get("dispatched_steps") != 1 or receipt.get("status") != "ok"
+            or receipt.get("live_provider_proven") is not True or receipt.get("delivered") is not True
+            or receipt.get("actor_substitution_used") is not False or receipt.get("fallback_used") is not False
+            or not ref or receipt.get("binding_id") != ref["binding_id"]
+            or not isinstance(receipt.get("output_text"), str) or not receipt["output_text"].strip()):
+        code = packet.get("machine_error_code")
+        return {"status": "blocked", "machine_error_code": code if code and code != "OK" else "WBP_CHAT_UNPROVEN",
+                "human_message": "Нет подтверждённого ответа API. Проверьте маршрут и ключ в API-подключениях."}
+    return {"status": "ok", "machine_error_code": "OK", "output_text": receipt["output_text"],
+            "dispatch_id": receipt["dispatch_id"], "provider": receipt["provider"], "live_provider_proven": True}
+
+
+def _run_packet(
+    state: WorkflowControlState, payload: Mapping[str, Any], *, expected_registry: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     execution_mode, raw_steps, error = _parse_run_payload(payload)
     if error is not None:
         return error
@@ -563,6 +625,8 @@ def _run_packet(state: WorkflowControlState, payload: Mapping[str, Any]) -> dict
     fencing_token = str(acquired["fencing_token"])
     try:
         registry_document = state.registry_document()
+        if expected_registry is not None and registry_document != expected_registry:
+            return _bad_request("actor registry changed during chat.", WC_REGISTRY_UNAVAILABLE)
         packet = wad.run_registry_bound_api_workflow(
             steps,
             registry_document=registry_document,

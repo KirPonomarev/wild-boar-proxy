@@ -563,6 +563,7 @@ def run_desktop_web_shell(
     workflow_companion: WorkflowCompanion | None = None,
 ) -> int:
     restricted_workflow = workflow_only or workflow_companion is not None
+    entry_screen = "quick-start" if workflow_companion else "workflows"
     try:
         server, web_token_state = build_desktop_web_shell_server(
             host=host,
@@ -586,13 +587,13 @@ def run_desktop_web_shell(
         base_url = _base_url(validate_desktop_bind_host(host), port)
         print(base_url, flush=True)
         if open_browser:
-            webbrowser.open(f"{base_url}/?screen=workflows")
+            webbrowser.open(f"{base_url}/?screen={entry_screen}")
         return 0
     base_url = _base_url(validate_desktop_bind_host(host), int(server.server_port))
     print(base_url, flush=True)
     try:
         if open_browser:
-            webbrowser.open(f"{base_url}/?screen=workflows" if restricted_workflow else base_url)
+            webbrowser.open(f"{base_url}/?screen={entry_screen}" if restricted_workflow else base_url)
         server.serve_forever()
     except KeyboardInterrupt:
         return 0

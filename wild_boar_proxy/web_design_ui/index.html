@@ -6,6 +6,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Wild Boar Proxy - предпросмотр операторского интерфейса</title>
+  <link rel="preload" href="scripts/overview.js" as="script">
   <link rel="stylesheet" href="styles/overview.css">
 </head>
 <body>
@@ -138,13 +139,41 @@
         <div id="workflowReleaseReceipt" class="fixture-banner workflow-release-only" role="status" hidden></div>
 
         <section id="quickStartScreen" class="screen quick-start-screen" data-screen="quick-start" data-quick-start-mode="daily-control-panel">
-          <section class="card workflow-release-only">
-            <h2 class="card-title">Готовность воркфлоу</h2>
-            <p class="secondary" data-workflow-health="quick-start" role="status">Проверяю локальную настройку…</p>
-            <div class="action-row">
-              <button class="button live-action" type="button" data-ui-action="refresh_health_detail">Проверить статус</button>
-              <a class="button primary" href="?screen=workflows" data-screen-link="workflows">Открыть воркфлоу</a>
+          <section class="workflow-release-only launch-desk">
+            <div class="launch-columns">
+              <section>
+                <small>Connections</small>
+                <h2>Подключения</h2>
+                <div id="chatConnections" role="status">Загружаю список участников…</div>
+                <div class="launch-tools">
+                  <button class="button live-action" type="button" data-ui-action="refresh_health_detail">Проверить статус</button>
+                  <button class="launch-link" type="button" data-screen-link="api-connections">Настроить API ↗</button>
+                </div>
+              </section>
+              <section id="chatSettings" hidden>
+                <small>Workspace</small>
+                <h2>Рабочий маршрут</h2>
+                <label class="launch-row">Режим
+                  <select id="chatMode" aria-label="Режим чата">
+                    <option value="chatgpt_plus_api">Codex + API</option>
+                    <option value="chatgpt_only">Только Codex</option>
+                    <option value="api_only">Только API</option>
+                  </select>
+                </label>
+                <div id="chatAssignments"></div>
+              </section>
             </div>
+            <section class="launch-check">
+              <small>Preflight</small>
+              <h2>Проверка запуска</h2>
+              <p data-workflow-health="quick-start" role="status">Проверяю локальную настройку…</p>
+              <p class="secondary" id="chatHint"></p>
+              <div class="launch-tools">
+                <a href="?screen=workflows" data-screen-link="workflows">Открыть воркфлоу ↗</a>
+                <button id="startChat" class="button primary" type="button" hidden>Открыть Custom Codex</button>
+              </div>
+              <div id="startChatStatus" role="status"></div>
+            </section>
           </section>
           <div id="quickStartBanner" class="fixture-banner blue">
             Упрощённый режим показывает только итоговые статусы и безопасные действия.
@@ -2099,18 +2128,22 @@
               <template id="workflowCompanionTemplate">
                 <section class="codex-chat" aria-label="Custom Codex">
                   <header>
-                    <strong>Custom Codex</strong>
+                    <strong data-heading>Custom Codex</strong>
                     <button class="button small" type="button" data-close>Закрыть</button>
                   </header>
                   <div class="secondary" data-account></div>
                   <div class="codex-messages" role="log" aria-label="Переписка">
-                    <p class="secondary">Чат без доступа к проектам. Выберите роль и задайте вопрос. Черновики шагов остаются в WBP.</p>
+                    <p class="secondary">Выберите адресата. Участники видят только отправленные им сообщения. Чат без доступа к файлам.</p>
                   </div>
                   <div role="status" data-status>Проверяю вход…</div>
                   <form>
-                    <label>Роль Codex <select aria-label="Роль Codex"></select></label>
-                    <textarea aria-label="Сообщение Codex" rows="4" maxlength="8000" placeholder="Напишите сообщение" required></textarea>
+                    <div class="chat-controls">
+                      <label>Кому <select data-to aria-label="Адресат"></select></label>
+                      <label>Роль <select data-role aria-label="Роль в чате"></select></label>
+                    </div>
+                    <textarea aria-label="Сообщение" rows="4" maxlength="8000" placeholder="Напишите сообщение" required></textarea>
                     <footer>
+                      <button class="button small" data-handoff type="button" hidden>Передать ответ</button>
                       <span class="secondary">⌘ / Ctrl + Enter</span>
                       <button class="button" data-retry type="button" hidden>Открыть новый чат</button>
                       <button class="button primary" type="submit" disabled>Отправить</button>

@@ -130,13 +130,14 @@ class WebWorkflowUiTests(unittest.TestCase):
     def test_companion_keeps_workflow_drafts_local_and_uses_plain_text(self) -> None:
         chat = self.js.split("function openWorkflowCompanion()", 1)[1].split("function workflowFixtureBundle", 1)[0]
         self.assertIn('id="workflowCompanionBar" hidden', self.html)
-        self.assertIn('actionPhase !== "workflow_companion"', self.js)
+        self.assertIn('actionPhase === "workflow_companion"', self.js)
         self.assertIn('popup.opener = null', chat)
         self.assertIn('dialog.showModal()', chat)
-        self.assertIn('step.role_preset', chat)
+        self.assertIn('chatRole(a)', chat)
+        self.assertNotIn('workflowDraftSteps', chat)
         self.assertNotIn('step.prompt', chat)
         self.assertNotIn('innerHTML', chat)
-        self.assertIn('companionRequest("ask_workflow_companion", { session, role, text })', chat)
+        self.assertIn('companionRequest("message_workflow_chat", { session, alias, role, text })', chat)
         self.assertIn('text("sidebarStatus", workflowExecutionAdmitted', self.js)
 
     def test_javascript_is_syntactically_valid(self) -> None:
