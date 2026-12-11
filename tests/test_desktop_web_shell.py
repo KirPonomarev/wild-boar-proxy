@@ -165,6 +165,74 @@ class DesktopWebShellTest(unittest.TestCase):
         self.assertTrue(packet["package_boundary"]["requires_package_launchable_verify"])
         self.assertFalse((self.managed_dir / WEB_TOKEN_FILENAME).exists())
 
+    def test_workflow_only_health_check_reads_api_truth_instead_of_legacy_runtime(self) -> None:
+        server, token = desktop_web_shell.build_desktop_web_shell_server(
+            port=0, action_phase=FULL_ACTION_PHASE, workflow_only=True,
+            owner_authorization_phrase=OWNER_STANDING_AUTHORIZATION_PHRASE,
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        request_health = request.Request(
+            base + "/api/action",
+            data=b'{"ui_action":"refresh_health_detail"}',
+            headers={
+                "Authorization": "Bearer " + token.token,
+                "X-WBP-CSRF": token.csrf_token,
+                "Origin": base,
+                "Content-Type": "application/json",
+            },
+        )
+        workflow = {
+            "status": "ok",
+            "actor_slots": [{"route_id": "test-deepseek"}],
+            "workflow_execution_ready": True,
+            "writer": {"status": "free"},
+            "dispatch_modes_admitted": ["controlled", "live"],
+        }
+        route = {
+            "route_id": "test-deepseek",
+            "provider": "deepseek",
+            "upstream_model": "deepseek-flash",
+            "enabled": True,
+            "secret_status_label": "available",
+        }
+        cases = (
+            ({"primary_truth_ok": True, "routes": [route]}, "ok", "OK", "Настройка проверена"),
+            ({"primary_truth_ok": True, "routes": []},
+             "command_error", "WBP_WORKFLOW_SETUP_INCOMPLETE", "отсутствует"),
+            ({"primary_truth_ok": True, "routes": [{**route, "enabled": False}]},
+             "command_error", "WBP_WORKFLOW_SETUP_INCOMPLETE", "отключён"),
+            ({"primary_truth_ok": True, "routes": [{**route, "secret_status_label": "missing"}]},
+             "command_error", "WBP_WORKFLOW_SETUP_INCOMPLETE", "недоступен"),
+            ({"primary_truth_ok": False, "summary": {"machine_error_code": "UNREADABLE_REGISTRY"}},
+             "command_error", "UNREADABLE_REGISTRY", "Ошибка интеграции"),
+        )
+        server_module = "wild_boar_proxy.web_design_live_server"
+        with (
+            mock.patch(f"{server_module}.web_workflow_control.handle_admitted_workflow_request", return_value=workflow),
+            mock.patch(f"{server_module}.build_live_readonly_snapshot") as legacy,
+            mock.patch(f"{server_module}.build_api_connections_readonly_snapshot") as api,
+        ):
+            for catalog, status, code, message in cases:
+                with self.subTest(message=message):
+                    api.return_value = catalog
+                    snapshot = desktop_web_shell._fetch_json(base + "/api/live-readonly")
+                    with desktop_web_shell.NO_PROXY_OPENER.open(request_health, timeout=5) as response:
+                        action = json.load(response)
+                    self.assertEqual(snapshot["runtime"]["machine_error_code"], code)
+                    self.assertIn(message, " ".join(
+                        snapshot["runtime"][field] for field in ("status_label", "human_message")
+                    ))
+                    self.assertEqual(action["status"], status)
+                    self.assertEqual(action["result"]["machine_error_code"], code)
+                    self.assertEqual(action["result"]["changed_files"], [])
+                    self.assertEqual(snapshot.get("workflow_health", {}).get("live_configuration_ready", False), status == "ok")
+            legacy.assert_not_called()
+
     def test_smoke_can_admit_explicit_desktop_sandbox_actions(self) -> None:
         packet, exit_code = desktop_web_shell.run_desktop_web_shell_smoke(
             action_phase=SANDBOX_ACTION_PHASE

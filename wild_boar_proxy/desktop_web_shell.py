@@ -322,7 +322,13 @@ def build_desktop_web_shell_packet(
     api_summary = api_connections_readonly.get("summary")
     if not isinstance(api_summary, dict):
         api_summary = {}
-    live_readonly_endpoint_ok = "status" in live_readonly
+    status_truth_present = (
+        live_readonly.get("primary_truth_ok") is True
+        and isinstance(live_readonly.get("workflow_health"), dict)
+        if workflow_only
+        else isinstance(live_commands.get("status"), dict)
+    )
+    live_readonly_endpoint_ok = status_truth_present if workflow_only else "status" in live_readonly
     accounts_readonly_endpoint_ok = "status" in accounts_readonly and not workflow_only
     account_boundary_ok = (
         accounts_readonly.get("machine_error_code") == "WEB_WORKFLOW_ONLY_ROUTE_BLOCKED"
@@ -385,7 +391,7 @@ def build_desktop_web_shell_packet(
             "custom_launch_action_present": "quickStartCustomLaunchAction" in index_html,
             "agent_alias_packet_present": "quickStartAgentAliasPacket" in index_html,
             "live_readonly_endpoint_ok": live_readonly_endpoint_ok,
-            "status_truth_present": isinstance(live_commands.get("status"), dict),
+            "status_truth_present": status_truth_present,
             "healthcheck_truth_present": isinstance(
                 live_commands.get("healthcheck"), dict
             ),

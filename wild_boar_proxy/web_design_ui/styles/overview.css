@@ -8982,3 +8982,26 @@ button:disabled {
     font-size: 16px;
   }
 }
+.desktop:not([data-workflow-release]) .workflow-release-only,
+.desktop[data-workflow-release] .legacy-desktop-only,
+.desktop[data-workflow-release] .preview-instrumentation,
+.desktop[data-workflow-release] #accountsNav,
+.desktop[data-workflow-release] #launchClientAction,
+.desktop[data-workflow-release] #quickStartCheckAllAction,
+.desktop[data-workflow-release] #diagnosticsFullCheckAction,
+.desktop[data-workflow-release] #dataLayoutOpenFinderAction,
+.desktop[data-workflow-release] #quickStartScreen > :not(.workflow-release-only),
+.desktop[data-workflow-release] #diagnosticsScreen > :not(.workflow-release-only),
+.desktop[data-workflow-release] #settingsScreen > :not(.workflow-release-only),
+.desktop[data-workflow-release] #overviewScreen > :not(.overview-top, .overview-bottom, #fixtureBanner),
+.desktop[data-workflow-release] #overviewScreen .segmented,
+.desktop[data-workflow-release] #overviewScreen .log-head > button,
+.desktop[data-workflow-release] #uiLaneExitSummary,
+.desktop[data-workflow-release] #actionPanel,
+.desktop[data-workflow-release] .api-role-profile-card {
+  display: none !important;
+}
+
+.desktop[data-workflow-release] .workflow-release-only > .secondary {
+  margin: 0.6em 0 1em;
+}

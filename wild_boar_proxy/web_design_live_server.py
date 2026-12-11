@@ -24,6 +24,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from threading import Event, RLock, Thread
 from typing import Any, Callable
@@ -7864,6 +7865,122 @@ def build_live_readonly_snapshot(runner: CommandRunner) -> dict[str, Any]:
         },
         "events": _events_from_commands(commands, visual_state, warnings),
         "commands": _public_command_results(commands),
+    }
+
+
+def build_workflow_health_snapshot(
+    state: web_workflow_control.WorkflowControlState, runner: CommandRunner
+) -> dict[str, Any]:
+    workflow = web_workflow_control.handle_admitted_workflow_request(
+        state=state, method="GET", path="/api/workflow/status",
+    )
+    api = build_api_connections_readonly_snapshot(runner)
+    if workflow["status"] != "ok" or api["primary_truth_ok"] is not True:
+        code = (
+            workflow["machine_error_code"] if workflow["status"] != "ok"
+            else api["summary"]["machine_error_code"]
+        )
+        return _integration_failure(
+            "Не удалось прочитать состояние API-воркфлоу.",
+            "Проверьте реестр маршрутов и обновите статус.",
+            code,
+            {},
+        )
+
+    route_ids = sorted({slot["route_id"] for slot in workflow["actor_slots"]})
+    routes = {route["route_id"]: route for route in api["routes"]}
+    problems = []
+    labels = []
+    for route_id in route_ids:
+        route = routes.get(route_id)
+        if route is None:
+            problems.append(f"Маршрут {route_id} отсутствует.")
+            continue
+        labels.append(f'{route["provider"]} / {route["upstream_model"]}')
+        if route["enabled"] is not True:
+            problems.append(f"Маршрут {route_id} отключён.")
+        elif route["secret_status_label"] != "available":
+            problems.append(f"Ключ маршрута {route_id} недоступен.")
+    if workflow["workflow_execution_ready"] is not True:
+        problems.append("В реестре нет готовых API-агентов или недоступен исполнитель.")
+
+    code = "WBP_WORKFLOW_SETUP_INCOMPLETE" if problems else "OK"
+    visual_state = "degraded" if problems else "healthy"
+    live_admitted = web_workflow_control.DISPATCH_MODE_LIVE in workflow["dispatch_modes_admitted"]
+    mode = "API · Live" if live_admitted else "API · контролируемый"
+    if problems:
+        message = " ".join(problems)
+    elif live_admitted:
+        message = "Локальная настройка проверена. Ответ провайдера проверяется запуском в режиме Live."
+    else:
+        message = "Локальная настройка проверена. Доступен контролируемый режим."
+    observed_at = utc_now()
+    return {
+        "schema_version": 1,
+        "status": "ok",
+        "ui_state": visual_state,
+        "source": "live_readonly",
+        "primary_truth_ok": True,
+        "has_warnings": bool(problems),
+        "workflow_health": {
+            "route_count": len(route_ids),
+            "live_admitted": live_admitted,
+            "live_configuration_ready": live_admitted and not problems,
+            "writer_status": workflow["writer"]["status"],
+            "provider_request_sent": False,
+        },
+        "runtime": {
+            "visual_state": visual_state,
+            "status_label": "Требует внимания" if problems else "Настройка проверена",
+            "desired_mode": mode,
+            "effective_mode": "Требует настройки" if problems else mode,
+            "endpoint": ", ".join(sorted(set(labels))) or "—",
+            "machine_error_code": code,
+            "human_message": message,
+            "last_error": " ".join(problems),
+            "observed_at_utc": observed_at,
+        },
+        "pool_summary": {},
+        "events": [{
+            "level": "amber" if problems else "green",
+            "message": message,
+            "observed_at": observed_at,
+        }],
+        "commands": {},
+    }
+
+
+def export_workflow_health_diagnostics(snapshot: dict[str, Any]) -> dict[str, Any]:
+    # Export an allowlist of public status facts. Leave prompts, command packets and credentials out.
+    runtime = snapshot["runtime"]
+    report = {
+        "schema_version": 1,
+        "status": snapshot["status"],
+        "state": snapshot["ui_state"],
+        "machine_error_code": runtime["machine_error_code"],
+        "observed_at_utc": runtime["observed_at_utc"],
+        "workflow_health": snapshot.get("workflow_health", {}),
+    }
+    try:
+        directory = Path(tempfile.mkdtemp(prefix="wild-boar-proxy-diagnostics-"))
+        state_store.write_json(directory / "workflow-status.json", report)
+    except (OSError, state_store.StateStoreError):
+        return {
+            "status": "command_error",
+            "machine_error_code": "WBP_WORKFLOW_DIAGNOSTICS_EXPORT_FAILED",
+            "human_message": "Не удалось записать пакет диагностики.",
+            "changed_files": [],
+        }
+    return {
+        "status": "ok",
+        "machine_error_code": "OK",
+        "human_message": "Пакет диагностики сохранён.",
+        "changed_files": ["diagnostics_bundle"],
+        "data": {
+            "bundle_path": directory.name,
+            "redaction_status": "redacted",
+            "claim_scope": "support_artifact_only",
+        },
     }
 
 
@@ -18522,8 +18639,10 @@ def build_handler(
             return
 
         def _handle_get_api_live_readonly(self, request_path: str) -> None:
-            parsed = urlparse(request_path)
-            self._send_json(build_live_readonly_snapshot(readonly_runner))
+            self._send_json(
+                build_workflow_health_snapshot(handler_workflow_control_state, api_connections_readonly_runner)
+                if workflow_only else build_live_readonly_snapshot(readonly_runner)
+            )
             return
 
         def _handle_get_api_accounts_readonly(self, request_path: str) -> None:
@@ -19319,6 +19438,24 @@ def build_handler(
             action = payload.get("ui_action")
             if not isinstance(action, str) or action not in WORKFLOW_ONLY_UI_ACTIONS:
                 self._admit_workflow_only_route("POST", "/api/action")
+            if action in {"refresh_health_detail", "export_diagnostics"} and payload.keys() == {"ui_action"}:
+                snapshot = build_workflow_health_snapshot(
+                    handler_workflow_control_state, api_connections_readonly_runner,
+                )
+                if action == "export_diagnostics":
+                    self._send_json(_ui_action_response_from_result(action, export_workflow_health_diagnostics(snapshot)))
+                    return
+                runtime = snapshot["runtime"]
+                ok = runtime["machine_error_code"] == "OK"
+                self._send_json(_ui_action_response_from_result(action, {
+                    "status": "ok" if ok else "command_error",
+                    "machine_error_code": runtime["machine_error_code"],
+                    "human_message": runtime["human_message"],
+                    "next_action": "none" if ok else "user_action",
+                    "changed_files": [],
+                    "data": {"workflow_health_snapshot": snapshot},
+                }))
+                return
             self._send_json(run_ui_action(
                 action_runner,
                 payload,
@@ -21643,6 +21780,8 @@ def build_handler(
                 return body
             if static_root == WEB_DESIGN_UI.resolve():
                 text = text.replace('data-source="fixture"', 'data-source="live"', 1)
+                if workflow_only:
+                    text = text.replace('class="desktop"', 'class="desktop" data-workflow-release', 1)
             tags = (
                 f'<meta name="{WEB_TOKEN_META_NAME}" '
                 f'content="{html.escape(handler_web_token_state.token, quote=True)}">'
@@ -23138,19 +23277,42 @@ def _run_api_route_connect_action(
         if deepseek_reasoning_route_set is not None:
             return deepseek_reasoning_route_set
 
+    paid_direct = configured_route is not None and (
+        (existing_route or {}).get("cost_class") or configured_route.get("cost_class")
+    ) == "paid_direct"
     if existing_route is not None:
         route_id = _route_id_from_route(existing_route)
-        validate_result = execute_command(
-            runner,
-            "external_models_routes_validate",
-            structured_args={"route_id": route_id},
-        )
-        status = "ok" if validate_result["status"] == "ok" else "command_error"
+        validate_result = None
+        if paid_direct:
+            if existing_route.get("enabled") is not True:
+                status, code, message = (
+                    "command_error", "WBP_WORKFLOW_API_ROUTE_DISABLED",
+                    "Маршрут отключён. Разрешите его в меню маршрута.",
+                )
+            elif existing_route.get("secret_status_label") == "missing":
+                status, code, message = (
+                    "command_error", "WBP_WORKFLOW_API_ROUTE_KEY_MISSING",
+                    "Ключ маршрута недоступен. Проверьте локальное хранилище WBP.",
+                )
+            else:
+                status, code, message = (
+                    "ok", "OK",
+                    "Маршрут настроен. Для запроса к провайдеру запустите воркфлоу в режиме Live.",
+                )
+            next_action = "none" if status == "ok" else "user_action"
+        else:
+            validate_result = execute_command(
+                runner, "external_models_routes_validate", structured_args={"route_id": route_id},
+            )
+            status = "ok" if validate_result["status"] == "ok" else "command_error"
+            code = str(validate_result["machine_error_code"])
+            message = str(validate_result["human_message"])
+            next_action = str(validate_result["next_action"])
         result = _api_route_connect_result(
             status=status,
-            machine_error_code=str(validate_result["machine_error_code"]),
-            human_message=str(validate_result["human_message"]),
-            next_action=str(validate_result["next_action"]),
+            machine_error_code=code,
+            human_message=message,
+            next_action=next_action,
             route_id=route_id,
             connect_phase="adopted_existing_route",
             admission_mode="adopt",
@@ -23163,6 +23325,8 @@ def _run_api_route_connect_action(
             add_result=None,
             validate_result=validate_result,
         )
+        if paid_direct and credential_admit_result is None:
+            result["changed_files"] = []
         return _ui_action_response_from_result("api_route_connect", result)
 
     route_spec = configured_route or _server_owned_api_route_spec(runner)
@@ -23223,19 +23387,30 @@ def _run_api_route_connect_action(
         )
         return _ui_action_response_from_result("api_route_connect", result)
 
-    validate_result = execute_command(
-        runner,
-        "external_models_routes_validate",
-        structured_args={"route_id": route_id},
-    )
-    status = "ok" if validate_result["status"] == "ok" else "command_error"
+    validate_result = None
+    if paid_direct:
+        status, code, message, next_action = (
+            "ok", "OK",
+            "Маршрут добавлен. Для запроса к провайдеру запустите воркфлоу в режиме Live.",
+            "none",
+        )
+        phase = "created_for_live_workflow"
+    else:
+        validate_result = execute_command(
+            runner, "external_models_routes_validate", structured_args={"route_id": route_id},
+        )
+        status = "ok" if validate_result["status"] == "ok" else "command_error"
+        code = str(validate_result["machine_error_code"])
+        message = str(validate_result["human_message"])
+        next_action = str(validate_result["next_action"])
+        phase = "created_and_validated" if status == "ok" else "created_validate_failed"
     result = _api_route_connect_result(
         status=status,
-        machine_error_code=str(validate_result["machine_error_code"]),
-        human_message=str(validate_result["human_message"]),
-        next_action=str(validate_result["next_action"]),
+        machine_error_code=code,
+        human_message=message,
+        next_action=next_action,
         route_id=route_id,
-        connect_phase="created_and_validated" if status == "ok" else "created_validate_failed",
+        connect_phase=phase,
         admission_mode="create",
         preflight=preflight,
         provider_fallback=provider,

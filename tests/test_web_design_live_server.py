@@ -11361,7 +11361,6 @@ class WebDesignLiveServerTests(unittest.TestCase):
             "external-models", "credentials", "status", "--provider", "deepseek", "--json"
         )
         add_call = ("external-models", "routes", "add", "--file", str(route_spec_path), "--json")
-        validate_call = ("external-models", "routes", "validate", "--route", route_id, "--json")
         payloads = live_payloads()  # The existing API registry contains an enabled OpenRouter route.
         payloads[credential_call] = credential_status_packet(
             present=True,
@@ -11369,7 +11368,6 @@ class WebDesignLiveServerTests(unittest.TestCase):
             credential_ref="DEEPSEEK_API_KEY",
         )
         payloads[add_call] = command_packet(data={"route_id": route_id})
-        payloads[validate_call] = command_packet(data={"route_id": route_id})
         runner = MappingRunner(payloads)
         runner._env = {
             "WBP_SERVER_OWNED_API_ROUTE_ID": route_id,
@@ -11390,10 +11388,11 @@ class WebDesignLiveServerTests(unittest.TestCase):
             self.assertEqual(result["result"]["data"]["credential_provider"], "deepseek")
             self.assertEqual(result["result"]["data"]["credential_ref"], "DEEPSEEK_API_KEY")
         self.assertEqual(connect["result"]["data"]["route_id"], route_id)
-        self.assertEqual(connect["result"]["data"]["api_route_connect_phase"], "created_and_validated")
+        self.assertEqual(connect["result"]["data"]["api_route_connect_phase"], "created_for_live_workflow")
+        self.assertEqual(connect["result"]["data"]["validate_status"], "not_run")
         self.assertEqual(
             runner.calls,
-            [*snapshot_calls, credential_call, *snapshot_calls, credential_call, add_call, validate_call],
+            [*snapshot_calls, credential_call, *snapshot_calls, credential_call, add_call],
         )
         write_spec.assert_called_once()
         written_path, written_spec = write_spec.call_args.args
@@ -11407,20 +11406,19 @@ class WebDesignLiveServerTests(unittest.TestCase):
         credential_call = (
             "external-models", "credentials", "status", "--provider", "deepseek", "--json"
         )
-        validate_call = ("external-models", "routes", "validate", "--route", route_id, "--json")
         cases = (
-            ("deepseek", "deepseek-flash", "OK"),
-            ("deepseek", None, "OK"),
-            ("openrouter", "deepseek-flash", "UI_CONFIGURED_API_ROUTE_PROVIDER_MISMATCH"),
-            ("deepseek", "deepseek-v4-pro", "UI_CONFIGURED_API_ROUTE_MODEL_MISMATCH"),
+            ("deepseek", "deepseek-flash", True, "OK"),
+            ("deepseek", None, True, "OK"),
+            ("deepseek", "deepseek-flash", False, "WBP_WORKFLOW_API_ROUTE_DISABLED"),
+            ("openrouter", "deepseek-flash", True, "UI_CONFIGURED_API_ROUTE_PROVIDER_MISMATCH"),
+            ("deepseek", "deepseek-v4-pro", True, "UI_CONFIGURED_API_ROUTE_MODEL_MISMATCH"),
         )
-        for provider, model, machine_error_code in cases:
-            with self.subTest(provider=provider, model=model):
+        for provider, model, enabled, machine_error_code in cases:
+            with self.subTest(provider=provider, model=model, enabled=enabled):
                 runner = MappingRunner({
                     credential_call: credential_status_packet(
                         present=True, provider="deepseek", credential_ref="DEEPSEEK_API_KEY"
                     ),
-                    validate_call: command_packet(data={"route_id": route_id}),
                 })
                 runner._env = {
                     "WBP_SERVER_OWNED_API_ROUTE_ID": route_id,
@@ -11441,7 +11439,7 @@ class WebDesignLiveServerTests(unittest.TestCase):
                         {
                             "route_id": route_id,
                             "provider": provider,
-                            "enabled": True,
+                            "enabled": enabled,
                             **({"upstream_model": model} if model is not None else {}),
                         },
                     ],
@@ -11462,7 +11460,11 @@ class WebDesignLiveServerTests(unittest.TestCase):
                     self.assertEqual(result["status"], "ok", result)
                     self.assertEqual(result["result"]["data"]["route_id"], route_id)
                     self.assertEqual(result["result"]["data"]["api_route_connect_phase"], "adopted_existing_route")
-                    self.assertEqual(runner.calls, [credential_call, validate_call])
+                    self.assertEqual(result["result"]["data"]["validate_status"], "not_run")
+                    self.assertEqual(runner.calls, [credential_call])
+                elif not enabled:
+                    self.assertEqual(result["status"], "command_error", result)
+                    self.assertEqual(runner.calls, [credential_call])
                 else:
                     self.assertEqual(result["status"], "integration_failure", result)
                     self.assertEqual(runner.calls, [])

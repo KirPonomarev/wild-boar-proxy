@@ -135,7 +135,17 @@
           </div>
         </div>
 
+        <div id="workflowReleaseReceipt" class="fixture-banner workflow-release-only" role="status" hidden></div>
+
         <section id="quickStartScreen" class="screen quick-start-screen" data-screen="quick-start" data-quick-start-mode="daily-control-panel">
+          <section class="card workflow-release-only">
+            <h2 class="card-title">Готовность воркфлоу</h2>
+            <p class="secondary" data-workflow-health="quick-start" role="status">Проверяю локальную настройку…</p>
+            <div class="action-row">
+              <button class="button live-action" type="button" data-ui-action="refresh_health_detail">Проверить статус</button>
+              <a class="button primary" href="?screen=workflows" data-screen-link="workflows">Открыть воркфлоу</a>
+            </div>
+          </section>
           <div id="quickStartBanner" class="fixture-banner blue">
             Упрощённый режим показывает только итоговые статусы и безопасные действия.
           </div>
@@ -473,7 +483,8 @@
               <div id="desiredMode">-</div>
               <div>Фактический режим</div>
               <div id="effectiveMode">-</div>
-              <div>Адрес подключения</div>
+              <div class="legacy-desktop-only">Адрес подключения</div>
+              <div class="workflow-release-only">Маршрут</div>
               <div id="endpoint" class="mono-value">-</div>
               <div>Последняя ошибка</div>
               <div id="lastError" class="last-error">-</div>
@@ -495,21 +506,21 @@
                 <img class="ui-icon button-icon" src="assets/icons/phosphor/pulse.png" alt="" aria-hidden="true">
                 <span>Диагностика</span>
               </button>
-              <button id="repairPlanAction" class="button ghost live-action overview-only" type="button" data-ui-action="stable_repair_plan">
+              <button id="repairPlanAction" class="button ghost live-action overview-only legacy-desktop-only" type="button" data-ui-action="stable_repair_plan">
                 <img class="ui-icon button-icon" src="assets/icons/phosphor/wrench.png" alt="" aria-hidden="true">
                 <span>План ремонта</span>
               </button>
-              <button id="managedModeAction" class="button ghost live-action overview-only" type="button" data-ui-action="set_mode_managed">
+              <button id="managedModeAction" class="button ghost live-action overview-only legacy-desktop-only" type="button" data-ui-action="set_mode_managed">
                 <img class="ui-icon button-icon" src="assets/icons/phosphor/sliders-horizontal.png" alt="" aria-hidden="true">
                 <span>Управляемый</span>
               </button>
             </div>
             <div class="action-row">
-              <button id="syncAction" class="action-tile secondary-action-tile live-action" type="button" data-ui-action="sync_runtime">
+              <button id="syncAction" class="action-tile secondary-action-tile live-action legacy-desktop-only" type="button" data-ui-action="sync_runtime">
                 <img class="ui-icon tile-icon" src="assets/icons/phosphor/arrows-clockwise.png" alt="" aria-hidden="true">
                 <span>Сверка</span>
               </button>
-              <button id="smokeAction" class="action-tile secondary-action-tile live-action" type="button" data-ui-action="launch_smoke">
+              <button id="smokeAction" class="action-tile secondary-action-tile live-action legacy-desktop-only" type="button" data-ui-action="launch_smoke">
                 <img class="ui-icon tile-icon" src="assets/icons/phosphor/check-circle.png" alt="" aria-hidden="true">
                 <span>Проверить работу</span>
               </button>
@@ -517,7 +528,7 @@
                 <img class="ui-icon tile-icon" src="assets/icons/phosphor/pulse.png" alt="" aria-hidden="true">
                 <span>Открыть диагностику</span>
               </a>
-              <button id="stableModeAction" class="action-tile secondary-action-tile live-action quiet-mode-action" type="button" data-ui-action="set_mode_stable" hidden>
+              <button id="stableModeAction" class="action-tile secondary-action-tile live-action quiet-mode-action legacy-desktop-only" type="button" data-ui-action="set_mode_stable" hidden>
                 <img class="ui-icon tile-icon" src="assets/icons/phosphor/shield-check.png" alt="" aria-hidden="true">
                 <span>Стабильный режим</span>
               </button>
@@ -1992,7 +2003,7 @@
             </div>
             <div class="pagination">
               <span id="apiConnectionsPagination">Строки 0-0 из 0</span>
-              <span>удаление только для disabled route · подключение только server-owned</span>
+              <span class="legacy-desktop-only">удаление только для disabled route · подключение только server-owned</span>
             </div>
           </section>
 
@@ -2006,6 +2017,12 @@
             </div>
             <span class="chip blue"><span class="dot"></span>server-owned</span>
             <button id="apiRouteConnectAction" class="button small api-route-action api-route-connect-action" type="button" data-ui-action="api_route_connect" data-route-state-requirement="any" title="Подключить server-owned API route без browser secrets, paths или route_id.">Подключить API</button>
+          </section>
+
+          <section class="card workflow-release-only">
+            <h2 class="card-title">Ключ провайдера</h2>
+            <p class="secondary">Проверка ищет ключ в локальном хранилище WBP.</p>
+            <button id="workflowReleaseCredentialCheck" class="button api-route-action" type="button" data-ui-action="api_route_credential_check" data-route-state-requirement="any">Проверить ключ</button>
           </section>
 
           <section id="apiConnectionsCredentialLane" class="card api-credential-lane neutral" aria-label="Owner credential setup для API" hidden>
@@ -2140,6 +2157,11 @@
         </section>
 
         <section id="diagnosticsScreen" class="screen" data-screen="diagnostics" hidden>
+          <section class="card workflow-release-only">
+            <h2 class="card-title">Состояние локальной настройки</h2>
+            <p class="secondary" data-workflow-health="diagnostics" role="status">Проверяю локальную настройку…</p>
+            <button class="button live-action" type="button" data-ui-action="refresh_health_detail">Проверить статус</button>
+          </section>
           <div id="diagnosticsBanner" class="fixture-banner neutral">
             Демо-режим диагностики. Сигналы показаны как ограниченная сводка, не как runtime health.
           </div>
@@ -2409,6 +2431,14 @@
         </section>
 
         <section id="settingsScreen" class="screen" data-screen="settings" hidden>
+          <section class="card workflow-release-only">
+            <h2 class="card-title">Локальная конфигурация</h2>
+            <p class="secondary" data-workflow-health="settings" role="status">Проверяю локальную настройку…</p>
+            <div class="action-row">
+              <a class="button" href="?screen=api-connections" data-screen-link="api-connections">API-подключения</a>
+              <a class="button" href="?screen=diagnostics" data-screen-link="diagnostics">Диагностика</a>
+            </div>
+          </section>
           <div id="settingsBanner" class="fixture-banner neutral">
             Демо-режим настроек. Значения показывают admitted layout, не runtime config truth.
           </div>

@@ -516,6 +516,7 @@ let onboardLoginWindowRef = null;
 let onboardLoginOverlayOpenUrl = "";
 let onboardLoginWindowBlobUrl = "";
 let sourceTransitionEpoch = 0;
+let refreshButtonEpoch = 0;
 let sourceTransitionAbortController = null;
 let operatorRunInFlight = false;
 let operatorLastPacket = null;
@@ -628,7 +629,14 @@ function stateFromLocation() {
   return canonicalState(params.get("state") || "healthy");
 }
 
+function workflowDesktopRelease() {
+  return document.querySelector(".desktop")?.dataset?.workflowRelease === "";
+}
+
 function sourceFromLocation() {
+  if (workflowDesktopRelease()) {
+    return "live";
+  }
   const params = new URLSearchParams(window.location.search);
   const source = params.get("source");
   if (source === "live") {
@@ -807,15 +815,23 @@ async function loadActionMetadata(signal = null) {
       throw new Error(`metadata http ${response.status}`);
     }
     const payload = await response.json();
+    if (signal?.aborted) {
+      return;
+    }
     actionMetadata = payload.actions || {};
     actionPhase = payload.action_phase || "live_readonly";
     sandboxActionPreflight = payload.sandbox_preflight || null;
   } catch (error) {
+    if (signal?.aborted) {
+      return;
+    }
     actionMetadata = {};
     actionPhase = "live_readonly";
     sandboxActionPreflight = null;
   } finally {
-    actionMetadataLoaded = true;
+    if (!signal?.aborted) {
+      actionMetadataLoaded = true;
+    }
   }
 }
 
@@ -1279,14 +1295,18 @@ function renderWorkflowControl(bundle, source) {
   const executionReady = status.workflow_execution_ready === true;
   const controlledAdmitted = workflowModeAdmitted(status, "controlled");
   const liveAdmitted = workflowModeAdmitted(status, "live");
+  const release = workflowDesktopRelease();
   workflowExecutionAdmitted = source === "live" && executionReady && (controlledAdmitted || liveAdmitted);
   text("workflowActorCount", workflowActorSlots.length);
   text("workflowWriterStatus", status?.writer?.status || "unknown");
   text("workflowHistoryCount", Array.isArray(bundle?.history?.history) ? bundle.history.history.length : 0);
   text("workflowRegistryRevision", `revision ${status?.registry?.registry_revision ?? "—"}`);
-  text("workflowReadinessTitle", executionReady ? "Воркфлоу готов к запуску" : "Воркфлоу пока недоступен");
+  const readyTitle = release ? "Реестр агентов загружен" : "Воркфлоу готов к запуску";
+  text("workflowReadinessTitle", executionReady ? readyTitle : "Воркфлоу пока недоступен");
   text("workflowReadinessCopy", executionReady
-    ? "Сервер загрузил реестр агентов и проверил доступность транспорта."
+    ? (release
+      ? "Состояние маршрута и ключа можно проверить в «Обзоре»."
+      : "Сервер загрузил реестр агентов и проверил доступность транспорта.")
     : (status.human_message || "Проверьте реестр агентов и доступность транспорта."));
 
   const banner = document.getElementById("workflowBanner");
@@ -12778,6 +12798,11 @@ async function handleActionPayload(payload, loginWindow = null) {
       activeOnboardLoginSession = null;
     }
   }
+  const workflowHealth = payload?.result?.data?.workflow_health_snapshot;
+  if (workflowDesktopRelease() && workflowHealth
+    && ["quick-start", "overview", "diagnostics", "settings"].includes(currentScreen())) {
+    renderSnapshot(workflowHealth);
+  }
   setActionPanel(payload);
   let refreshState = "none";
   if (payload.post_action_refresh_required) {
@@ -13080,7 +13105,7 @@ function actionAvailabilityForButton(button) {
 }
 
 function quickStartPresentationActionButton(button) {
-  return Boolean(
+  return !workflowDesktopRelease() && Boolean(
     button?.closest?.("#quickStartScreen")
     || button?.id === "quickStartCheckAllAction"
   );
@@ -13120,6 +13145,9 @@ function validateSnapshot(snapshot) {
 }
 
 function snapshotNotice(snapshot) {
+  if (workflowDesktopRelease()) {
+    return snapshot.runtime.human_message;
+  }
   if (snapshot.source === "live_readonly") {
     if (snapshot.status !== "ok") {
       return "Live-readonly недоступен. Предыдущие healthy-данные не используются.";
@@ -13209,6 +13237,21 @@ function renderEvents(events) {
 
 function setSourceCopy(source) {
   const screen = currentScreen();
+  if (workflowDesktopRelease()) {
+    const subtitles = {
+      "quick-start": "Проверьте настройку и запустите воркфлоу.",
+      overview: "",
+      "api-connections": "Маршруты и ключи провайдеров.",
+      workflows: "Агенты, роли и результаты шагов.",
+      diagnostics: "Проверка настройки и локальный экспорт.",
+      settings: ""
+    };
+    text("sourceFooter", "Локальный профиль WBP");
+    text("subtitleText", subtitles[screen] || "");
+    text("sourcePill", "Локально");
+    document.getElementById("sourcePill").className = "source-pill live";
+    return;
+  }
   const settingsSection = currentSettingsSection();
   const setupLike = ["setup", "select-client", "import-existing"].includes(screen);
   const settingsFooterBySection = {
@@ -13810,6 +13853,19 @@ function setActionPanel(payload, refreshState = "none") {
     : display.visualClass;
   const displayStateLabel = exportModel ? exportModel.state : display.displayState;
   const truthNote = exportModel ? exportModel.copy : display.truthNote;
+  if (workflowDesktopRelease()) {
+    const receipt = document.getElementById("workflowReleaseReceipt");
+    receipt.hidden = false;
+    receipt.className = `fixture-banner workflow-release-only ${panelVisualClass}`;
+    const reference = exportModel?.state === "created" ? artifactReference(result.data.bundle_path) : "";
+    const profile = payload.ui_action === "api_route_profile" && display.status === "ok"
+      ? ` ${safeSupportDetails}`
+      : "";
+    const refreshNotice = refreshState === "failed" || refreshState === "mismatch"
+      ? " Обновите список, чтобы проверить результат."
+      : "";
+    receipt.textContent = `${safeMessage}${reference ? ` ${reference}` : ""}${profile}${refreshNotice}`;
+  }
   if (panel) {
     panel.className = `action-panel compact-action-panel ${panelVisualClass}`;
   }
@@ -13857,7 +13913,9 @@ function setActionPanel(payload, refreshState = "none") {
   text("actionSummaryRefresh", refreshLabel);
   renderOnboardingResultFlow(payload, onboarding, refreshState);
   renderApiCredentialSetupLane(lastApiCredentialActionPayload, lastApiCredentialActionRefreshState);
-  revealActionPanel(display.displayState);
+  if (!workflowDesktopRelease()) {
+    revealActionPanel(display.displayState);
+  }
   recordActionLedgerEntry(payload, refreshState, display, changedFiles);
   if (payload.ui_action === "export_diagnostics") {
     renderDiagnosticsAction(payload);
@@ -16035,11 +16093,17 @@ function runOnboardFromModal() {
 }
 
 function setScreen(screen, updateUrl = false, settingsSection = null) {
-  const nextScreen = SCREENS.includes(screen) ? screen : "overview";
-  const nextSettingsSection = nextScreen === "settings"
+  const release = workflowDesktopRelease();
+  const nextScreen = release && ["accounts", "setup", "select-client", "import-existing"].includes(screen)
+    ? "workflows"
+    : (SCREENS.includes(screen) ? screen : "overview");
+  const nextSettingsSection = nextScreen === "settings" && !release
     ? (settingsSection || (updateUrl ? "hub" : settingsSectionFromLocation()))
     : "hub";
   const desktop = document.querySelector(".desktop");
+  if (release && desktop.dataset.screen !== nextScreen) {
+    document.getElementById("workflowReleaseReceipt").hidden = true;
+  }
   desktop.dataset.screen = nextScreen;
   desktop.dataset.settingsSection = nextSettingsSection;
   if (nextScreen !== "accounts") {
@@ -16961,6 +17025,13 @@ function renderApiConnectionsSnapshot(snapshot) {
         : "Live-readonly маршруты недоступны. Предыдущие данные не используются."
     )
     : "Демо-режим. Маршруты показаны как ограниченная сводка, не как runtime config truth.";
+  if (workflowDesktopRelease()) {
+    banner.textContent = safeSnapshot.status !== "ok"
+      ? "Не удалось прочитать реестр API-маршрутов."
+      : safeSnapshot.routes.some((route) => route.cost_class === "paid_direct")
+        ? "Ключ можно проверить локально. Запрос к платной модели запускается в режиме Live в разделе «Воркфлоу»."
+        : "Проверьте ключ и состояние маршрута.";
+  }
 
   const summary = safeSnapshot.summary;
   const noData = source === "live" && safeSnapshot.status !== "ok";
@@ -17196,14 +17267,21 @@ function routeActionButtons(route) {
 
   const list = document.createElement("div");
   list.className = "account-action-menu-list api-route-action-menu-list";
-  list.append(routeActionButton(route, "api_route_validate", "Проверить маршрут", { menuItem: true }));
-  list.append(routeActionButton(route, "api_route_check", "Проверить запросом", { menuItem: true }));
+  const release = workflowDesktopRelease();
+  if (!release || route.cost_class !== "paid_direct") {
+    list.append(routeActionButton(route, "api_route_validate", "Проверить маршрут", { menuItem: true }));
+    list.append(routeActionButton(route, "api_route_check", "Проверить запросом", { menuItem: true }));
+  }
   if (route.enabled === false) {
     list.append(routeActionButton(route, "api_route_allow", "Разрешить маршрут", { menuItem: true }));
   } else {
     list.append(routeActionButton(route, "api_route_disable", "Отключить маршрут", { menuItem: true }));
   }
   list.append(routeActionButton(route, "api_route_profile", "Пакет профиля", { menuItem: true }));
+  if (release) {
+    menu.append(summary, list);
+    return menu;
+  }
   list.append(routeActionButton(route, "api_route_evidence_capture", "Свидетельство", { menuItem: true }));
   list.append(routeDisabledMenuButton("Детали", "Readonly route details are deferred to a separate surface."));
   const divider = document.createElement("div");
@@ -17978,6 +18056,13 @@ function renderSnapshot(snapshot) {
   setClassName(sidebarDot, "dot", visualState);
   text("sidebarStatus", runtime.human_message);
 
+  const healthSummary = document.querySelector(`[data-workflow-health="${currentScreen()}"]`);
+  if (workflowDesktopRelease() && healthSummary) {
+    const route = runtime.endpoint === "unknown" || runtime.endpoint === "—" ? "" : `${runtime.endpoint}. `;
+    healthSummary.textContent = route + runtime.human_message;
+    return;
+  }
+
   text("desiredMode", modeLabel(runtime.desired_mode));
   text("effectiveMode", modeLabel(runtime.effective_mode));
   text("endpoint", runtime.endpoint);
@@ -18056,7 +18141,8 @@ async function setLiveReadonly(updateUrl = false) {
     return null;
   }
   applyActionAvailability();
-  const snapshot = currentScreen() === "quick-start"
+  const release = workflowDesktopRelease();
+  const snapshot = currentScreen() === "quick-start" && !release
     ? {
       accounts: await loadAccountsReadonly(signal),
       apiConnections: await loadApiConnectionsReadonly(signal)
@@ -18080,13 +18166,13 @@ async function setLiveReadonly(updateUrl = false) {
     renderApiConnectionsSnapshot(snapshot);
   } else if (currentScreen() === "workflows") {
     renderWorkflowControl(snapshot, "live");
-  } else if (currentScreen() === "quick-start") {
+  } else if (currentScreen() === "quick-start" && !release) {
     renderQuickStart(snapshot.accounts, snapshot.apiConnections, "live", "integration_failure");
   } else {
     renderSnapshot(snapshot);
   }
   setSourceCopy("live");
-  if (currentScreen() === "overview") {
+  if (currentScreen() === "overview" && !release) {
     await refreshReviewPanel();
   }
   return snapshot;
@@ -18113,23 +18199,50 @@ async function refreshLiveReadonlyForActionPayload(payload, updateUrl = false) {
 
 async function refreshCurrentSource() {
   const startedAt = Date.now();
+  const buttonEpoch = ++refreshButtonEpoch;
   setRefreshButtonFeedback("busy", "Обновляю...", { disabled: true });
   try {
     const source = document.getElementById("sourcePicker").value;
-    const result = source === "live"
-      ? await setLiveReadonly(false)
-      : await setFixtureState(document.getElementById("statePicker").value, false);
-    if (source === "live" && currentScreen() === "quick-start") {
+    const loading = source === "live"
+      ? setLiveReadonly(false)
+      : setFixtureState(document.getElementById("statePicker").value, false);
+    const refreshEpoch = sourceTransitionEpoch;
+    const result = await loading;
+    if (refreshEpoch !== sourceTransitionEpoch) {
+      if (buttonEpoch === refreshButtonEpoch) {
+        setRefreshButtonFeedback("idle", "Обновить");
+      }
+      return null;
+    }
+    if (source === "live" && currentScreen() === "quick-start" && !workflowDesktopRelease()) {
       await refreshQuickStartRouteStatus();
     }
     const remainingBusyMs = Math.max(0, 250 - (Date.now() - startedAt));
     if (remainingBusyMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, remainingBusyMs));
     }
-    setRefreshButtonFeedback("success", "Обновлено", { resetAfterMs: 1000 });
+    if (refreshEpoch !== sourceTransitionEpoch) {
+      if (buttonEpoch === refreshButtonEpoch) {
+        setRefreshButtonFeedback("idle", "Обновить");
+      }
+      return null;
+    }
+    const snapshots = currentScreen() === "workflows" ? [result?.status, result?.history]
+      : result?.accounts ? [result.accounts, result.apiConnections] : [result];
+    if (source === "live" && snapshots.some((snapshot) =>
+      snapshot?.status !== "ok" || snapshot.primary_truth_ok === false
+    )) {
+      setRefreshButtonFeedback("error", "Ошибка обновления", { resetAfterMs: 1800 });
+    } else if (source === "live" && result?.has_warnings) {
+      setRefreshButtonFeedback("success", "Есть замечания", { resetAfterMs: 1000 });
+    } else {
+      setRefreshButtonFeedback("success", "Обновлено", { resetAfterMs: 1000 });
+    }
     return result;
   } catch (error) {
-    setRefreshButtonFeedback("error", "Ошибка", { resetAfterMs: 1800 });
+    if (buttonEpoch === refreshButtonEpoch) {
+      setRefreshButtonFeedback("error", "Ошибка", { resetAfterMs: 1800 });
+    }
     console.error("Failed to refresh current source", error);
     return null;
   }
@@ -18151,7 +18264,9 @@ function liveSourceRefreshIsCurrent(refreshEpoch) {
 async function bootstrapInitialSource(initialSource, initialState) {
   if (initialSource === "live") {
     await setLiveReadonly(false);
-    refreshServerBackedPanels();
+    if (!workflowDesktopRelease()) {
+      refreshServerBackedPanels();
+    }
     return;
   }
   applyActionAvailability();
@@ -18162,6 +18277,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const sourcePicker = document.getElementById("sourcePicker");
   const picker = document.getElementById("statePicker");
   const refresh = document.getElementById("refreshFixture");
+  const release = workflowDesktopRelease();
   const initialState = stateFromLocation();
   const initialSource = sourceFromLocation();
   const initialScreen = screenFromLocation();
@@ -18169,9 +18285,13 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("quickStartNativeFreeTextProofAction")?.addEventListener("click", () => runQuickStartNativeFreeTextCommandLoopProof());
   document.getElementById("quickStartModelReasoningMatrixAction")?.addEventListener("click", () => runQuickStartModelReasoningAvailabilityMatrix());
   document.getElementById("quickStartManualFreeChatRouterRealityAction")?.addEventListener("click", () => runQuickStartManualFreeChatRouterReality());
-  setupCodexCustomAgentAliases();
+  if (!release) {
+    setupCodexCustomAgentAliases();
+  }
   setScreen(initialScreen, false);
-  applyCodexRouteSelection(readStoredCodexRouteSelection());
+  if (!release) {
+    applyCodexRouteSelection(readStoredCodexRouteSelection());
+  }
   sourcePicker.value = initialSource;
   picker.value = initialState;
   picker.addEventListener("change", () => setFixtureState(picker.value, true));
@@ -18350,6 +18470,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("apiConnectionsCredentialCheckAction")?.addEventListener("click", () => {
     maybeConfirmAndRun("api_route_credential_check");
   });
+  document.getElementById("workflowReleaseCredentialCheck")?.addEventListener("click", () => {
+    maybeConfirmAndRun("api_route_credential_check");
+  });
   document.getElementById("apiConnectionsCredentialRetryAction")?.addEventListener("click", () => {
     maybeConfirmAndRun("api_route_connect");
   });
@@ -18368,9 +18491,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
   refresh.addEventListener("click", () => refreshCurrentSource());
   await bootstrapInitialSource(initialSource, initialState);
-  reviewEnsurePacketInputSeed();
-  renderReviewPanel();
-  if (initialScreen === "overview" && initialSource === "live") {
-    refreshReviewPanel();
+  if (!release) {
+    reviewEnsurePacketInputSeed();
+    renderReviewPanel();
+    if (initialScreen === "overview" && initialSource === "live") {
+      refreshReviewPanel();
+    }
   }
 });
