@@ -52,7 +52,6 @@ from wild_boar_proxy.wbp_dip_tool import (
 
 DEFAULT_ENDPOINT = "http://127.0.0.1:8318/v1"
 DEFAULT_MODEL = "gpt-5.5"
-DEFAULT_CODEX_BIN = "/Applications/ChatGPT.app/Contents/Resources/codex"
 FORBIDDEN_BROWSER_FIELD_NAMES = {
     "api_key",
     "apikey",
@@ -3468,7 +3467,7 @@ class OperatorSurfaceConfig:
     repo_root: Path = Path(__file__).resolve().parents[1]
     endpoint: str = DEFAULT_ENDPOINT
     default_model: str = DEFAULT_MODEL
-    codex_bin: Path = Path(DEFAULT_CODEX_BIN)
+    codex_bin: Path | None = None
     runtime_config: Path = field(default_factory=default_runtime_config_path)
     max_prompt_chars: int = 8000
     timeout_seconds: int = 180
@@ -3476,8 +3475,12 @@ class OperatorSurfaceConfig:
 
 
 def attest_operator_codex_binary(config: OperatorSurfaceConfig) -> dict[str, Any]:
-    requested = config.codex_bin.expanduser().resolve(strict=False)
-    if config.allow_unattested_codex_bin_for_tests:
+    requested = (
+        config.codex_bin.expanduser().resolve(strict=False)
+        if config.codex_bin is not None
+        else None
+    )
+    if config.allow_unattested_codex_bin_for_tests and requested is not None:
         return {
             "status": "ok",
             "machine_error_code": "TEST_ONLY_UNATTESTED_CODEX_BINARY",
@@ -3486,7 +3489,9 @@ def attest_operator_codex_binary(config: OperatorSurfaceConfig) -> dict[str, Any
             "test_only_override": True,
         }
     try:
-        resolved = resolve_official_codex_cli({"WBP_CODEX_BIN": str(requested)})
+        resolved = resolve_official_codex_cli(
+            {"WBP_CODEX_BIN": str(requested)} if requested is not None else None
+        )
     except OfficialCodexAppError as exc:
         return {
             "status": "blocked",
@@ -3496,7 +3501,7 @@ def attest_operator_codex_binary(config: OperatorSurfaceConfig) -> dict[str, Any
             "test_only_override": False,
         }
     resolved = resolved.expanduser().resolve(strict=False)
-    if resolved != requested:
+    if requested is not None and resolved != requested:
         return {
             "status": "blocked",
             "machine_error_code": "OPERATOR_CODEX_BINARY_ATTESTATION_MISMATCH",

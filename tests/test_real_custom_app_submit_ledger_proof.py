@@ -131,7 +131,8 @@ def _official_shared_bundle_inventory() -> dict[str, object]:
     )
     stock_root = "111 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
     app_server = (
-        "333 /Applications/ChatGPT.app/Contents/Resources/codex "
+        "333 /Applications/ChatGPT.app/Contents/Resources/codex-cli/"
+        "CodexCLI.app/Contents/MacOS/codex "
         "app-server --analytics-default-enabled"
     )
     return {

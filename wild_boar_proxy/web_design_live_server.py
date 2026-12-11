@@ -231,7 +231,6 @@ from wild_boar_proxy.web_token import (
 from wild_boar_proxy.operator_surface import (
     DEFAULT_ENDPOINT,
     DEFAULT_API_ROUTE_ADDRESS_ALIASES,
-    DEFAULT_CODEX_BIN,
     HybridOpenAICompatAdapter,
     MIXED_DEEPSEEK_CODER_SMOKE_PHRASE,
     OperatorSurfaceSession,

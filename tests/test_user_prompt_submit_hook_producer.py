@@ -315,6 +315,10 @@ class UserPromptSubmitHookProducerTests(unittest.TestCase):
             "/Applications/ChatGPT.app/Contents/Resources/codex",
             candidates,
         )
+        self.assertIn(
+            "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+            candidates,
+        )
         self.assertLess(
             candidates.index("/Applications/ChatGPT.app/Contents/Resources/codex"),
             candidates.index("/Applications/Codex.app/Contents/Resources/codex"),
@@ -360,6 +364,20 @@ class UserPromptSubmitHookProducerTests(unittest.TestCase):
         self.assertEqual(
             producer._command_class(root, root),
             "stock_codex_app_root",
+        )
+
+    def test_parent_process_classification_recognizes_nested_official_cli(self) -> None:
+        server = (
+            "/Applications/ChatGPT.app/Contents/Resources/codex-cli/"
+            "CodexCLI.app/Contents/MacOS/codex"
+        )
+        self.assertEqual(
+            producer._command_class(server, f"{server} app-server --listen stdio://"),
+            "official_codex_app_server",
+        )
+        self.assertEqual(
+            producer._command_class(server, f"{server} app-server-other"),
+            "other",
         )
 
     def test_install_apply_writes_profile_local_hooks_json_and_script_only(self) -> None:

@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from .official_codex_app import BUNDLED_CODEX_CLI_PATHS
 from .runtime import (
     CODEX_REMOTE_DEBUGGING_PORT,
     DETERMINISTIC_RUNTIME_PATH,
@@ -59,7 +60,7 @@ DEFAULT_CODEX_PROCESS_PATTERNS = (
     "/Applications/Codex.app/Contents/MacOS/Codex",
     "Codex WBP Clean.app/Contents/MacOS/Codex",
     "Codex Helper",
-    "Contents/Resources/codex app-server",
+    *(f"{path} app-server" for path in BUNDLED_CODEX_CLI_PATHS),
 )
 AGENT_RUNTIME_CONTEXT_FILENAME = "wbp-agent-runtime-context.json"
 REMOTE_DEBUGGING_PORT_FILENAME = "codex-remote-debugging-port.txt"

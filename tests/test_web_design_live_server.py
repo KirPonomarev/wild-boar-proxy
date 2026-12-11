@@ -15986,15 +15986,9 @@ class WebDesignCodexLaunchModeEndpointTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp_dir:
             custom_sessions_root = Path(temp_dir) / "custom-sessions"
-            app_bundle = Path(temp_dir) / "Codex.app"
-            (app_bundle / "Contents" / "Resources").mkdir(parents=True)
-            fake_binary = app_bundle / "Contents" / "Resources" / "codex"
-            fake_binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            fake_binary.chmod(0o755)
             protected = {"codex_config": {"exists": True, "mtime_ns": 1, "size": 1, "sha256": "a"}}
             with (
                 mock.patch.object(live_server, "OperatorSurfaceSession", side_effect=factory),
-                mock.patch.object(live_server, "DEFAULT_CODEX_BIN", str(fake_binary)),
                 mock.patch.object(live_server, "protected_snapshot", side_effect=[protected, protected]),
                 mock.patch.object(live_server, "compare_snapshots", return_value={"codex_config": {"exists_unchanged": True, "mtime_ns_unchanged": True, "size_unchanged": True, "sha256_unchanged": True}}),
                 mock.patch.object(live_server, "protected_surfaces_unchanged", return_value=True),

@@ -24273,6 +24273,11 @@ class CliTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            resources = root / "ChatGPT.app/Contents/Resources"
+            bundled_cli = resources / "codex-cli/bin/codex"
+            bundled_cli.parent.mkdir(parents=True)
+            bundled_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            bundled_cli.chmod(0o755)
             config = root / "config.toml"
             config.write_text(
                 "[mcp_servers.node_repl]\n"
@@ -24288,7 +24293,7 @@ class CliTests(unittest.TestCase):
                 "set -eu\n"
                 f"WBP_PYTHON_BIN={shlex.quote(sys.executable)}\n"
                 f"CONFIG_TOML={shlex.quote(str(config))}\n"
-                'CODEX_APP_RESOURCES="/Applications/ChatGPT.app/Contents/Resources"\n'
+                f"CODEX_APP_RESOURCES={shlex.quote(str(resources))}\n"
                 f"{repair_script}\n",
                 encoding="utf-8",
             )
@@ -24302,11 +24307,11 @@ class CliTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             repaired = config.read_text(encoding="utf-8")
             self.assertIn(
-                'command = "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl"',
+                f'command = "{resources}/cua_node/bin/node_repl"',
                 repaired,
             )
             self.assertIn(
-                'CODEX_CLI_PATH = "/Applications/ChatGPT.app/Contents/Resources/codex"',
+                f'CODEX_CLI_PATH = "{bundled_cli}"',
                 repaired,
             )
             self.assertIn(
@@ -24896,8 +24901,11 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("Codex WBP Clean.app", repaired_launcher)
 
     def test_current_owner_profile_launcher_digest_remains_upgradeable(self) -> None:
-        self.assertIn(
-            "e9603694b16317124b2b79ce0081f50ef0cd625fa68d72650307ad1d74b4b509",
+        self.assertLessEqual(
+            {
+                "e9603694b16317124b2b79ce0081f50ef0cd625fa68d72650307ad1d74b4b509",
+                "054f8c1a9daddad993e398f31e65f5d85675b92d076aff01e6959ab59e44d240",
+            },
             runtime_mod.LEGACY_REPO_MANAGED_DEFAULT_LAUNCHER_DIGESTS,
         )
 

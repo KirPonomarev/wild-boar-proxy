@@ -45,6 +45,7 @@ from .router_hook_entry import (
     load_runtime_context_packet,
     runtime_context_path,
 )
+from .official_codex_app import BUNDLED_CODEX_CLI_PATHS
 from .runtime import RuntimePaths, write_executable_text_atomic, write_json_atomic, write_text_atomic
 from .wbp_dip_tool import _exact_plain_reply_requested
 
@@ -207,16 +208,15 @@ def _codex_app_server_candidate_strings() -> tuple[str, ...]:
     return (
         os.environ.get(CODEX_APP_SERVER_BIN_ENV, ""),
         os.environ.get(CODEX_BIN_ENV, ""),
-        str(
-            Path.home()
-            / "Applications"
-            / "Codex WBP Clean.app"
-            / "Contents"
-            / "Resources"
-            / "codex"
+        *(
+            str(app / path)
+            for app in (
+                Path.home() / "Applications/Codex WBP Clean.app",
+                Path("/Applications/ChatGPT.app"),
+                Path("/Applications/Codex.app"),
+            )
+            for path in BUNDLED_CODEX_CLI_PATHS
         ),
-        "/Applications/ChatGPT.app/Contents/Resources/codex",
-        "/Applications/Codex.app/Contents/Resources/codex",
     )
 
 
@@ -1426,11 +1426,19 @@ def _command_uses_wbp_isolated_user_data(command: str) -> bool:
 
 
 def _command_class(executable_path: str, command: str = "") -> str:
-    if _path_has_suffix(
-        executable_path,
-        "Codex WBP Clean.app/Contents/Resources/codex",
-    ) and command.startswith(executable_path + " app-server"):
-        return "wbp_clean_app_server"
+    app_server_command = executable_path + " app-server"
+    if command == app_server_command or command.startswith(app_server_command + " "):
+        if any(
+            _path_has_suffix(executable_path, f"Codex WBP Clean.app/{path}")
+            for path in BUNDLED_CODEX_CLI_PATHS
+        ):
+            return "wbp_clean_app_server"
+        if any(
+            _path_has_suffix(executable_path, f"Applications/{app}/{path}")
+            for app in ("ChatGPT.app", "Codex.app")
+            for path in BUNDLED_CODEX_CLI_PATHS
+        ):
+            return "official_codex_app_server"
     if _path_has_suffix(
         executable_path,
         "Codex WBP Clean.app/Contents/MacOS/Codex",
@@ -1438,16 +1446,6 @@ def _command_class(executable_path: str, command: str = "") -> str:
         return "wbp_clean_app_root"
     if "/Codex WBP Clean.app/Contents/Frameworks/" in executable_path:
         return "wbp_clean_app_helper"
-    if _path_has_suffix(
-        executable_path,
-        "Applications/ChatGPT.app/Contents/Resources/codex",
-    ) and command.startswith(executable_path + " app-server"):
-        return "official_codex_app_server"
-    if _path_has_suffix(
-        executable_path,
-        "Applications/Codex.app/Contents/Resources/codex",
-    ) and command.startswith(executable_path + " app-server"):
-        return "official_codex_app_server"
     if _path_has_suffix(
         executable_path,
         "Applications/ChatGPT.app/Contents/MacOS/ChatGPT",

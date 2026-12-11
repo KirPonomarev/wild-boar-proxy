@@ -49,6 +49,7 @@ from .command_effects import (
     EFFECT_REPAIR,
 )
 from .core import packets as command_packets
+from .official_codex_app import BUNDLED_CODEX_CLI_PATHS
 from .process_runner import (
     BoundedProcessResult,
     PROCESS_FAILED,
@@ -100,6 +101,8 @@ LEGACY_REPO_MANAGED_DEFAULT_LAUNCHER_DIGESTS = {
     "b5b2fd89bff542687d957456712c9ba5e573efb795ac47ac802597476b9ffc8b",
     # Repo-owned v1 launcher before OS-account home resolution and terminating signal traps.
     "e9603694b16317124b2b79ce0081f50ef0cd625fa68d72650307ad1d74b4b509",
+    # Repo-owned v1 launcher before discovery of the nested desktop CLI.
+    "054f8c1a9daddad993e398f31e65f5d85675b92d076aff01e6959ab59e44d240",
 }
 REPO_MANAGED_OWNER_HELPER_MARKER = "# WBP_REPO_MANAGED_OWNER_HELPER=v1"
 REPO_MANAGED_OWNER_HELPER_KIND_PREFIX = "# WBP_REPO_MANAGED_OWNER_HELPER_KIND="
@@ -1467,6 +1470,9 @@ def repo_managed_default_launcher_marker_present(path: Path) -> bool:
 
 def build_repo_owned_default_launcher_script_payload() -> str:
     python_bin = get_repo_owned_python_bin()
+    bundled_cli_resources = tuple(
+        path.relative_to("Contents/Resources").as_posix() for path in BUNDLED_CODEX_CLI_PATHS
+    )
     return "\n".join(
         [
             "set -eu",
@@ -1606,11 +1612,18 @@ def build_repo_owned_default_launcher_script_payload() -> str:
             "features_seen = False",
             "workspace_flag_seen = False",
             "toml_section = ''",
+            "cli_candidates = (",
+            *(f"    resource_root / {name!r}," for name in bundled_cli_resources),
+            ")",
+            "cli_path = next(",
+            "    (path for path in cli_candidates if path.is_file() and os.access(path, os.X_OK)),",
+            "    resource_root / 'codex',",
+            ")",
             "runtime_paths = {",
             "    'command': resource_root / 'cua_node/bin/node_repl',",
             "    'NODE_REPL_NODE_MODULE_DIRS': resource_root / 'cua_node/lib/node_modules',",
             "    'NODE_REPL_NODE_PATH': resource_root / 'cua_node/bin/node',",
-            "    'CODEX_CLI_PATH': resource_root / 'codex',",
+            "    'CODEX_CLI_PATH': cli_path,",
             "}",
             "for line in lines:",
             "    stripped = line.strip()",
