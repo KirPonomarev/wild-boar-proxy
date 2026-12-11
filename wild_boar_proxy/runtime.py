@@ -8,6 +8,7 @@ import http.client
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -6666,8 +6667,16 @@ def probe_runtime_tk_support(runtime_executable: Path) -> dict[str, Any]:
     }
 
 
-def render_launchable_package_info_plist() -> str:
-    return """<?xml version="1.0" encoding="UTF-8"?>
+def render_launchable_package_info_plist(*, workflow_release: bool = False) -> str:
+    if workflow_release:
+        from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
+
+        identifier_suffix = "workflow"
+        version = WORKFLOW_DESKTOP_RELEASE_VERSION
+    else:
+        identifier_suffix = "experimental"
+        version = "0.0-experimental"
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -6676,18 +6685,32 @@ def render_launchable_package_info_plist() -> str:
   <key>CFBundleExecutable</key>
   <string>WildBoarProxy</string>
   <key>CFBundleIdentifier</key>
-  <string>com.kirponomarev.wildboarproxy.experimental</string>
+  <string>com.kirponomarev.wildboarproxy.{identifier_suffix}</string>
   <key>CFBundleName</key>
   <string>Wild Boar Proxy</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.0-experimental</string>
+  <string>{version}</string>
 </dict>
 </plist>"""
 
 
-def render_launchable_package_launcher_script(runtime_executable: Path) -> str:
+def render_launchable_package_launcher_script(
+    runtime_executable: Path, *, workflow_release: bool = False
+) -> str:
+    if workflow_release:
+        bootstrap = (
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "from wild_boar_proxy.workflow_desktop_release import main; "
+            "raise SystemExit(main(sys.argv[2:]))"
+        )
+        return (
+            "#!/bin/sh\nset -eu\n"
+            'APP_ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"\n'
+            f"exec {shlex.quote(str(runtime_executable))} -I -B -c {shlex.quote(bootstrap)} "
+            '"$APP_ROOT/Resources/app" "$@"'
+        )
     return "\n".join(
         [
             "#!/bin/sh",
@@ -7034,7 +7057,8 @@ def is_launchable_package_bundle_entry_allowed(relative_path: Path) -> bool:
 
 
 def run_package_launchable_build(
-    paths: RuntimePaths, output_dir_raw: str, *, runtime_executable_raw: str | None
+    paths: RuntimePaths, output_dir_raw: str, *, runtime_executable_raw: str | None,
+    workflow_release: bool = False,
 ) -> dict[str, Any]:
     from .packaging import run_package_launchable_build as _run_package_launchable_build
 
@@ -7042,12 +7066,14 @@ def run_package_launchable_build(
         paths,
         output_dir_raw,
         runtime_executable_raw=runtime_executable_raw,
+        **({"workflow_release": True} if workflow_release else {}),
         dependencies=_packaging_dependencies(),
     )
 
 
 def _run_package_launchable_build_impl(
-    _paths: RuntimePaths, output_dir_raw: str, *, runtime_executable_raw: str | None
+    _paths: RuntimePaths, output_dir_raw: str, *, runtime_executable_raw: str | None,
+    workflow_release: bool = False,
 ) -> dict[str, Any]:
     output_dir = Path(output_dir_raw).expanduser().resolve()
     try:
@@ -7081,10 +7107,10 @@ def _run_package_launchable_build_impl(
             destination = resources_root / relative_path
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(file_path, destination)
-        write_text_atomic(plist_path, render_launchable_package_info_plist().rstrip("\n"))
+        write_text_atomic(plist_path, render_launchable_package_info_plist(workflow_release=workflow_release).rstrip("\n"))
         write_executable_text_atomic(
             executable_path,
-            render_launchable_package_launcher_script(runtime_executable),
+            render_launchable_package_launcher_script(runtime_executable, workflow_release=workflow_release),
         )
         artifact_digest = hash_directory_files(artifact_path)
         metadata = {
@@ -7120,6 +7146,14 @@ def _run_package_launchable_build_impl(
             ],
             **read_experimental_repository_metadata(source_root),
         }
+        if workflow_release:
+            from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
+
+            metadata["workflow_release"] = True
+            metadata["version"] = WORKFLOW_DESKTOP_RELEASE_VERSION
+            metadata["desktop_shell_entrypoint"] = "wild_boar_proxy.workflow_desktop_release"
+            metadata.pop("source_root", None)
+            metadata.pop("legacy_tk_shell_entrypoint", None)
         write_json_artifact(metadata_path, metadata)
         metadata_sha256 = hash_file(metadata_path)
         manifest = {
@@ -7170,7 +7204,8 @@ def _run_package_launchable_build_impl(
                     boundary_verified=False,
                 ),
                 "desktop_shell_strategy": LAUNCHABLE_PACKAGE_DESKTOP_SHELL_STRATEGY,
-                "desktop_shell_entrypoint": LAUNCHABLE_PACKAGE_DESKTOP_SHELL_ENTRYPOINT,
+                "desktop_shell_entrypoint": metadata["desktop_shell_entrypoint"],
+                **({"workflow_release": True, "version": metadata["version"]} if workflow_release else {}),
                 "default_desktop_surface": "web_design_live_server",
                 "local_only_bind_required": True,
                 "public_bind_allowed": False,
@@ -7180,19 +7215,20 @@ def _run_package_launchable_build_impl(
 
 
 def run_package_launchable_verify(
-    paths: RuntimePaths, manifest_raw: str
+    paths: RuntimePaths, manifest_raw: str, *, workflow_release: bool = False
 ) -> dict[str, Any]:
     from .packaging import run_package_launchable_verify as _run_package_launchable_verify
 
     return _run_package_launchable_verify(
         paths,
         manifest_raw,
+        **({"workflow_release": True} if workflow_release else {}),
         dependencies=_packaging_dependencies(),
     )
 
 
 def _run_package_launchable_verify_impl(
-    _paths: RuntimePaths, manifest_raw: str
+    _paths: RuntimePaths, manifest_raw: str, *, workflow_release: bool = False
 ) -> dict[str, Any]:
     manifest_path = Path(manifest_raw).expanduser().resolve()
     if not manifest_path.is_file():
@@ -7351,6 +7387,23 @@ def _run_package_launchable_verify_impl(
         violating_entries.append("Contents/Info.plist")
     if not executable_path.is_file() or not os.access(executable_path, os.X_OK):
         violating_entries.append(f"Contents/MacOS/{LAUNCHABLE_PACKAGE_EXECUTABLE_NAME}")
+    is_workflow_release = metadata.get("workflow_release") is True
+    if workflow_release or is_workflow_release:
+        from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
+
+        if not is_workflow_release or metadata.get("version") != WORKFLOW_DESKTOP_RELEASE_VERSION:
+            violating_entries.append("workflow-release metadata")
+        if executable_path.is_file() and not executable_path.is_symlink() and (
+            not Path(runtime_executable).is_absolute()
+            or executable_path.read_text(encoding="utf-8", errors="replace")
+            != render_launchable_package_launcher_script(Path(runtime_executable), workflow_release=True) + "\n"
+        ):
+            violating_entries.append("workflow-release launcher")
+        if plist_path.is_file() and not plist_path.is_symlink() and (
+            plist_path.read_text(encoding="utf-8", errors="replace")
+            != render_launchable_package_info_plist(workflow_release=True).rstrip("\n") + "\n"
+        ):
+            violating_entries.append("workflow-release Info.plist")
     if violating_entries:
         return build_command_payload(
             ok=False,
@@ -7408,6 +7461,7 @@ def _run_package_launchable_verify_impl(
                 "metadata_sha256_observed": observed_metadata_sha256,
                 "metadata_checksum_match": True,
                 "boundary_check": {"status": "passed", "violating_entries": []},
+                **({"workflow_release": True} if is_workflow_release else {}),
                 "runtime_executable": runtime_executable,
                 "runtime_path_exists": runtime_path_exists,
                 "runtime_path_executable": runtime_path_executable,
@@ -18876,7 +18930,7 @@ def _run_onboard_impl(
 
 
 def export_diagnostics(paths: RuntimePaths) -> dict[str, Any]:
-    registry = read_json(paths.registry_file)
+    registry = read_json(paths.registry_file, required=False)
     state = read_json(paths.state_file, required=False)
     export_dir = Path(tempfile.mkdtemp(prefix="wild-boar-proxy-diagnostics-"))
     redacted_registry = redact_evidence_value(registry)
@@ -18899,7 +18953,12 @@ def export_diagnostics(paths: RuntimePaths) -> dict[str, Any]:
     )
     (export_dir / "metadata.json").write_text(
         json.dumps(
-            {"generated_at_utc": now_iso(), "attestation_source": "diagnostics export --json"},
+            {
+                "generated_at_utc": now_iso(),
+                "attestation_source": "diagnostics export --json",
+                "runtime_registry_present": paths.registry_file.is_file(),
+                "runtime_state_present": paths.state_file.is_file(),
+            },
             indent=2,
             ensure_ascii=True,
         )

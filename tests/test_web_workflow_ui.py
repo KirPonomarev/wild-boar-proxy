@@ -87,6 +87,10 @@ class WebWorkflowUiTests(unittest.TestCase):
         self.assertIn('liveInput.disabled = !liveAdmitted || source !== "live"', self.js)
         self.assertIn('workflowExecutionAdmitted = source === "live"', self.js)
         self.assertIn('run.disabled = !workflowExecutionAdmitted', self.js)
+        render = self.js.split("function renderWorkflowControl(", 1)[1].split("function workflowRunPayload", 1)[0]
+        self.assertIn("executionReady && (controlledAdmitted || liveAdmitted)", render)
+        self.assertNotIn("design_gate_earned", render)
+        self.assertIn("workflowRunning || !workflowExecutionAdmitted", run_source)
 
     def test_keyboard_and_mobile_contracts_are_present(self) -> None:
         self.assertIn('event.metaKey || event.ctrlKey', self.js)

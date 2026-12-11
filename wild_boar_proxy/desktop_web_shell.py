@@ -325,7 +325,7 @@ def build_desktop_web_shell_packet(
             "strategy": DESKTOP_WEB_SHELL_STRATEGY,
             "entrypoint": DESKTOP_WEB_SHELL_ENTRYPOINT,
             "default_surface": "web_design_live_server",
-            "legacy_tk_shell_compatibility": True,
+            "legacy_tk_shell_compatibility": not workflow_only,
         },
         "server": {
             "host": host,
@@ -520,7 +520,7 @@ def run_desktop_web_shell(
     print(base_url, flush=True)
     try:
         if open_browser:
-            webbrowser.open(base_url)
+            webbrowser.open(f"{base_url}/?screen=workflows" if workflow_only else base_url)
         server.serve_forever()
     except KeyboardInterrupt:
         return 0

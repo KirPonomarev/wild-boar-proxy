@@ -3116,6 +3116,58 @@ class CliTests(unittest.TestCase):
         self.assertEqual(payload["status"], "ok")
         self.assertEqual(payload["machine_error_code"], "OK")
 
+    def test_workflow_desktop_package_relocates_and_rejects_other_entry_points(self) -> None:
+        root = Path(self.temp_dir.name)
+        output = root / "workflow-release"
+        result = self.run_cli(
+            "package", "launchable", "build", "--output-dir", str(output),
+            "--workflow-release", "--json",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        moved = output.rename(root / "moved release")
+        manifest_path = moved / "launchable-package.manifest.json"
+        result = self.run_cli(
+            "package", "launchable", "verify", "--manifest", str(manifest_path),
+            "--workflow-release", "--json",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout)["package_result"]["workflow_release"])
+
+        hostile = root / "hostile-checkout"
+        (hostile / "wild_boar_proxy").mkdir(parents=True)
+        (hostile / "wild_boar_proxy" / "__init__.py").write_text(
+            'raise RuntimeError("imported from outside bundle")\n', encoding="utf-8"
+        )
+        app = moved / "WildBoarProxy.app"
+        launcher = app / "Contents/MacOS/WildBoarProxy"
+        env = self.env(include_launcher_override=False) | {"PYTHONPATH": str(hostile)}
+        run = subprocess.run(
+            [str(launcher), "--smoke-web-shell-json"],
+            cwd=hostile, env=env, text=True, capture_output=True, timeout=45,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        packet = json.loads(run.stdout)
+        self.assertTrue(packet["server"]["workflow_only"])
+        self.assertTrue(packet["first_screen"]["account_reads_blocked"])
+        self.assertFalse(packet["desktop_shell"]["legacy_tk_shell_compatibility"])
+
+        rejected = subprocess.run(
+            [str(launcher), "--tk-shell"],
+            cwd=hostile, env=env, text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(rejected.returncode, 2)
+
+        launcher.write_text('#!/bin/sh\nexit 0\n', encoding="utf-8")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["artifact_sha256"] = runtime_mod.hash_directory_files(app)
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        tampered = self.run_cli(
+            "package", "launchable", "verify", "--manifest", str(manifest_path),
+            "--workflow-release", "--json",
+        )
+        self.assertNotEqual(tampered.returncode, 0)
+        self.assertEqual(json.loads(tampered.stdout)["machine_error_code"], "PACKAGE_BOUNDARY_INVALID")
+
     def test_package_launchable_launcher_smoke_web_shell_json_works(self) -> None:
         output_dir = Path(self.temp_dir.name) / "launchable-package-web-shell-smoke"
         build_result = self.run_cli(
@@ -21750,6 +21802,16 @@ class CliTests(unittest.TestCase):
         self.assertTrue(bundle_path.exists())
         registry = json.loads((bundle_path / "backend-registry.json").read_text())
         self.assertEqual(registry["backends"][0]["auth_ref"], "a.json")
+
+    def test_diagnostics_export_reports_absent_runtime_state(self) -> None:
+        (self.managed_dir / "backend-registry.json").unlink()
+        (self.managed_dir / "supervisor-state.json").unlink(missing_ok=True)
+        result = self.run_cli("diagnostics", "export", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        bundle = Path(json.loads(result.stdout)["bundle_path"])
+        metadata = json.loads((bundle / "metadata.json").read_text())
+        self.assertFalse(metadata["runtime_registry_present"])
+        self.assertFalse(metadata["runtime_state_present"])
 
     def test_diagnostics_export_redacts_runtime_state_and_registry_secrets(self) -> None:
         registry_path = self.managed_dir / "backend-registry.json"

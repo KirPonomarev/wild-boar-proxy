@@ -896,15 +896,13 @@ async function fetchWorkflowPacket(path, signal = null) {
 
 async function loadWorkflowControl(signal = null) {
   try {
-    const [gate, status, history] = await Promise.all([
-      fetchWorkflowPacket("api/workflow/gate", signal),
+    const [status, history] = await Promise.all([
       fetchWorkflowPacket("api/workflow/status", signal),
       fetchWorkflowPacket("api/workflow/history", signal)
     ]);
-    return { gate, status, history, fixture: false };
+    return { status, history, fixture: false };
   } catch (error) {
     return {
-      gate: { status: "error", design_gate_earned: false },
       status: {
         status: "error",
         machine_error_code: "UI_WORKFLOW_CONTROL_FETCH_FAILED",
@@ -1236,32 +1234,30 @@ function renderWorkflowHistory(packet) {
 
 function renderWorkflowControl(bundle, source) {
   const status = bundle?.status || {};
-  const gate = bundle?.gate || {};
   workflowActorSlots = Array.isArray(status.actor_slots) ? status.actor_slots : [];
   ensureWorkflowDraft();
   renderWorkflowActorSlots();
   renderWorkflowSteps();
   renderWorkflowHistory(bundle?.history || {});
 
-  const gateReady = gate.design_gate_earned === true;
   const executionReady = status.workflow_execution_ready === true;
   const controlledAdmitted = workflowModeAdmitted(status, "controlled");
   const liveAdmitted = workflowModeAdmitted(status, "live");
-  workflowExecutionAdmitted = source === "live" && gateReady && executionReady && controlledAdmitted;
+  workflowExecutionAdmitted = source === "live" && executionReady && (controlledAdmitted || liveAdmitted);
   text("workflowActorCount", workflowActorSlots.length);
   text("workflowWriterStatus", status?.writer?.status || "unknown");
   text("workflowHistoryCount", Array.isArray(bundle?.history?.history) ? bundle.history.history.length : 0);
   text("workflowRegistryRevision", `revision ${status?.registry?.registry_revision ?? "—"}`);
-  text("workflowReadinessTitle", gateReady && executionReady ? "Execution core готов к controlled workflow" : "Workflow control не готов к запуску");
-  text("workflowReadinessCopy", gateReady && executionReady
-    ? "Registry и transport boundary доступны; browser identity authority отключена."
-    : (status.human_message || "Нужны earned gate, валидный registry и transport adapter."));
+  text("workflowReadinessTitle", executionReady ? "Воркфлоу готов к запуску" : "Воркфлоу пока недоступен");
+  text("workflowReadinessCopy", executionReady
+    ? "Сервер загрузил реестр агентов и проверил доступность транспорта."
+    : (status.human_message || "Проверьте реестр агентов и доступность транспорта."));
 
   const banner = document.getElementById("workflowBanner");
   if (banner) {
-    banner.className = `fixture-banner ${source === "live" && gateReady && executionReady ? "green" : (source === "live" ? "amber" : "blue")}`;
+    banner.className = `fixture-banner ${workflowExecutionAdmitted ? "green" : (source === "live" ? "amber" : "blue")}`;
     banner.textContent = source === "live"
-      ? (gateReady && executionReady
+      ? (workflowExecutionAdmitted
         ? "Live server truth загружена. Controlled не вызывает provider network; live требует отдельного server-owned допуска."
         : "Server truth загружена, но запуск заблокирован до восстановления readiness.")
       : "Демо показывает компоновку. Запуск доступен только при источнике Live.";
@@ -1334,7 +1330,7 @@ function validateWorkflowDraft() {
 }
 
 async function runWorkflowControl() {
-  if (workflowRunning || document.querySelector(".desktop")?.dataset?.source !== "live") {
+  if (workflowRunning || !workflowExecutionAdmitted) {
     return;
   }
   const error = validateWorkflowDraft();

@@ -110,30 +110,37 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-This local build retains the existing panel and the DeepSeek Flash route
-`wbp-deepseek-chat`. Start the installed panel with `--workflow-only` to admit
-API workflows and their status endpoints. This server rejects desktop launch,
-app copy, account actions, and native client control before dispatch.
+The macOS workflow release opens the existing panel from Finder. Its launcher
+admits API workflows, API route controls, health refresh, and local redacted
+diagnostic export. The server blocks Codex launch, app copy, native control,
+and account onboarding before dispatch.
 
-Open the local WBP panel. For a live run in Workflow, select the `DIP` or
-`Agent 2` slot and choose Live.
+Open the panel in Workflow. For a live run, select `DIP` or `Agent 2` and
+choose Live. Inspect the active `wbp-deepseek-chat` route in API Connections.
 
 Keep the separately signed-in Codex instance under its own launcher,
 `CODEX_HOME`, and Electron user-data directory. Its account, history, and
 credentials stay in that profile. WBP uses its own local API credential store.
 
 ```bash
-python3 -m wild_boar_proxy package launchable build --output-dir /tmp/wbp-local-build --json
-python3 -m wild_boar_proxy package launchable verify --manifest /tmp/wbp-local-build/launchable-package.manifest.json --json
+python3 -m wild_boar_proxy package launchable build --workflow-release --output-dir /tmp/wbp-local-release --json
+python3 -m wild_boar_proxy package launchable verify --workflow-release --manifest /tmp/wbp-local-release/launchable-package.manifest.json --json
 ```
 
-The bundle requires the selected Python on the same Mac. Keep the provider
-credential in the local WBP credential store outside the checkout. The
-operator must authorize live dispatch when starting the panel.
+The bundle requires the selected Python on the destination Mac. For an
+existing deployment, keep `~/Library/Application Support/Wild Boar Proxy/desktop.json`
+private to the local user (mode `0600`). Set its `data_root` to the absolute
+path of the private WBP directory containing `home`, `profile`, and `managed`.
+Set `port` to the local panel's port and `owner_authorization_phrase` to the
+operator's authorization for live dispatch. The provider key stays in the
+existing credential store under `managed`; the build does not package it.
+Copy `WildBoarProxy.app` to Applications and open it. For package smoke
+verification, the executable accepts `--smoke-web-shell-json` and uses an
+isolated temporary deployment.
 
 To roll back, stop the panel and keep its local profile and credential store
-for recovery. Point the launcher at a verified bundle that supports
-`--workflow-only`. The compatibility checkpoint before the Flash setup is
+for recovery. Restore the previous protected local launcher and its matching
+bundle. The compatibility checkpoint before the Flash setup is
 `bf9f674be74fe9e5e799930b5da1516d643d00b0`. That revision predates
 `--workflow-only`; run it with the default read-only panel if you need that
 checkpoint for diagnosis.

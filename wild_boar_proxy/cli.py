@@ -2015,9 +2015,11 @@ def build_parser() -> argparse.ArgumentParser:
     package_launchable_build = package_launchable_subparsers.add_parser("build")
     package_launchable_build.add_argument("--output-dir", required=True)
     package_launchable_build.add_argument("--runtime-executable")
+    package_launchable_build.add_argument("--workflow-release", action="store_true")
     package_launchable_build.add_argument("--json", action="store_true", required=True)
     package_launchable_verify = package_launchable_subparsers.add_parser("verify")
     package_launchable_verify.add_argument("--manifest", required=True)
+    package_launchable_verify.add_argument("--workflow-release", action="store_true")
     package_launchable_verify.add_argument("--json", action="store_true", required=True)
 
     external_models = subparsers.add_parser("external-models", help="Управлять внешними API-маршрутами")
@@ -3986,6 +3988,7 @@ def main(argv: list[str] | None = None) -> int:
                     paths,
                     args.output_dir,
                     runtime_executable_raw=args.runtime_executable,
+                    **({"workflow_release": True} if args.workflow_release else {}),
                 )
             )
         if (
@@ -3993,7 +3996,10 @@ def main(argv: list[str] | None = None) -> int:
             and args.package_command == "launchable"
             and args.package_launchable_command == "verify"
         ):
-            return emit_json(run_package_launchable_verify(paths, args.manifest))
+            return emit_json(run_package_launchable_verify(
+                paths, args.manifest,
+                **({"workflow_release": True} if args.workflow_release else {}),
+            ))
         if (
             args.command == "external-models"
             and getattr(args, "external_models_command", None) == "deepseek-profile"

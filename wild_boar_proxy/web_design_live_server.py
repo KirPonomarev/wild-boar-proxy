@@ -17200,6 +17200,18 @@ WORKFLOW_ONLY_API_ROUTES = frozenset({
     ("POST", "/api/workflow/run"),
 })
 
+WORKFLOW_ONLY_UI_ACTIONS = frozenset({
+    "api_route_allow",
+    "api_route_check",
+    "api_route_connect",
+    "api_route_credential_check",
+    "api_route_disable",
+    "api_route_profile",
+    "api_route_validate",
+    "export_diagnostics",
+    "refresh_health_detail",
+})
+
 
 def build_handler(
     *,
@@ -18433,7 +18445,7 @@ def build_handler(
             },
         )
 
-    if (
+    if not workflow_only and (
         runtime_context_required_profile_dir != custom_profile_paths.profile_dir
         or runtime_context_optional_profile_dirs
     ):
@@ -18553,12 +18565,17 @@ def build_handler(
 
         def _handle_get_api_actions(self, request_path: str) -> None:
             if workflow_only:
+                metadata = ui_action_metadata(action_phase=action_phase)
                 self._send_json({
                     "schema_version": 1,
                     "status": "ok",
                     "source": "ui_action_metadata",
                     "action_phase": "workflow_only",
-                    "actions": {},
+                    "actions": {
+                        name: action
+                        for name, action in metadata["actions"].items()
+                        if name in WORKFLOW_ONLY_UI_ACTIONS
+                    },
                 })
                 return
             parsed = urlparse(request_path)
@@ -19283,15 +19300,30 @@ def build_handler(
         def _handle_post(self) -> None:
             parsed = urlparse(self.path)
             route_spec = self._admit_post_request(parsed.path)
+            if workflow_only and parsed.path == "/api/action":
+                self._handle_workflow_only_ui_action()
+                return
             self._admit_workflow_only_route("POST", parsed.path)
             self._dispatch_post_route(route_spec, parsed.path)
+
+        def _handle_workflow_only_ui_action(self) -> None:
+            payload = self._read_json_body()
+            action = payload.get("ui_action")
+            if not isinstance(action, str) or action not in WORKFLOW_ONLY_UI_ACTIONS:
+                self._admit_workflow_only_route("POST", "/api/action")
+            self._send_json(run_ui_action(
+                action_runner,
+                payload,
+                action_phase=action_phase,
+                owner_authorized=codex_custom_live_prompt_authorized,
+            ))
 
         def _admit_workflow_only_route(self, method: str, path: str) -> None:
             if workflow_only and (method, path) not in WORKFLOW_ONLY_API_ROUTES:
                 raise _HttpIngressRejection(
                     status=HTTPStatus.FORBIDDEN,
                     machine_error_code="WEB_WORKFLOW_ONLY_ROUTE_BLOCKED",
-                    human_message="This local panel only serves the API workflow and its status endpoints.",
+                    human_message="This local panel only admits API workflow and approved control actions.",
                 )
 
         def _dispatch_post_route(self, route_spec: RouteSpec, request_path: str) -> None:

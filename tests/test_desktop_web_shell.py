@@ -19,6 +19,7 @@ from wild_boar_proxy.web_design_live_server import (
     LIVE_READONLY_ACTION_PHASE,
     SANDBOX_ACTION_PHASE,
     OWNER_STANDING_AUTHORIZATION_PHRASE,
+    WORKFLOW_ONLY_UI_ACTIONS,
 )
 from wild_boar_proxy.web_token import WEB_TOKEN_FILENAME
 
@@ -74,7 +75,12 @@ class DesktopWebShellTest(unittest.TestCase):
         with mock.patch.object(server.RequestHandlerClass, "_dispatch_post_route") as dispatch:
             for path in paths:
                 with self.subTest(path=path):
-                    req = request.Request(base + path, data=b"{}", headers=headers)
+                    payload = (
+                        b'{"ui_action":"launch_custom_client_native"}'
+                        if path == "/api/action"
+                        else b"{}"
+                    )
+                    req = request.Request(base + path, data=payload, headers=headers)
                     with self.assertRaises(error.HTTPError) as rejected:
                         desktop_web_shell.NO_PROXY_OPENER.open(req, timeout=5)
                     with rejected.exception as response:
@@ -86,7 +92,20 @@ class DesktopWebShellTest(unittest.TestCase):
         self.assertNotEqual(status.get("machine_error_code"), "WEB_WORKFLOW_ONLY_ROUTE_BLOCKED")
         actions = desktop_web_shell._fetch_json(base + "/api/actions")
         self.assertEqual(actions["action_phase"], "workflow_only")
-        self.assertEqual(actions["actions"], {})
+        self.assertEqual(set(actions["actions"]), WORKFLOW_ONLY_UI_ACTIONS)
+        with mock.patch(
+            "wild_boar_proxy.web_design_live_server.run_ui_action",
+            return_value={"status": "ok"},
+        ) as run_action:
+            req = request.Request(
+                base + "/api/action",
+                data=b'{"ui_action":"api_route_profile","route_id":"wbp-deepseek-chat"}',
+                headers=headers,
+            )
+            with desktop_web_shell.NO_PROXY_OPENER.open(req, timeout=5) as response:
+                self.assertEqual(json.load(response)["status"], "ok")
+            run_action.assert_called_once()
+            self.assertEqual(run_action.call_args.args[1]["ui_action"], "api_route_profile")
         with self.assertRaises(error.HTTPError) as accounts:
             desktop_web_shell._fetch_json(base + "/api/accounts-readonly")
         with accounts.exception as response:
