@@ -7114,6 +7114,11 @@ def _run_package_launchable_build_impl(
             executable_path,
             render_launchable_package_launcher_script(runtime_executable, workflow_release=workflow_release),
         )
+        if workflow_release and sys.platform == "darwin":
+            from .custom_client import build_helper
+            from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
+
+            build_helper(artifact_path, WORKFLOW_DESKTOP_RELEASE_VERSION)
         artifact_digest = hash_directory_files(artifact_path)
         metadata = {
             "schema_version": LAUNCHABLE_PACKAGE_SCHEMA_VERSION,
@@ -7355,10 +7360,25 @@ def _run_package_launchable_verify_impl(
             operator_action="user_action",
         )
     violating_entries: list[str] = []
+    from .custom_client import HELPER, HELPER_FILES, verify_helper
+
+    native = metadata.get("workflow_release") is True and (artifact_path / HELPER).exists()
+    if native:
+        try:
+            if sys.platform == "darwin":
+                verify_helper(artifact_path / HELPER)
+            if not all((artifact_path / entry).is_file() for entry in HELPER_FILES):
+                violating_entries.append("Codex Custom incomplete")
+        except (OSError, subprocess.SubprocessError):
+            violating_entries.append("Codex Custom signature")
+    elif metadata.get("workflow_release") is True and metadata.get("version") == "0.3.8" and sys.platform == "darwin":
+        violating_entries.append("Codex Custom missing")
     for file_path in list_launchable_package_entries(artifact_path):
         relative_path = file_path.relative_to(artifact_path)
         if file_path.is_symlink():
             violating_entries.append(relative_path.as_posix())
+            continue
+        if native and relative_path in HELPER_FILES:
             continue
         if not is_launchable_package_bundle_entry_allowed(relative_path):
             violating_entries.append(relative_path.as_posix())

@@ -908,7 +908,7 @@ function webPostHeaders(extraHeaders = {}) {
   };
 }
 
-let companionView = null;
+let openingCustom = false;
 let chatProfile = null;
 let chatApiReady = null;
 const chatRoles = new Map();
@@ -947,13 +947,14 @@ function updateChatMode() {
     && (mode === "api_only" || actors.some(a => a.primary));
   for (const id of ["startChat", "workflowOpenCompanion"]) {
     const btn = document.getElementById(id);
-    btn.disabled = !allowed;
-    btn.textContent = mode === "api_only" ? "Открыть чат API" : "Открыть Custom Codex";
+    btn.disabled = openingCustom || !allowed;
+    btn.textContent = openingCustom ? "Запускаю…" : "Открыть Codex Custom";
   }
   text("chatHint", !allowed ? "Проверьте подключения или выберите другой режим."
     : [mode !== "api_only" ? "Вход Free проверяется при открытии." : "",
       api ? "Запросы к API оплачиваются по тарифу провайдера." : "",
-      "Каждое сообщение получает один адресат."].filter(Boolean).join(" "));
+      mode === "chatgpt_plus_api" && actors.some(a => a.alias === "DIP" && a.provider === "deepseek")
+        ? "В Codex Custom выберите «Luna + DIP», чтобы поручить задачу DeepSeek." : ""].filter(Boolean).join(" "));
   text("workflowCompanionStatus", actors.map(a => a.alias + " · " +
     (WORKFLOW_ROLE_PRESETS.get(chatRole(a).preset)?.label || (chatRole(a).preset ? "Своя роль" : "Без роли"))).join(" / "));
 }
@@ -1029,241 +1030,45 @@ function configureChat(profile) {
 
 
 
-async function companionRequest(ui_action, fields = {}) {
-  const response = await fetch("api/action", {
-    method: "POST",
-    cache: "no-store",
-    keepalive: ui_action === "close_workflow_companion",
-    headers: webPostHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ ui_action, ...fields })
-  });
-  const packet = await response.json();
-  if (!response.ok || packet.status !== "ok") {
-    throw new Error(packet.human_message || "Панель не подтвердила запрос. Обновите WBP.");
-  }
-  return packet;
-}
-
-function openWorkflowCompanion() {
-  if (!chatProfile) return;
+async function openWorkflowCompanion() {
+  if (!chatProfile || openingCustom) return;
   const mode = document.getElementById("chatMode").value;
   const actors = activeChatActors(mode);
-  const primary = mode !== "api_only";
-  const title = primary ? "Custom Codex" : "Чат API";
-  const label = chatProfile.label;
   const notice = message => {
     text("startChatStatus", message);
     text("workflowCompanionStatus", message);
   };
-  if (actors.some(a => chatRole(a).preset === "custom" && !chatRole(a).custom.trim())) {
-    notice("Заполните свою инструкцию на экране «Старт».");
-    document.querySelector("#chatAssignments [data-alias]:not([hidden]) textarea:not([hidden])")?.focus();
-    return;
-  }
-  const key = JSON.stringify([mode, actors]);
-  if (companionView?.active()) {
-    if (companionView.key !== key) {
-      notice("Закройте текущий чат перед сменой режима.");
-    } else {
-      companionView.updateRoles();
-      companionView.focus();
-    }
-    return;
-  }
-  const popup = window.open("", "_blank", "popup,width=760,height=840");
-  const chat = document.getElementById("workflowCompanionTemplate").content.firstElementChild.cloneNode(true);
-  const dialog = popup ? null : document.createElement("dialog");
-  if (popup) {
-    popup.opener = null;
-    popup.document.title = title + " · WBP";
-    popup.document.documentElement.lang = "ru";
-    const css = popup.document.createElement("style");
-    const sheet = document.querySelector('link[href="styles/overview.css"]')?.sheet;
-    css.textContent = Array.from(sheet?.cssRules || [], rule => rule.cssText).join("\n");
-    popup.document.head.append(css);
-    popup.document.body.append(chat);
-  } else {
-    dialog.className = "codex-dialog";
-    dialog.append(chat);
-    document.body.append(dialog);
-    dialog.showModal();
-  }
-  const get = selector => chat.querySelector(selector);
-  get("[data-heading]").textContent = title;
-  const account = get("[data-account]");
-  const status = get("[data-status]");
-  const messages = get(".codex-messages");
-  const to = get("[data-to]");
-  const roles = get("[data-role]");
-  const form = get("form");
-  const input = get("textarea");
-  const submit = get('[type="submit"]');
-  const retry = get("[data-retry]");
-  const handoff = get("[data-handoff]");
-  let session = "";
-  let closed = false;
-  let previous = null;
-  let choices = new Map();
-  const current = () => actors.find(a => a.alias === to.value);
-  to.replaceChildren(...actors.map(actor => new Option(actor.alias, actor.alias)));
-  function selectRecipient() {
-    const choice = choices.get(to.value);
-    roles.replaceChildren(...presetOptions());
-    if (choice.custom) roles.add(new Option("Своя инструкция", "custom"));
-    roles.value = choice.preset;
-    submit.textContent = "Отправить · " + to.value;
-    status.textContent = current().primary ? "При смене роли Codex начинает новый контекст."
-      : "Запрос к API оплачивается отдельно. Каждый вопрос начинает новый контекст.";
-  }
-  function updateRoles() {
-    choices = new Map(actors.map(a => [a.alias, { ...chatRole(a) }]));
-    selectRecipient();
-  }
-  function recipientFor(text) {
-    const prefix = text.trimStart().split(":", 1)[0].trim();
-    if (!text.includes(":")) return current();
-    const actor = actors.find(a => a.aliases.some(k => k.toLowerCase() === prefix.toLowerCase()));
-    if (actor) return actor;
-    return /^(?:[a-z][\w-]*|Agent +\d+|\d+)$/i.test(prefix) ? null : current();
-  }
-  function release() {
-    if (session) {
-      companionRequest("close_workflow_companion", { session }).catch(() => {});
-      session = "";
-    }
-  }
-  function close() {
-    if (closed) return;
-    closed = true;
-    release();
-    window.removeEventListener("pagehide", close);
-    if (companionView === view) {
-      companionView = null;
-      text("startChatStatus", "");
-      updateChatMode();
-    }
-    dialog?.remove();
-    if (popup && !popup.closed) popup.close();
-  }
-  function showError(error) {
-    status.textContent = error.message || "Связь с WBP прервана.";
-    notice(status.textContent);
-    retry.hidden = false;
-  }
-  async function connect() {
-    retry.hidden = handoff.hidden = true;
-    submit.disabled = true;
-    account.textContent = actors.map(a => a.alias).join(" + ");
-    status.textContent = primary ? "Проверяю вход Free…" : "Проверяю маршрут…";
-    notice(status.textContent);
-    try {
-      const packet = await companionRequest("open_workflow_chat", { mode });
-      session = packet.session;
-      if (closed) return release();
-      if (!session || packet.mode !== mode || JSON.stringify(packet.actors) !== JSON.stringify(actors)
-          || (primary && (packet.profile_bound !== true || packet.label !== label))) {
-        release();
-        throw new Error("Состав участников изменился. Обновите WBP.");
-      }
-      while (messages.children.length > 1) messages.lastElementChild.remove();
-      previous = null;
-      account.textContent = [primary ? label + " · " + packet.model : "",
-        ...actors.filter(a => !a.primary).map(a => a.alias + " · " + a.provider)].filter(Boolean).join("   /   ");
-      notice(title + " открыт. Сеанс завершается через 15 минут бездействия.");
-      selectRecipient();
-      submit.disabled = false;
-      input.focus();
-    } catch (error) {
-      if (!closed) showError(error);
-    }
-  }
-  function append(author, text) {
-    const item = messages.ownerDocument.createElement("article");
-    const heading = messages.ownerDocument.createElement("strong");
-    heading.textContent = author;
-    item.append(heading, text);
-    messages.append(item);
-    messages.scrollTop = messages.scrollHeight;
-  }
-  const view = { key, active: () => !closed && (!popup || !popup.closed),
-    updateRoles, focus: () => { popup?.focus(); input.focus(); } };
-  companionView = view;
-  updateRoles();
-  window.addEventListener("pagehide", close, { once: true });
-  popup?.addEventListener("pagehide", close, { once: true });
-  dialog?.addEventListener("close", close, { once: true });
-  get("[data-close]").addEventListener("click", close);
-  retry.addEventListener("click", connect);
-  to.onchange = selectRecipient;
-  roles.onchange = () => { choices.get(to.value).preset = roles.value; };
-  input.oninput = () => {
-    const actor = recipientFor(input.value);
-    if (actor && to.value !== actor.alias) {
-      to.value = actor.alias;
-      selectRecipient();
-    }
-  };
-  handoff.onclick = () => {
-    if (!previous) return;
-    if (input.value.trim()) {
-      status.textContent = "Сначала отправьте или уберите черновик.";
+  const roles = Object.create(null);
+  for (const actor of actors) {
+    const { preset, custom } = chatRole(actor);
+    if (preset === "custom" && !custom.trim()) {
+      notice("Заполните свою инструкцию на экране «Старт».");
+      document.querySelector("#chatAssignments [data-alias]:not([hidden]) textarea:not([hidden])")?.focus();
       return;
     }
-    const next = actors.find(a => a.alias !== previous.alias);
-    to.value = next.alias;
-    selectRecipient();
-    input.value = "Проверь ответ от " + previous.alias + " и предложи следующий шаг.\n\n" + previous.output;
-    status.textContent = "Ответ вставлен в черновик. Проверьте текст перед отправкой.";
-    input.focus();
-  };
-  input.addEventListener("keydown", event => {
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-      event.preventDefault();
-      if (!submit.disabled) form.requestSubmit();
-    }
-  });
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
-    const text = input.value.trim();
-    if (!session || submit.disabled || !text) return;
-    const actor = recipientFor(text);
-    if (!actor || actor !== current()) {
-      status.textContent = "Проверьте адресата и имя перед двоеточием.";
-      return;
-    }
-    if (text.length > 8000) {
-      status.textContent = "Сократите сообщение до 8000 символов.";
-      return;
-    }
-    const alias = actor.alias;
-    const preset = WORKFLOW_ROLE_PRESETS.get(roles.value);
-    const role = roles.value === "custom" ? choices.get(alias).custom.trim()
-      : (preset ? preset.label + ". " + preset.instruction : "");
-    const author = roles.selectedOptions[0].textContent;
-    submit.disabled = to.disabled = roles.disabled = input.disabled = handoff.disabled = true;
-    status.textContent = alias + " отвечает…";
-    try {
-      const packet = await companionRequest("message_workflow_chat", { session, alias, role, text });
-      if (closed) return;
-      if (packet.alias !== alias || !packet.output_text || (!actor.primary && !packet.live_provider_proven)) {
-        throw new Error("WBP не подтвердил источник ответа.");
-      }
-      append("Вы → " + alias, text);
-      append(alias + " · " + author, packet.output_text);
-      previous = { alias, output: packet.output_text };
-      handoff.hidden = actors.length < 2;
-      handoff.textContent = "В черновик для " + (actors.find(a => a.alias !== alias)?.alias || "");
-      input.value = "";
-      retry.hidden = true;
-      status.textContent = "Ответ получен · " + (actor.primary ? label : actor.provider);
-    } catch (error) {
-      if (!closed) showError(error);
-    } finally {
-      submit.disabled = to.disabled = roles.disabled = input.disabled = handoff.disabled = false;
-      input.focus();
-    }
-  });
-  connect();
+    roles[actor.alias] = preset === "custom" ? { custom: custom.trim() } : preset;
+  }
+  openingCustom = true;
+  updateChatMode();
+  notice("Проверяю подключение и открываю отдельное окно…");
+  let message;
+  try {
+    const response = await fetch("api/action", {
+      method: "POST", cache: "no-store",
+      headers: webPostHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ ui_action: "open_custom_codex", mode, roles })
+    });
+    const packet = await response.json();
+    message = response.ok && packet.status === "ok" && packet.window > 0
+      ? "Открыт Codex Custom. Продолжайте в его окне."
+      : packet.human_message || "Не удалось открыть Codex Custom.";
+  } catch {
+    message = "Панель не подтвердила запуск. Проверьте статус WBP.";
+  } finally {
+    openingCustom = false;
+    updateChatMode();
+    notice(message);
+  }
 }
 
 function workflowFixtureBundle(stateId = "unknown") {

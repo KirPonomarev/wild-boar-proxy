@@ -9006,58 +9006,15 @@ button:disabled {
   margin: 0.6em 0 1em;
 }
 
-#workflowCompanionBar:not([hidden]), .codex-chat header, .codex-chat footer, .codex-chat label {
+#workflowCompanionBar:not([hidden]) {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
+  padding-block: 12px;
 }
-#workflowCompanionBar[hidden], .codex-chat [hidden] { display: none; }
-#workflowCompanionBar { padding-block: 12px; }
-.codex-dialog {
-  padding: 0;
-  width: min(94vw, 720px);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
-  color: var(--text);
-}
-.codex-dialog::backdrop { background: rgb(30 27 24 / 32%); }
-.codex-chat {
-  height: 100dvh;
-  display: grid;
-  grid-template-rows: auto auto minmax(100px, 1fr) auto auto;
-  padding: clamp(12px, 4vw, 26px);
-  gap: 12px;
-  background: var(--surface);
-  overflow: auto;
-}
-.codex-dialog .codex-chat { height: min(82dvh, 760px); }
-.codex-chat header strong { font-size: 19px; }
-.codex-chat form { display: grid; gap: 10px; min-width: 0; }
-.codex-chat select, .codex-chat textarea {
-  max-width: 100%;
-  min-width: 0;
-  font: inherit;
-  color: inherit;
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-button);
-  padding: 10px;
-}
-.codex-chat textarea { width: 100%; resize: vertical; }
-.codex-chat [data-status] { font-size: 13px; color: var(--secondary); }
-.codex-messages { overflow: auto; border-block: 1px solid var(--border); }
-.codex-messages article {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  padding: 14px;
-  margin: 12px 0;
-  background: var(--surface-muted);
-  border-radius: var(--radius-button);
-}
-.codex-messages article:nth-of-type(odd) { background: var(--blue-bg); margin-left: 12%; }
-.codex-messages article strong { display: block; color: var(--blue); margin-bottom: 6px; }
+#workflowCompanionBar[hidden] { display: none; }
 
 /* Local launch panel. Geometry and colors follow the owner's Open Paper Clean screen. */
 .desktop[data-workflow-release] {
@@ -9083,7 +9040,7 @@ button:disabled {
 }
 .desktop[data-workflow-release] .window::after { display: none; }
 .desktop[data-workflow-release] .window::before {
-  content: "WBP  /  LOCAL DESKTOP  0.3.7";
+  content: "WBP  /  LOCAL DESKTOP  0.3.8";
   position: absolute;
   inset: 0 0 auto;
   height: 30px;
@@ -9128,10 +9085,10 @@ button:disabled {
 }
 .desktop[data-workflow-release][data-screen="quick-start"] .subtitle,
 .desktop[data-workflow-release][data-screen="quick-start"] #workflowReleaseReceipt { display: block; }
-.desktop[data-workflow-release] .button.primary, .codex-chat .button.primary {
+.desktop[data-workflow-release] .button.primary {
   background: #2e6049; color: #fffaf0; border-color: #2e6049;
 }
-.desktop[data-workflow-release] .button.primary:hover, .codex-chat .button.primary:hover { background: #234e3b; }
+.desktop[data-workflow-release] .button.primary:hover { background: #234e3b; }
 .launch-desk { display: grid; gap: clamp(26px, 5vh, 54px); }
 .launch-desk small {
   color: #746859;
@@ -9169,10 +9126,6 @@ button:disabled {
 .launch-check p { max-width: 830px; line-height: 1.55; margin: 8px 0; }
 #startChatStatus { min-height: 20px; margin-top: 10px; text-align: right; }
 .desktop[data-workflow-release][data-screen="quick-start"] #startChat { height: 46px; padding-inline: 22px; font-size: 15px; }
-.chat-controls { display: flex; gap: 14px; flex-wrap: wrap; }
-.chat-controls label { flex: 1 1 210px; }
-.chat-controls select { flex: 1; }
-.codex-chat { --surface: #f7eedf; --surface-muted: #ece1ce; --blue: #264e3e; --blue-bg: #e5ecde; --radius-button: 5px; }
 .workflow-answer { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); padding-block: 8px; }
 @media (max-width: 980px) {
   .desktop[data-workflow-release] .window { height: auto; padding-top: 30px; }

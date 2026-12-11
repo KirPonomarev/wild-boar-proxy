@@ -165,6 +165,13 @@ class WebWorkflowControlTests(unittest.TestCase):
                 run.return_value = {**packet, **change}
                 self.assertEqual(wwc.run_chat_turn(self.state, self.registry, "DIP", "test", "")["status"], "blocked")
 
+    def test_panel_receipts_omit_transcript_even_on_nested_errors(self):
+        receipt = {"dispatch_id": "d", "output_text": "private", "prompt": "private",
+                   "status": "blocked", "provider": "deepseek", "machine_error_code": {"private": "data"}}
+        self.assertEqual(wwc.receipt_metadata([receipt]), [
+            {"dispatch_id": "d", "status": "blocked", "provider": "deepseek"}])
+        self.assertIn("output_text", receipt)
+
     def test_chat_rechecks_registry_under_writer(self):
         obsolete = dict(self.registry, registry_revision=0)
         with patch.object(wad, "run_registry_bound_api_workflow") as send:

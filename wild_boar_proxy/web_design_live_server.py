@@ -45,7 +45,8 @@ from wild_boar_proxy import state_store
 from wild_boar_proxy import actor_registry
 from wild_boar_proxy import web_workflow_control
 from wild_boar_proxy.api_transport_adapter import ApiTransportAdapter
-from wild_boar_proxy.workflow_companion import COMPANION_ACTION, COMPANION_PHASE, WorkflowCompanion
+from wild_boar_proxy.workflow_companion import COMPANION_PHASE, WorkflowCompanion
+from wild_boar_proxy.custom_client import NativeClient
 from wild_boar_proxy.core import packets as command_packets
 from wild_boar_proxy.external_models.paths import ExternalModelsPaths
 from wild_boar_proxy.ui_shell import (
@@ -17465,6 +17466,7 @@ def build_handler(
         lease_root=owner_paths.managed_dir / "workflow-leases",
         live_dispatch_authorized=codex_custom_live_prompt_authorized,
     )
+    native_client = NativeClient(workflow_companion, handler_workflow_control_state) if workflow_companion else None
     launch_copy_runner = None
     if (
         runner is None
@@ -19449,8 +19451,8 @@ def build_handler(
         def _handle_workflow_only_ui_action(self) -> None:
             payload = self._read_json_body()
             action = payload.get("ui_action")
-            if workflow_companion is not None:
-                if action == "open_workflow_chat" and payload.keys() == {"ui_action", "mode"}:
+            if native_client is not None:
+                if action == "open_custom_codex" and payload.keys() == {"ui_action", "mode", "roles"}:
                     if payload["mode"] in ("api_only", "chatgpt_plus_api"):
                         snapshot = build_workflow_health_snapshot(
                             handler_workflow_control_state, api_connections_readonly_runner,
@@ -19461,22 +19463,7 @@ def build_handler(
                                 "human_message": "API недоступен. Проверьте маршрут и ключ или выберите «Только Codex».",
                             })
                             return
-                    self._send_json(workflow_companion.open_chat(handler_workflow_control_state, payload["mode"]))
-                    return
-                if action == "message_workflow_chat" and payload.keys() == {"ui_action", "session", "alias", "text", "role"}:
-                    self._send_json(workflow_companion.message(
-                        handler_workflow_control_state, payload["session"], payload["alias"], payload["text"], payload["role"],
-                    ))
-                    return
-                if action == COMPANION_ACTION and payload.keys() == {"ui_action"}:
-                    self._send_json(workflow_companion.open())
-                    return
-                if action == "ask_workflow_companion" and payload.keys() == {"ui_action", "session", "text", "role"}:
-                    self._send_json(workflow_companion.ask(payload["session"], payload["text"], payload["role"]))
-                    return
-                if (action == "close_workflow_companion" and payload.keys() == {"ui_action", "session"}
-                        and isinstance(payload["session"], str)):
-                    self._send_json(workflow_companion.close(payload["session"]))
+                    self._send_json(native_client.launch(payload["mode"], payload["roles"]))
                     return
             if not isinstance(action, str) or action not in WORKFLOW_ONLY_UI_ACTIONS:
                 self._admit_workflow_only_route("POST", "/api/action")
@@ -19543,15 +19530,12 @@ def build_handler(
             return
 
         def _handle_post_api_workflow_run(self, actual_path: str) -> None:
-            self._send_json(
-                web_workflow_control.handle_admitted_workflow_request(
-                    state=handler_workflow_control_state,
-                    method="POST",
-                    path=actual_path,
-                    payload=self._read_json_body(),
-                )
+            result = web_workflow_control.handle_admitted_workflow_request(
+                state=handler_workflow_control_state, method="POST", path=actual_path, payload=self._read_json_body(),
             )
-            return
+            if native_client and "receipts" in result:
+                result["receipts"] = web_workflow_control.receipt_metadata(result["receipts"])
+            self._send_json(result)
 
         def _handle_post_api_wbp_custom_paste_bridge_preflight(self, actual_path: str) -> None:
             payload = self._read_json_body()

@@ -110,7 +110,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-The macOS workflow release 0.3.7 opens the local panel from Finder. By default
+The macOS workflow release 0.3.8 opens the local panel from Finder. By default
 it admits API workflows, API route controls, health refresh, and redacted
 diagnostic export. The explicit `--workflow-only` mode always blocks Codex
 launch. Both desktop modes block app copies, native window control, account
@@ -123,37 +123,49 @@ or `Agent 2`, and choose Live. Use the role menu to choose a preset or enter
 an instruction for each step. The configured `wbp-deepseek-chat` route is
 visible in API Connections.
 
-### Custom Codex chat on a provisioned Mac
+### Codex Custom on a provisioned Mac
+
+This release finishes the local launch path with a separate native macOS
+client. WBP owns setup and delivery receipts. The AppKit client owns the
+conversation. It uses the signed Codex app-server through private pipes.
+It does not launch, copy, patch or control the ChatGPT desktop app.
 
 1. Open **Wild Boar Proxy** in Applications. On **Старт**, press **Проверить
    статус** for a local route and key check. Only a live reply verifies delivery.
-2. Choose **Codex + API**, **Только Codex** or **Только API**. The server
-   supplies the available participants. Assign each a role independently.
-   The presets cover orchestration, development, review, scanning, reasoning,
-   research, planning and testing. You can also clear the role or supply your
-   own instruction. A role grants no permissions. The browser remembers preset
-   choices per slot. Custom instructions stay in page memory.
-3. Press **Открыть Custom Codex**. The WBP window displays the profile and
-   model after the pinned Free account passes verification. If the browser
-   blocks pop-ups, WBP opens the same chat inside the panel. **Открыть чат
-   API** in API-only mode starts no Codex process.
-4. Choose **Кому** and check **Роль** before sending. A registered prefix
-   such as `DIP:` selects the recipient. Each message goes to one participant.
-   To ask Codex to review DIP's work, press **В черновик для Codex**, edit
-   the draft, then press **Отправить**. There is no automatic forwarding.
+2. Select **Codex + API**, **Только Codex** or **Только API**. Assign roles
+   independently. The panel remembers preset names by slot. Custom instructions
+   stay in memory. Roles grant no permissions.
+3. Press **Открыть Codex Custom**. For either mode with Luna, WBP checks
+   the dedicated Free identity and the model before showing the window.
+   API-only mode starts no Codex engine. A repeated launch with the same
+   settings focuses the existing window. Close it before changing modes.
+4. Choose **Luna**, **DeepSeek · DIP** or **Luna + DIP** in the window.
+   Change roles in the menu beside the tabs. A prefix such as `DIP:`
+   selects a participant. Check the recipient and fee indication, then press
+   Enter to send. Shift + Enter inserts a line break. **Вставить ответ**
+   puts the previous response into an editable draft for manual handoff.
 
-Changing the Codex role starts a new thread. Each API chat question starts
-fresh and uses a single live workflow dispatch, billed by the provider.
-The panel retains bounded API receipts for the running session. To run
-multiple steps, choose **Воркфлоу**, assign each step's role and select
-`fresh`, `continue` or `fork` for context. Step drafts stay separate from
-chat. The workflow shows delivered answers alongside the receipts.
+#### Ask Luna to delegate a task
 
-The window uses a signed Codex app-server over private stdio. The chat is
-text-only and ephemeral. It has no project access. Closing the window or
-leaving it idle for 15 minutes ends the session. Opening a new chat in a
-different panel replaces the active one. The ChatGPT desktop app stays closed
-if it was closed, and existing desktop instances receive no commands.
+Use **Luna + DIP** for a self-contained request. Alternatively, with
+**Оркестратор** selected for Luna, start with “Луна, забрифуй DeepSeek”.
+Check that the button reads **Поручить DIP**. Luna prepares the brief
+in a fresh context. WBP checks the order, dispatches at most one paid API
+request with the selected DIP role, then returns the confirmed reply to
+Luna for review. The transcript shows the brief, DIP reply and final check.
+If review fails, the confirmed response remains visible. There is no automatic
+retry. Ordinary direct messages have one recipient.
+
+The transcript is shared visually. Direct Luna conversations keep their
+own context until the primary role changes. Each API request starts fresh.
+The client is text-only and has no access to projects. The session ends on
+close or after 15 idle minutes. To start over, close the window and reopen
+it from WBP. The deployed panel displays delivery metadata only. The separate
+**Воркфлоу** editor supports `fresh`, `continue` and `fork` for multi-step runs.
+
+Local macOS builds require the Swift compiler and codesign. The nested
+**Codex Custom.app** is ad hoc signed with App Sandbox enabled. The native
+window has no network entitlement and receives no authentication material.
 
 The separate companion mode requires a private owner-provisioned
 `workflow-companion.json` in the deployment data root. It binds a dedicated
@@ -181,8 +193,8 @@ the running panel for the same deployment. For package smoke
 verification, the executable accepts `--smoke-web-shell-json` and uses an
 isolated temporary deployment.
 
-To roll back 0.3.7, finish any active workflow, close the chat and stop the
-WBP panel. Restore the saved 0.3.6 WBP bundle in Applications and reopen it.
+To roll back 0.3.8, finish any active workflow, close the chat and stop the
+WBP panel. Restore the saved 0.3.7 WBP bundle in Applications and reopen it.
 Keep the companion binding, profile directories,
 sign-in and credential store in place. The compatibility checkpoint before the Flash setup is
 `bf9f674be74fe9e5e799930b5da1516d643d00b0`. That revision predates

@@ -39,7 +39,10 @@ class WorkflowCompanionTest(unittest.TestCase):
         self.path = self.root / companion.COMPANION_CONFIG
         self.account = {"account": {"type": "chatgpt", "planType": "free"}, "userId": "approved"}
         self.rpc = mock.Mock()
-        self.rpc.request.side_effect = lambda method, **kwargs: {
+        self.rpc.request.side_effect = self.standard_response
+
+    def standard_response(self, method, **kwargs):
+        return {
             "initialize": {},
             "account/read": self.account,
             "thread/start": {"thread": {"id": "test-thread"}, "sandbox": {"type": "readOnly"},
@@ -71,6 +74,113 @@ class WorkflowCompanionTest(unittest.TestCase):
               mock.patch.object(companion, "_Channel", return_value=self.rpc)):
             result = instance.open_chat(state, "chatgpt_plus_api") if state else instance.open()
         return instance, result
+
+    def start_luna(self):
+        state = self.chat_state()
+        threads = iter(("direct", "isolated", "another"))
+        turns = iter(("order", "review", "direct-answer"))
+
+        def respond(method, **params):
+            result = self.standard_response(method, **params)
+            if method == "thread/start":
+                result.update(model="gpt-6-luna", thread={"id": next(threads)})
+            if method == "turn/start":
+                result["turn"]["id"] = next(turns)
+            return result
+
+        self.rpc = mock.Mock()
+        self.rpc.request.side_effect = respond
+        instance, result = self.start(state)
+        self.assertEqual(result["delegate_sequence"], 1)
+        return state, instance, result["session"]
+
+    @staticmethod
+    def messages(turn, text, thread="isolated"):
+        return [
+            {"method": "item/completed", "params": {"threadId": thread, "turnId": turn,
+             "item": {"type": "agentMessage", "phase": "final_answer", "text": text}}},
+            {"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": "completed"}}},
+        ]
+
+    def test_explicit_luna_workflow_sends_one_order_and_reviews_the_exact_answer(self):
+        state, bot, sid = self.start_luna()
+        order = json.dumps({"action": "delegate_to_dip", "task": "Calculate 2+2."})
+        self.rpc.receive.side_effect = (self.messages("order", order) + self.messages("review", "verified")
+                                        + self.messages("direct-answer", "ordinary", "direct"))
+        receipt = {"status": "ok", "provider": "deepseek", "dispatch_id": "d1",
+                   "live_provider_proven": True, "output_text": "4, marker-998"}
+        with mock.patch.object(control, "run_chat_turn", return_value=receipt) as send:
+            answer = bot.delegate(state, sid, "Codex", "ask DIP", "reviewer", 1)
+            self.assertEqual(answer["output_text"], "verified")
+            self.assertEqual(answer["delegate_sequence"], 2)
+            self.assertEqual(answer["delegation"]["task"], "Calculate 2+2.")
+            self.assertEqual(answer["delegation"]["dispatch_id"], "d1")
+            self.assertEqual(bot.delegate(state, sid, "Codex", "ask DIP", "reviewer", 1)["status"], "blocked")
+            self.assertEqual(bot.message(state, sid, "Codex", "ask DIP", "")["output_text"], "ordinary")
+            send.assert_called_once_with(state, state.registry_document(), "DIP", "Calculate 2+2.", "reviewer")
+        calls = [c.kwargs for c in self.rpc.request.call_args_list if c.args[0] == "turn/start"]
+        self.assertEqual([c["threadId"] for c in calls], ["isolated", "isolated", "direct"])
+        self.assertEqual(["outputSchema" in c for c in calls], [True, False, False])
+        self.assertIn(receipt["output_text"], calls[1]["input"][0]["text"])
+        self.assertNotIn(receipt["output_text"], calls[2]["input"][0]["text"])
+
+    def test_luna_rejects_bad_address_and_grants(self):
+        state, bot, sid = self.start_luna()
+        with mock.patch.object(control, "run_chat_turn") as send:
+            for alias, text, seq in (("DIP", "task", 1), ("Codex", "DIP: task", 1), ("Codex", "task", True),
+                                     ("Codex", "task", 2), ("Codex", "task", 0), ("Codex", " ", 1)):
+                self.assertEqual(bot.delegate(state, sid, alias, text, "", seq)["status"], "blocked")
+            state.live_dispatch_authorized = False
+            self.assertEqual(bot.delegate(state, sid, "Codex", "task", "", 1)["status"], "blocked")
+            send.assert_not_called()
+        self.assertFalse(any(c.args[0] == "turn/start" for c in self.rpc.request.call_args_list))
+
+    def test_declined_or_malformed_order_never_dispatches(self):
+        for value in ("answer", '{"action":"decline","task":"x"}',
+                      '{"action":"delegate_to_dip","task":"x","route_id":"other"}',
+                      '{"action":"delegate_to_dip","task":"   "}'):
+            with self.subTest(value=value), mock.patch.object(control, "run_chat_turn") as send:
+                state, bot, sid = self.start_luna()
+                self.rpc.receive.side_effect = self.messages("order", value)
+                result = bot.delegate(state, sid, "Codex", "task", "", 1)
+                self.assertEqual(result["machine_error_code"], "WBP_CHAT_NO_ORDER")
+                send.assert_not_called()
+
+    def test_delegation_fails_closed_on_identity_change_before_api(self):
+        state, bot, sid = self.start_luna()
+
+        def switch_account(*args, **kwargs):
+            self.account["userId"] = "other"
+            return {"output_text": '{"action":"delegate_to_dip","task":"test"}'}
+
+        with mock.patch.object(bot, "_complete_turn", side_effect=switch_account), \
+                mock.patch.object(control, "run_chat_turn") as send:
+            result = bot.delegate(state, sid, "Codex", "task", "", 1)
+            self.assertEqual(result["machine_error_code"], "WBP_COMPANION_ACCOUNT")
+            send.assert_not_called()
+
+    def test_no_retry_or_synthesis_on_unverified_dispatch(self):
+        state, bot, sid = self.start_luna()
+        self.rpc.receive.side_effect = self.messages("order", '{"action":"delegate_to_dip","task":"test"}')
+        with mock.patch.object(control, "run_chat_turn", return_value={"status": "blocked"}) as send:
+            result = bot.delegate(state, sid, "Codex", "task", "", 1)
+            self.assertEqual(result["machine_error_code"], "WBP_CHAT_DIP_UNPROVEN")
+            self.assertNotIn("delegation", result)
+            self.assertEqual(bot.delegate(state, sid, "Codex", "task", "", 1)["status"], "blocked")
+            send.assert_called_once()
+        self.assertEqual(sum(c.args[0] == "turn/start" for c in self.rpc.request.call_args_list), 1)
+
+    def test_delivered_dip_answer_survives_review_timeout(self):
+        state, bot, sid = self.start_luna()
+        self.rpc.receive.side_effect = self.messages("order", '{"action":"delegate_to_dip","task":"test"}') + [TimeoutError()]
+        receipt = {"status": "ok", "provider": "deepseek", "dispatch_id": "d1",
+                   "live_provider_proven": True, "output_text": "DIP answer"}
+        with mock.patch.object(control, "run_chat_turn", return_value=receipt) as send:
+            answer = bot.delegate(state, sid, "Codex", "task", "", 1)
+            self.assertEqual(answer["machine_error_code"], "WBP_COMPANION_TIMEOUT")
+            self.assertEqual(answer["delegation"]["output_text"], "DIP answer")
+            self.assertNotIn("output_text", answer)
+            send.assert_called_once()
 
     def test_api_only_binds_registry_without_opening_codex(self):
         state = self.chat_state()
@@ -108,6 +218,8 @@ class WorkflowCompanionTest(unittest.TestCase):
         instance, result = self.start(state)
         self.assertTrue(result["profile_bound"])
         sid = result["session"]
+        self.assertNotIn("delegate_sequence", result)
+        self.assertEqual(instance.delegate(state, sid, "Codex", "task", "", 1)["status"], "blocked")
         self.rpc.receive.side_effect = [
             {"method": "item/completed", "params": {"threadId": "test-thread", "turnId": "test-turn",
              "item": {"type": "agentMessage", "phase": "final_answer", "text": "answer"}}},

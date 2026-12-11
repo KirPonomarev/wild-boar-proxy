@@ -89,6 +89,16 @@ class DesktopWebShellTest(unittest.TestCase):
                         self.assertEqual(json.load(response)["machine_error_code"], "WEB_WORKFLOW_ONLY_ROUTE_BLOCKED")
             dispatch.assert_not_called()
 
+        req = request.Request(
+            base + "/api/action", headers=headers,
+            data=b'{"ui_action":"delegate_workflow_chat","session":"s","alias":"Codex","dip_role":"","text":"x","sequence":1}',
+        )
+        with self.assertRaises(error.HTTPError) as rejected:
+            desktop_web_shell.NO_PROXY_OPENER.open(req, timeout=5)
+        with rejected.exception as response:
+            self.assertEqual(response.code, 403)
+            self.assertEqual(json.load(response)["machine_error_code"], "WEB_WORKFLOW_ONLY_ROUTE_BLOCKED")
+
         status = desktop_web_shell._fetch_json(base + "/api/workflow/status")
         self.assertNotEqual(status.get("machine_error_code"), "WEB_WORKFLOW_ONLY_ROUTE_BLOCKED")
         actions = desktop_web_shell._fetch_json(base + "/api/actions")
@@ -165,7 +175,7 @@ class DesktopWebShellTest(unittest.TestCase):
         self.assertTrue(packet["package_boundary"]["requires_package_launchable_verify"])
         self.assertFalse((self.managed_dir / WEB_TOKEN_FILENAME).exists())
 
-    def test_companion_mode_dispatches_only_bound_chat_requests(self) -> None:
+    def _companion_server(self):
         companion = mock.Mock(label="Separate account")
         companion.label = "Separate account"
         companion.open.return_value = {"status": "ok", "profile_bound": True, "session": "local-chat"}
@@ -186,11 +196,17 @@ class DesktopWebShellTest(unittest.TestCase):
             "Content-Type": "application/json",
         }
         self.assertEqual(desktop_web_shell._fetch_json(base + "/api/actions")["action_phase"], "workflow_companion")
+        return companion, base, headers
+
+    def test_companion_mode_rejects_profile_and_route_overrides(self) -> None:
+        companion, base, headers = self._companion_server()
         for path, data in (
             ("/api/action", b'{"ui_action":"open_workflow_companion","profile":"other"}'),
             ("/api/action", b'{"ui_action":"open_workflow_chat","mode":"chatgpt_only","profile":"other"}'),
             ("/api/action", b'{"ui_action":"message_workflow_chat","session":"s","alias":"DIP","role":"r",'
                             b'"text":"hello","route_id":"other"}'),
+            ("/api/action", b'{"ui_action":"delegate_workflow_chat","session":"s","alias":"Codex","dip_role":"r",'
+                            b'"text":"hello","sequence":1,"route_id":"other"}'),
             ("/api/action", b'{"ui_action":"launch_custom_client_native"}'),
             ("/api/codex/custom/native-launch", b"{}"),
         ):
@@ -203,34 +219,36 @@ class DesktopWebShellTest(unittest.TestCase):
         companion.open.assert_not_called()
         companion.open_chat.assert_not_called()
         companion.message.assert_not_called()
-        companion.open_chat.return_value = {"status": "ok", "session": "local"}
-        companion.message.return_value = {"status": "ok", "output_text": "hello"}
-        for action in (
-            {"ui_action": "open_workflow_chat", "mode": "chatgpt_only"},
-            {"ui_action": "message_workflow_chat", "session": "local", "alias": "Codex", "text": "test", "role": "r"},
-        ):
+        companion.delegate.assert_not_called()
+
+    def test_companion_browser_only_opens_the_native_client(self) -> None:
+        companion, base, headers = self._companion_server()
+        roles = {"Codex": "reviewer"}
+        with mock.patch("wild_boar_proxy.custom_client.NativeClient.launch", return_value={
+            "status": "ok", "window": 21, "pid": 42,
+        }) as launch:
+            action = {"ui_action": "open_custom_codex", "mode": "chatgpt_only", "roles": roles}
             req = request.Request(base + "/api/action", data=json.dumps(action).encode(), headers=headers)
             with desktop_web_shell.NO_PROXY_OPENER.open(req, timeout=5) as response:
-                self.assertEqual(json.load(response)["status"], "ok")
-        companion.open_chat.assert_called_once_with(mock.ANY, "chatgpt_only")
-        companion.message.assert_called_once_with(companion.open_chat.call_args.args[0], "local", "Codex", "test", "r")
-        request_open = request.Request(
-            base + "/api/action", data=b'{"ui_action":"open_workflow_companion"}', headers=headers,
-        )
-        with desktop_web_shell.NO_PROXY_OPENER.open(request_open, timeout=5) as response:
-            self.assertEqual(json.load(response)["session"], "local-chat")
-        companion.open.assert_called_once_with()
-        for action, fields in (
-            ("ask", {"session": "local-chat", "role": "tester", "text": "test"}),
-            ("close", {"session": "local-chat"}),
-        ):
-            getattr(companion, action).return_value = {"status": "ok"}
-            data = json.dumps({"ui_action": action + "_workflow_companion", **fields}).encode()
-            req = request.Request(base + "/api/action", data=data, headers=headers)
-            with desktop_web_shell.NO_PROXY_OPENER.open(req, timeout=5) as response:
-                self.assertEqual(json.load(response)["status"], "ok")
-        companion.ask.assert_called_once_with("local-chat", "test", "tester")
-        companion.close.assert_called_once_with("local-chat")
+                self.assertEqual(json.load(response), {"status": "ok", "window": 21, "pid": 42})
+            for invalid in (
+                {**action, "profile": "other"}, {**action, "text": "test"},
+                {"ui_action": "open_workflow_chat", "mode": "chatgpt_only"},
+                {"ui_action": "message_workflow_chat", "session": "local", "alias": "Codex", "text": "test", "role": "r"},
+                {"ui_action": "delegate_workflow_chat", "session": "local", "alias": "Codex", "text": "test",
+                 "dip_role": "reviewer", "sequence": 1},
+                {"ui_action": "open_workflow_companion"},
+                {"ui_action": "ask_workflow_companion", "session": "local", "role": "tester", "text": "test"},
+                {"ui_action": "close_workflow_companion", "session": "local"},
+            ):
+                req = request.Request(base + "/api/action", data=json.dumps(invalid).encode(), headers=headers)
+                with self.assertRaises(error.HTTPError) as rejected:
+                    desktop_web_shell.NO_PROXY_OPENER.open(req, timeout=5)
+                self.assertEqual(rejected.exception.code, 403)
+            launch.assert_called_once_with("chatgpt_only", roles)
+        companion.ask.assert_not_called()
+        companion.message.assert_not_called()
+        companion.delegate.assert_not_called()
         with self.assertRaises(ValueError):
             desktop_web_shell.build_desktop_web_shell_server(
                 port=0, action_phase=FULL_ACTION_PHASE, workflow_only=True, workflow_companion=companion,

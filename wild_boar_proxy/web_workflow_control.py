@@ -517,6 +517,17 @@ def _steps_from_intent(
     return steps, None
 
 
+def receipt_metadata(receipts: Any) -> list[dict[str, Any]]:
+    """Only delivery evidence can enter the panel history, never conversation text."""
+    fields = {
+        "status", "machine_error_code", "step_request_id", "dispatch_id", "provider", "alias",
+        "delivered", "live_provider_proven", "actor_substitution_used", "fallback_used",
+        "context_material_delivered", "visible_context_source_step", "context_policy",
+    }
+    return [{k: v for k, v in r.items() if k in fields and isinstance(v, (str, bool, int))}
+            for r in receipts if isinstance(r, dict)] if isinstance(receipts, list) else []
+
+
 def _history_entry(
     packet: Mapping[str, Any],
     *,
@@ -526,7 +537,7 @@ def _history_entry(
     receipts = packet.get("receipts")
     if not isinstance(receipts, list):
         receipts = packet.get("intermediate_receipts")
-    receipts = list(receipts) if isinstance(receipts, list) else []
+    receipts = receipt_metadata(receipts)
     return {
         "recorded_at_utc": _utc_now(),
         "workflow_run_id": packet.get("workflow_run_id"),

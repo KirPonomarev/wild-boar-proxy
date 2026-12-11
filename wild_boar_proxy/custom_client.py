@@ -1,0 +1,223 @@
+# SPDX-FileCopyrightText: 2026 Kirill Ponomarev
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""One native transcript per WBP panel. No browser chat or externally addressable RPC."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import plistlib
+import select
+import subprocess
+import tempfile
+from threading import Lock, Thread
+from typing import Any
+
+from .workflow_companion import WorkflowCompanion, _blocked
+
+HELPER = Path("Contents/Helpers/Codex Custom.app")
+CLIENT = Path("Contents/MacOS/CodexCustom")
+CLIENT_ID = "com.kirponomarev.wildboarproxy.custom"
+HELPER_FILES = {HELPER / CLIENT, HELPER / "Contents/Info.plist", HELPER / "Contents/_CodeSignature/CodeResources"}
+
+# Also used by the standalone workflow editor. Parity is enforced in test_web_workflow_ui.
+ROLES = {
+    "orchestrator": ("Оркестратор",
+        "Уточни цель, разбей задачу на этапы и составь задание исполнителю. Если получен его ответ, независимо проверь его и дай итог. Передачу выполняет пользователь."),
+    "scanner": ("Сканер",
+        "Быстро просмотри предоставленный материал и выдели важные места, пробелы и риски. Укажи, что стоит проверить подробнее."),
+    "reasoner": ("Глубокий анализ",
+        "Сравни возможные решения по единым критериям. Проверь допущения и пограничные случаи. Дай обоснованный вывод."),
+    "researcher": ("Исследователь",
+        "Собери факты из доступного материала, отдели их от предположений и укажи, каких данных не хватает."),
+    "planner": ("Планировщик",
+        "Разбей задачу на выполнимые шаги. Укажи зависимости, риски и критерий готовности."),
+    "developer": ("Разработчик",
+        "Предложи минимальное рабочее решение. Укажи, что нужно изменить и как это проверить. Не выдавай предложенные действия за выполненные."),
+    "reviewer": ("Ревьюер",
+        "Проверь решение из контекста. Сначала перечисли конкретные ошибки и риски с указанием места, затем дай краткий вывод."),
+    "tester": ("Тестировщик",
+        "Подбери проверки для основного сценария, пограничных случаев и ошибок. Для каждой укажи ожидаемый результат."),
+    "": ("Без роли", ""),
+}
+
+
+def build_helper(artifact: Path, version: str) -> None:
+    bundle = artifact / HELPER
+    target = bundle / CLIENT
+    target.parent.mkdir(parents=True, exist_ok=True)
+    (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": CLIENT_ID, "CFBundleExecutable": target.name,
+        "CFBundleName": "Codex Custom", "CFBundlePackageType": "APPL",
+        "CFBundleVersion": version, "CFBundleShortVersionString": version,
+        "NSHighResolutionCapable": True, "NSPrincipalClass": "NSApplication",
+        "NSQuitAlwaysKeepsWindows": False,
+    }))
+    source = artifact / "Contents/Resources/app/wild_boar_proxy/CodexCustom.swift"
+    try:
+        subprocess.run(["/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-O", str(source), "-o", str(target)],
+                       check=True, timeout=120)
+        with tempfile.TemporaryDirectory() as tmp:
+            grants = Path(tmp) / "grants.plist"
+            grants.write_bytes(plistlib.dumps({"com.apple.security.app-sandbox": True}))
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none",
+                            "--entitlements", str(grants), str(bundle)], check=True, timeout=20)
+        verify_helper(bundle)
+    except subprocess.SubprocessError as exc:
+        raise OSError("Codex Custom build failed") from exc
+
+
+def verify_helper(bundle: Path) -> None:
+    if bundle.resolve(strict=True) != bundle or (bundle / CLIENT).resolve(strict=True) != bundle / CLIENT:
+        raise OSError("Invalid client path")
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", f'-R=identifier "{CLIENT_ID}"', str(bundle)],
+                   check=True, stderr=subprocess.DEVNULL, timeout=10)
+
+    grants = subprocess.check_output(
+        ["/usr/bin/codesign", "--display", "--xml", "--entitlements", "-", str(bundle)],
+        stderr=subprocess.DEVNULL, timeout=10,
+    )
+    if plistlib.loads(grants) != {"com.apple.security.app-sandbox": True}:
+        raise OSError("Invalid client sandbox")
+
+
+def _send(child: subprocess.Popen, packet: dict) -> None:
+    child.stdin.write((json.dumps(packet, ensure_ascii=False) + "\n").encode())
+    child.stdin.flush()
+
+
+def _stop(child: subprocess.Popen) -> None:
+    with child:
+        child.stdin.close()
+        try:
+            child.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+
+def _options(actors: list, choices: dict) -> dict:
+    from .api_transport_adapter import ApiTransportAdapter
+
+    if not isinstance(choices, dict) or set(choices) != {a["alias"] for a in actors}:
+        raise ValueError
+    for choice in choices.values():
+        if not isinstance(choice, str):
+            if (not isinstance(choice, dict) or set(choice) != {"custom"} or not isinstance(choice["custom"], str)
+                    or not choice["custom"].strip() or len(choice["custom"]) > 4096
+                    or ApiTransportAdapter._contains_secret_shaped_value(choice["custom"])):
+                raise ValueError
+        elif choice not in ROLES:
+            raise ValueError
+    return {k: v if isinstance(v, str) else "custom" for k, v in choices.items()}
+
+
+def _packaged_helper() -> Path:
+    source = Path(__file__).resolve()
+    app = source.parents[4]
+    if app.suffix != ".app" or source != app / "Contents/Resources/app/wild_boar_proxy/custom_client.py":
+        raise OSError("Codex Custom requires a packaged desktop launch")
+    bundle = app / HELPER
+    verify_helper(bundle)
+    return bundle
+
+
+class NativeClient:
+    """The panel owns the bound session, command sequence and provider registry."""
+
+    def __init__(self, companion: WorkflowCompanion, state: Any):
+        self.companion = companion
+        self.state = state
+        self.lock = Lock()
+        self.process = None
+        self.configuration = None
+        self.window = None
+
+    def launch(self, mode: str, choices: dict) -> dict:
+        if not self.lock.acquire(blocking=False):
+            return _blocked("WBP_CUSTOM_BUSY", "Дождитесь открытия Codex Custom.")
+        try:
+            if self.process is not None:
+                if self.process.poll() is not None or self.configuration != (mode, choices):
+                    return _blocked("WBP_CUSTOM_OPEN", "Закройте текущее окно Codex Custom перед сменой настроек.")
+                _send(self.process, {"event": "focus"})
+                return {**self.window, "reused": True}
+            bundle = _packaged_helper()
+            opened = self.companion.open_chat(self.state, mode)
+            if opened["status"] != "ok":
+                return _blocked(opened["machine_error_code"], opened["human_message"])
+            child = None
+            try:
+                selected = _options(opened["actors"], choices)
+                if mode != "api_only" and (opened.get("profile_bound") is not True or opened.get("model") != "gpt-6-luna"):
+                    return _blocked("WBP_CUSTOM_ACCOUNT", "Не удалось подтвердить Free и Luna. Запуск остановлен.")
+                child = subprocess.Popen(
+                    [str(bundle / CLIENT)], cwd="/", env={"PATH": "/usr/bin:/bin"},
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
+                )
+                _send(child, {
+                    "event": "start", "label": opened.get("label", "Только API"),
+                    "actors": opened["actors"], "selected": selected, "delegate": bool(opened.get("delegate_sequence")),
+                    "roles": [{"id": key, "title": value[0]} for key, value in ROLES.items()],
+                })
+                if not select.select([child.stdout], [], [], 12)[0]:
+                    raise TimeoutError
+                ready = json.loads(child.stdout.readline(1024))
+                if (not isinstance(ready, dict) or ready.get("event") != "ready"
+                        or type(ready.get("window")) is not int or ready["window"] < 1):
+                    raise ValueError
+                self.window = {"status": "ok", "machine_error_code": "OK", "pid": child.pid, "window": ready["window"]}
+                self.configuration = (mode, choices)
+                Thread(target=self._serve, args=(child, opened, choices), daemon=True).start()
+                self.process = child
+                return dict(self.window)
+            finally:
+                if self.process is None:
+                    if child is not None:
+                        _stop(child)
+                    self.companion.close(opened["session"])
+        except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
+            return _blocked("WBP_CUSTOM_LAUNCH", "Окно Codex Custom не подтвердило запуск. Проверьте сборку и роли.")
+        finally:
+            self.lock.release()
+
+    def _dispatch(self, opened: dict, choices: dict, request: dict) -> dict:
+        if (not isinstance(request, dict) or set(request) != {"action", "alias", "text", "role"}
+                or not all(isinstance(v, str) for v in request.values())):
+            raise ValueError
+        alias, role, text = request["alias"], request["role"], request["text"]
+        delegate = request["action"] == "delegate"
+        target = "DIP" if delegate else alias
+        if target not in choices or alias not in choices:
+            raise ValueError
+        if role == "custom" and isinstance(choices[target], dict):
+            instruction = choices[target]["custom"]
+        else:
+            instruction = ". ".join(ROLES[role]) if role else ""
+        if delegate and opened.get("delegate_sequence"):
+            packet = self.companion.delegate(self.state, opened["session"], alias, text,
+                                             instruction, opened["delegate_sequence"])
+            if packet.get("delegate_sequence"):
+                opened["delegate_sequence"] = packet["delegate_sequence"]
+        elif request["action"] == "message":
+            packet = self.companion.message(self.state, opened["session"], alias, text, instruction)
+        else:
+            raise ValueError
+        result = {key: packet[key] for key in ("status", "machine_error_code", "human_message", "output_text")
+                  if key in packet}
+        if receipt := packet.get("delegation"):
+            result.update(task=receipt["task"], dip=receipt["output_text"])
+        return {"event": "reply", **result}
+
+    def _serve(self, child: subprocess.Popen, opened: dict, choices: dict) -> None:
+        try:
+            while line := child.stdout.readline(65536):
+                if not line.endswith(b"\n"):
+                    break
+                _send(child, self._dispatch(opened, choices, json.loads(line)))
+        except (ValueError, KeyError, TypeError, OSError, RecursionError):
+            pass
+        finally:
+            self.companion.close(opened["session"])
+            with self.lock:
+                _stop(child)
+                self.process = self.configuration = self.window = None

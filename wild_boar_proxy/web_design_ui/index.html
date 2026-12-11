@@ -170,7 +170,7 @@
               <p class="secondary" id="chatHint"></p>
               <div class="launch-tools">
                 <a href="?screen=workflows" data-screen-link="workflows">Открыть воркфлоу ↗</a>
-                <button id="startChat" class="button primary" type="button" hidden>Открыть Custom Codex</button>
+                <button id="startChat" class="button primary" type="button" hidden>Открыть Codex Custom</button>
               </div>
               <div id="startChatStatus" role="status"></div>
             </section>
@@ -2122,35 +2122,9 @@
               </div>
 
               <div id="workflowCompanionBar" hidden>
-                <button id="workflowOpenCompanion" class="button primary" type="button">Открыть Custom Codex</button>
+                <button id="workflowOpenCompanion" class="button primary" type="button">Открыть Codex Custom</button>
                 <span id="workflowCompanionStatus" class="secondary" role="status"></span>
               </div>
-              <template id="workflowCompanionTemplate">
-                <section class="codex-chat" aria-label="Custom Codex">
-                  <header>
-                    <strong data-heading>Custom Codex</strong>
-                    <button class="button small" type="button" data-close>Закрыть</button>
-                  </header>
-                  <div class="secondary" data-account></div>
-                  <div class="codex-messages" role="log" aria-label="Переписка">
-                    <p class="secondary">Выберите адресата. Участники видят только отправленные им сообщения. Чат без доступа к файлам.</p>
-                  </div>
-                  <div role="status" data-status>Проверяю вход…</div>
-                  <form>
-                    <div class="chat-controls">
-                      <label>Кому <select data-to aria-label="Адресат"></select></label>
-                      <label>Роль <select data-role aria-label="Роль в чате"></select></label>
-                    </div>
-                    <textarea aria-label="Сообщение" rows="4" maxlength="8000" placeholder="Напишите сообщение" required></textarea>
-                    <footer>
-                      <button class="button small" data-handoff type="button" hidden>Передать ответ</button>
-                      <span class="secondary">⌘ / Ctrl + Enter</span>
-                      <button class="button" data-retry type="button" hidden>Открыть новый чат</button>
-                      <button class="button primary" type="submit" disabled>Отправить</button>
-                    </footer>
-                  </form>
-                </section>
-              </template>
               <fieldset class="workflow-mode-control">
                 <legend>Режим исполнения</legend>
                 <label>

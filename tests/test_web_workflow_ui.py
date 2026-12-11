@@ -131,14 +131,21 @@ class WebWorkflowUiTests(unittest.TestCase):
         chat = self.js.split("function openWorkflowCompanion()", 1)[1].split("function workflowFixtureBundle", 1)[0]
         self.assertIn('id="workflowCompanionBar" hidden', self.html)
         self.assertIn('actionPhase === "workflow_companion"', self.js)
-        self.assertIn('popup.opener = null', chat)
-        self.assertIn('dialog.showModal()', chat)
-        self.assertIn('chatRole(a)', chat)
-        self.assertNotIn('workflowDraftSteps', chat)
-        self.assertNotIn('step.prompt', chat)
-        self.assertNotIn('innerHTML', chat)
-        self.assertIn('companionRequest("message_workflow_chat", { session, alias, role, text })', chat)
+        self.assertIn('chatRole(actor)', chat)
+        self.assertIn('ui_action: "open_custom_codex", mode, roles', chat)
+        for forbidden in ('window.open', 'showModal', 'workflowDraftSteps', 'step.prompt', 'innerHTML',
+                          'message_workflow_chat', 'delegate_workflow_chat', 'session'):
+            self.assertNotIn(forbidden, chat)
+        self.assertNotIn('workflowCompanionTemplate', self.html)
         self.assertIn('text("sidebarStatus", workflowExecutionAdmitted', self.js)
+
+    def test_native_roles_match_workflow_roles(self) -> None:
+        from wild_boar_proxy.custom_client import ROLES
+        import re
+
+        presets = self.js.split("const WORKFLOW_ROLE_PRESETS = new Map([", 1)[1].split("]);", 1)[0]
+        roles = re.findall(r'\["(\w+)", \{\s+label: "([^"]+)",\s+instruction: "([^"]+)"', presets)
+        self.assertEqual({key: (title, role) for key, title, role in roles}, {k: v for k, v in ROLES.items() if k})
 
     def test_javascript_is_syntactically_valid(self) -> None:
         node = Path(
