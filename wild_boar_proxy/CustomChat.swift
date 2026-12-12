@@ -12,6 +12,8 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
     let create = Click("Новый чат", "new", symbol: "square.and.pencil", flat: true)
     let folder = Click("Выбрать проект", "chooseProject", symbol: "folder", flat: true)
     let flow = Click("Цепочки", "sequences", symbol: "arrow.triangle.branch", flat: true)
+    let details = Click("Детали ответов", "receipts", symbol: "list.bullet.rectangle", flat: true)
+    var receiptsVisible = false
     let prefs = Click("Настройки", "settings", symbol: "gearshape", flat: true)
     let profile = label("", 13, .medium, .labelColor)
     let protection = label("Изолированный профиль", 11)
@@ -55,6 +57,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
     var selected = 0, active = 0
     var visibleRole = ""
     var historyRecipient = ""
+    var namedOrder: [String] = []
     var body = "", lastReply = "", warning = ""
     var activeRows: [NSRange] = []
     var efforts: [String] = []
@@ -90,6 +93,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         return names.map { [$0] } + (names.count > 1 ? [names] : [])
     }
     var targets: [String] {
+        if !namedOrder.isEmpty { return namedOrder }
         let i = active - actors.count
         return groups.indices.contains(i) ? groups[i] : []
     }
@@ -112,7 +116,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         threadList.documentView = threadItems
         threadList.hasVerticalScroller = true
         threadList.drawsBackground = false
-        sidebar.add(logo, create, folder, flow, prefs, profile, protection, search, recent, archived, threadList, noThreads)
+        sidebar.add(logo, create, folder, flow, details, prefs, profile, protection, search, recent, archived, threadList, noThreads)
         add(sidebar, title, rename, archive, fork, model, effort, roles, roleLabel, line, transcript, empty, intro, hint,
             composer, destination, status, reconnect, custom)
         composer.add(editor, placeholder, files, code, policy, quote, send)
@@ -161,6 +165,12 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         quote.bind { [weak self] in self?.insertReply() }
         files.bind { [weak self] in self?.openFiles() }
         flow.bind { [weak self] in self?.app.workflows() }
+        details.toolTip = "Показать для каждого ответа модель, роль, шаг, контекст и время обработки"
+        details.bind { [weak self] in
+            guard let self, !self.app.busyNow else { return }
+            self.receiptsVisible.toggle()
+            self.restartTranscript()
+        }
         fork.bind { [weak self] in self?.branch() }
         archive.bind { [weak self] in self?.toggleArchive() }
         archived.bind { [weak self] in self?.toggleList() }
@@ -192,11 +202,12 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         create.rect(19, 62, sw - 32, 28)
         folder.rect(19, 97, sw - 32, 28)
         flow.rect(19, 132, sw - 32, 28)
-        search.rect(14, 179, sw - 28, 27)
-        recent.rect(19, 220, sw - 98, 21)
-        archived.rect(sw - 80, 217, 61, 24)
-        threadList.rect(8, 245, sw - 16, h - 364)
-        noThreads.rect(19, 252, sw - 38, 60)
+        details.rect(19, 167, sw - 32, 28)
+        search.rect(14, 214, sw - 28, 27)
+        recent.rect(19, 255, sw - 98, 21)
+        archived.rect(sw - 80, 252, 61, 24)
+        threadList.rect(8, 280, sw - 16, h - 399)
+        noThreads.rect(19, 287, sw - 38, 60)
         layoutThreads()
         profile.rect(19, h - 102, sw - 36, 19)
         protection.rect(19, h - 79, sw - 36, 17)
@@ -372,13 +383,17 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         window?.makeFirstResponder(input)
     }
     func names(_ a: Packet) -> [String] {
-        let extra = a.b("primary") ? [primaryName] + (primaryName == "Luna" ? ["луна"] : []) :
-            [a.s("provider")] + (a.s("provider") == "deepseek" ? ["дипсик", "дипсика", "дипсику", "дип", "дипа", "дипу"] : [])
+        let aliases = ["deepseek": ["дипсик", "дипсика", "дипсику", "дип", "дипа", "дипу"],
+                       "kimi": ["кими"], "qwen": ["квен", "квена", "квену"]]
+        let local = ["Luna": "луна", "Sol": "сол"]
+        let extra = a.b("primary") ? [primaryName, "кодекс", local[primaryName] ?? "codex"] :
+            [a.s("provider")] + (aliases[a.s("provider")] ?? [])
         return (a.strings("aliases") + extra).map { $0.lowercased() }
     }
     func route() {
         body = input.string.clean
         active = selected
+        namedOrder = []
         warning = ""
         let parts = body.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
         if parts.count == 2 {
@@ -387,22 +402,50 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
             if matches.count == 1 {
                 active = matches[0]
                 body = String(parts[1]).clean
-            } else if matches.count > 1 || prefix.range(of: #"^(?:[a-z][\w-]*|agent +\d+|\d+)$"#,
+                if !current.b("primary") { return }
+            } else if matches.count > 1 || prefix.range(of: #"^(?:[a-z][\w-]*|agent +\d+|\d+|луна|сол|кодекс|дип(?:сик)?|кими|квен)$"#,
                                                         options: .regularExpression) != nil {
                 warning = "Имя в сообщении не совпадает с адресатом. Запрос не отправлен."
                 return
             }
         }
-        let directive = #"^(?:(?:луна|luna|sol|codex)[, ]+)?(?:забрифуй|поручи|спроси|попроси|передай|делегируй|ask|brief|delegate)\s+(?:у\s+)?"#
-        if !targets.isEmpty || !current.b("primary") || choices[current.s("alias")] != "orchestrator" { return }
+        let directive = #"^(?:(?:луна|luna|sol|сол|кодекс|codex)[, ]+)?(?:забрифуй|поручи|спроси|попроси|передай|делегируй|ask|brief|delegate)\s+(?:у\s+)?"#
         if let match = body.range(of: directive, options: [.regularExpression, .caseInsensitive]) {
+            let lead = String(body[..<match.upperBound]).lowercased()
+            let explicit = lead.split(whereSeparator: { $0 == "," || $0.isWhitespace }).first.map(String.init) ?? ""
+            if ["луна", "luna", "сол", "sol", "codex", "кодекс"].contains(explicit) {
+                guard primary && names(actors[0]).contains(explicit) else {
+                    warning = "Этот оркестратор не выбран. Проверьте профиль и модель."
+                    return
+                }
+                active = 0
+            }
+            if !current.b("primary") || (targets.isEmpty && choices[current.s("alias")] != "orchestrator") { return }
             let rest = String(body[match.upperBound...]).lowercased()
-            let matches = external.indices.filter { i in names(external[i]).contains { alias in
-                rest.hasPrefix(alias) && (rest.count == alias.count || rest.dropFirst(alias.count).first?.isLetter != true)
-            } }
-            if matches.count == 1 && app.setup.b("delegate") {
+            func refers(_ value: String, to alias: String) -> Bool {
+                guard value.hasPrefix(alias) else { return false }
+                guard let next = value.dropFirst(alias.count).first else { return true }
+                return !next.isLetter && !next.isNumber && next != "-" && next != "_"
+            }
+            let matches = external.indices.filter { i in names(external[i]).contains { refers(rest, to: $0) } }
+            let all = ["команде", "команду", "обоих", "обоим", "обоих агентов", "team"].contains { refers(rest, to: $0) }
+            if all && external.count == 2 && app.setup.b("delegate") {
+                active = actors.count + external.count
+            } else if matches.count == 1 && app.setup.b("delegate") {
+                if let first = names(external[matches[0]]).filter({ refers(rest, to: $0) }).max(by: { $0.count < $1.count }),
+                   let join = rest.dropFirst(first.count).range(of: #"^\s*(?:и|and|&|\+)\s+"#, options: .regularExpression) {
+                    let tail = String(rest[join.upperBound...])
+                    let pair = external.indices.filter { i in i != matches[0] && names(external[i]).contains { refers(tail, to: $0) } }
+                    guard pair.count == 1 else {
+                        warning = "Проверьте второго исполнителя или укажите его в цепочке."
+                        return
+                    }
+                    active = actors.count + external.count
+                    namedOrder = [external[matches[0]].s("alias"), external[pair[0]].s("alias")]
+                    return
+                }
                 active = actors.count + matches[0]
-            } else if !matches.isEmpty || rest.range(of: #"^(deepseek|дип|kimi|glm|qwen|openrouter|dip|agent )"#,
+            } else if all || !matches.isEmpty || rest.range(of: #"^(deepseek|дип|kimi|кими|glm|qwen|квен|openrouter|dip|agent )"#,
                                                     options: .regularExpression) != nil {
                 warning = "Нет однозначного исполнителя. Проверьте подключения и выберите вкладку."
             }
@@ -424,6 +467,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
             policy.selectItem(at: 0)
         }
         let busy = app.busyNow
+        details.isEnabled = !busy && data.rows("messages").contains { !$0.p("delivery").isEmpty }
         placeholder.isHidden = !input.string.isEmpty
         let multi = !targets.isEmpty
         for (i, tab) in tabs.enumerated() {
@@ -501,11 +545,40 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         lastReply = ""
         activeRows = []
         let rows = data.rows("messages")
+        let show = rows.contains { !$0.p("delivery").isEmpty }
+        details.isEnabled = !app.busyNow && show
+        details.title = show && receiptsVisible ? "Скрыть детали" : "Детали ответов"
+        details.setAccessibilityLabel(details.title)
+        details.contentTintColor = receiptsVisible && show ? accent : .labelColor
         for v in [empty, intro, hint] { v.isHidden = !rows.isEmpty }
         for row in rows { append(row, scroll: false) }
         updateThreads()
         history.scrollToEndOfDocument(nil)
         quote.isHidden = lastReply.isEmpty
+    }
+    func deliveryLine(_ d: Packet) -> String {
+        let transport = ["codex": "Codex", "api": "API", "cli": "CLI"][d.s("transport")] ?? ""
+        let role = options.first { $0.s("id") == d.s("role") }?.s("title") ?? ""
+        let operation = ["brief": "Бриф", "handoff": "Исполнение", "review": "Проверка",
+                         "sequence": "Шаг", "proposal": "Предложение правок"][d.s("operation")]
+        var fields = [transport, d.s("model") == "CLI" ? "" : d.s("model"), role]
+        if let op = operation {
+            fields.append(d.n("total") > 1 ? "\(op) \(d.n("step"))/\(d.n("total"))" : op)
+        }
+        let input: String
+        switch d.s("policy") {
+        case "prior": input = "ответ шага \(d.n("from"))"
+        case "brief": input = "бриф"
+        case "results": input = "ответы команды"
+        case "shared": input = "общий тред · сообщений \(d.n("history"))"
+        case "continue": input = "свой диалог · сообщений \(d.n("history"))"
+        default: input = "без истории"
+        }
+        fields.append(input)
+        if d.n("files") > 0 { fields.append("файлов \(d.n("files"))") }
+        fields.append(String(format: "%.1f с", Double(d.n("duration_ms")) / 1000))
+        fields.append("#" + String(d.s("dispatch").prefix(8)))
+        return fields.filter { !$0.isEmpty }.joined(separator: "  ·  ")
     }
     func append(_ row: Packet, scroll: Bool = true) {
         for v in [empty, intro, hint] { v.isHidden = true }
@@ -530,6 +603,12 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
                 NSFont.systemFont(ofSize: 15, weight: line.hasPrefix("#") ? .semibold : .regular)
             block.append(NSAttributedString(string: line + "\n", attributes: [
                 .font: font, .foregroundColor: NSColor.textColor, .paragraphStyle: style]))
+        }
+        let delivery = row.p("delivery")
+        if receiptsVisible && !delivery.isEmpty {
+            block.append(NSAttributedString(string: deliveryLine(delivery) + "\n", attributes: [
+                .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.secondaryLabelColor,
+                .paragraphStyle: head]))
         }
         block.append(NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: 10)]))
         history.textStorage?.append(block)
@@ -573,6 +652,9 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
                          "Провайдер получит текст этих файлов.\n" + attached.joined(separator: "\n"), "Передать") {
             return
         }
+        if targets.count > 1 && !app.confirm("Поручить задачу двум участникам?", destination.stringValue +
+                "\nСначала будет отправлен один бриф. Следующий участник получит задание с учётом первого ответа.",
+                "Запустить") { return }
         var packet = turn()
         packet["action"] = "send"
         packet["alias"] = current.s("alias")

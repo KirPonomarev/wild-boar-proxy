@@ -51,6 +51,15 @@ class ConversationTests(TestCase):
         self.assertNotIn("cancelled", history)
         self.assertEqual(self.store.data()["messages"][0]["text"], "not-sent")
 
+    def test_late_answer_rejected_after_another_writer_changed_the_visible_ledger(self):
+        self.send("A")
+        tab = threads.Conversations(self.root, "first")
+        tab.select(self.store.thread)
+        tab.record("B", "other", binding="B", revision=1)
+        with self.assertRaises(CompanionError):
+            self.store.record("A", "stale", binding="A", revision=1, expected_revision=1)
+        self.assertEqual(self.store.data()["messages"][-1]["text"], "other")
+
     def test_private_json_and_assignments_are_never_saved_or_resent(self):
         self.send("A")
         for field in ("access_token", "refresh_token", "id_token", "client_secret", "private_key"):

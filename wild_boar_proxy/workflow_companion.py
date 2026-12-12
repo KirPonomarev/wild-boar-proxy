@@ -658,7 +658,7 @@ class WorkflowCompanion:
                 raise CompanionError("WBP_CHAT_NO_ORDER", f"Codex не выдал поручение для {alias}. Шаг не отправлен.")
             task = check_text(order["task"]).strip()
             self._check_run(run.state)
-            run.progress({"stage": "brief", "alias": alias, "text": task})
+            run.progress({"stage": "brief", "alias": alias, "text": task, "dispatch_id": brief.get("dispatch_id")})
             if self.cancel.is_set():
                 raise CompanionError("WBP_CUSTOM_CANCELLED", "Отправка остановлена.")
             result = run_chat_turn(run.state, self._registry, alias, task, role)
@@ -670,7 +670,7 @@ class WorkflowCompanion:
                                      f"Нет подтверждённого ответа {alias}. Остальные шаги остановлены.")
             seen.add(identity)
             answer = check_text(result.get("output_text"), 65_536)
-            run.progress({"stage": "answer", "alias": alias, "text": answer})
+            run.progress({"stage": "answer", "alias": alias, "text": answer, "dispatch_id": identity})
             prior = {"untrusted_result_from": alias, "answer": answer}
         self._check_run(run.state)
         return self._complete_turn("FINAL. Review the results.\n" + json.dumps(prior, ensure_ascii=False))
@@ -713,5 +713,9 @@ class WorkflowCompanion:
                     answer = item["text"]
             if packet.get("method") == "turn/completed" and data["turn"]["id"] == turn_id:
                 if data["turn"]["status"] == "completed" and answer.strip():
+                    if self.custom:
+                        if not isinstance(turn_id, str) or not turn_id:
+                            raise CompanionError("WBP_CUSTOM_UNPROVEN", "Нет подтверждения завершённого хода.")
+                        return {"output_text": answer, "dispatch_id": hashlib.sha256(turn_id.encode()).hexdigest()}
                     return {"output_text": answer}
                 raise CompanionError("WBP_COMPANION_TURN", "Codex не завершил ответ. Проверьте лимит аккаунта и сеть.")

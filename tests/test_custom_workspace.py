@@ -103,12 +103,77 @@ class WorkspaceTests(TestCase):
         result = self.workspace.handle(intent, self.notify)
         self.assertEqual(result["status"], "ok", result.get("machine_error_code"))
         self.assertEqual(len(result["chat"]["messages"]), 4)
+        first, second = [m["delivery"] for m in result["chat"]["messages"] if not m["user"]]
+        self.assertEqual([first["step"], second["step"]], [1, 2])
+        self.assertEqual(first["total"], 2)
+        self.assertEqual(second["from"], 1)
+        self.assertEqual(first["operation"], "sequence")
+        self.assertEqual(second["policy"], "prior")
+        self.assertEqual(first["role"], "developer")
+        self.assertEqual(second["role"], "custom")
+        self.assertEqual(first["transport"], "api")
+        self.assertEqual(second["model"], "deepseek-flash")
+        self.assertNotEqual(first["dispatch"], second["dispatch"])
+        self.assertEqual(first["run"], second["run"])
+        self.assertNotEqual(first["context"], second["context"])
+        self.assertNotIn("check", json.dumps(second))
         self.assertEqual(self.network.call_count, 2)
         self.assertIn("final answer", self.network.call_args.kwargs["payload"]["messages"][0]["content"])
         self.assertEqual(self.workspace.handle(intent, self.notify)["status"], "blocked")
         self.assertEqual(self.network.call_count, 2)
         deleted = self.workspace.handle({"action": "removeSequence", "name": "local"}, self.notify)
         self.assertEqual(deleted["sequences"], {})
+
+    def test_receipt_survives_reload_and_fork_but_is_never_forwarded(self):
+        response = self.submit()
+        chat = response["chat"]
+        row = chat["messages"][-1]
+        self.assertEqual(row["delivery"]["policy"], "fresh")
+        self.assertEqual(row["delivery"]["history"], 0)
+        self.workspace.conversations.select("")
+        reopened = self.workspace.conversations.select(chat["thread"])
+        self.assertEqual(reopened, chat)
+        fork = self.workspace.conversations.fork(chat["thread"], chat["revision"], row["id"])
+        self.assertEqual(fork["messages"][-1]["delivery"], row["delivery"])
+        answer = self.submit(request="b"*32, policy="shared")
+        self.assertEqual(answer["chat"]["messages"][-1]["delivery"]["history"], 2)
+        prompt = self.network.call_args.kwargs["payload"]["messages"][0]["content"]
+        self.assertIn("final answer", prompt)
+        for field in ("run", "dispatch", "context", "assignment"):
+            self.assertNotIn(row["delivery"][field], prompt)
+
+    def test_template_requires_a_new_selection_after_provider_change_not_just_alias(self):
+        self.providers.save([api_actor("Reader")], 1)
+        self.workspace.open(update=True)
+        self.workspace.choices = {"Reader": {"custom": "first provider private role"}}
+        step = {"text": "read", "role": "reviewer", "alias": "Reader", "from": 0}
+        save = {"action": "saveSequence", "name": "local", "steps": [step]}
+        saved = self.workspace.handle(save, self.notify)
+        self.assertEqual(saved["sequences"]["local"], [step])
+        credentials.admit_native_credential(self.providers.paths, provider="kimi", value="unit-value-example", replace=False)
+        self.providers.save([dict(api_actor("Reader"), provider="kimi", model="kimi-k3")], 2)
+        changed = self.workspace.open(update=True)
+        self.assertNotIn("first provider private role", json.dumps(changed))
+        self.assertEqual(changed["selected"]["Reader"], "developer")
+        stale = changed["sequences"]["local"]
+        self.assertTrue(stale[0]["stale"])
+        request = {"action": "sequence", "thread": changed["chat"]["thread"], "revision": 0,
+                   "request": "a"*32, "steps": stale, "model": "", "effort": ""}
+        self.assertEqual(self.workspace.handle(request, self.notify)["status"], "blocked")
+        renamed = self.workspace.handle({**save, "name": "another"}, self.notify)
+        self.assertEqual(renamed["sequences"]["local"], stale)
+        self.assertEqual(self.workspace.handle(save, self.notify)["sequences"]["local"], [step])
+        self.network.assert_not_called()
+
+    def test_invalid_or_duplicate_delivery_never_becomes_a_verified_answer(self):
+        response = self.submit()
+        threads = self.workspace.conversations
+        receipt = response["chat"]["messages"][-1]["delivery"]
+        for payload in (receipt, {**receipt, "log": "extra"}, {**receipt, "step": -1},
+                        {**receipt, "model": "bad model"}, {**receipt, "role": "sensitive information"}):
+            with self.assertRaises(native.CompanionError):
+                threads.record("DIP", "unconfirmed", binding="b", revision=1, delivery=payload)
+        self.assertEqual(response["chat"], threads.data())
 
     def test_rebinding_changes_the_actor_without_fallback(self):
         result = self.workspace.handle({"action": "saveSlots", "slots": [api_actor("Reader")],

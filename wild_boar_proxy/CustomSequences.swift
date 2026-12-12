@@ -23,7 +23,8 @@ final class Step: Surface {
         reset(index)
         target.options(chat.actors.map { $0.s("alias") })
         let alias = value.s("alias")
-        if target.itemTitles.contains(alias) { target.selectItem(withTitle: alias) }
+        if value.b("stale") { target.selectItem(at: -1) }
+        else if target.itemTitles.contains(alias) { target.selectItem(withTitle: alias) }
         else if !alias.isEmpty { target.selectItem(at: -1) }
         else if index == 1, chat.actors.count > 1 { target.selectItem(at: 1) }
         let initial: Any = value["role"] ?? chat.choice(target.titleOfSelectedItem ?? "")
@@ -180,7 +181,9 @@ final class Sequences: Surface {
         steps.removeAll()
         let rows = app.chat.saved.rows(key)
         for row in rows.isEmpty ? [Packet()] : rows { append(row) }
-        note.stringValue = ""
+        note.stringValue = rows.contains { $0.b("stale") } ?
+            "Подключение изменилось. Заново выберите участников в пустых полях." : ""
+        note.textColor = .systemOrange
         refresh()
     }
     func validate() -> Bool {
@@ -208,9 +211,12 @@ final class Sequences: Surface {
         guard validate() else { return }
         let payload = steps.map { $0.payload() }
         let names = payload.map { $0.s("alias") }
+        let route = names.compactMap { name in
+            app.chat.actors.first { $0.s("alias") == name }.map { app.chat.actorTitle($0) }
+        }
         let paid = names.filter { name in app.chat.external.contains { $0.s("alias") == name } }.count
         if !app.chat.attached.isEmpty { note.stringValue = "Для запуска снимите выбор файлов проекта."; return }
-        if !app.confirm("Выполнить цепочку?", names.joined(separator: " → ") +
+        if !app.confirm("Выполнить цепочку?", route.joined(separator: " → ") +
                         "\nВнешних запросов по тарифам провайдеров — \(paid). При ошибке цепочка остановится.", "Запустить") { return }
         var packet = app.chat.turn()
         packet["action"] = "sequence"

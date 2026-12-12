@@ -99,6 +99,34 @@ def canonical_bytes(obj: Any) -> bytes:
     ).encode("utf-8")
 
 
+def valid_delivery(data: Any) -> bool:
+    """The optional receipt contains bounded facts only. Never persist raw RPC fields."""
+    digests = {"run", "dispatch", "context", "assignment"}
+    counters = {"step", "total", "from", "duration_ms", "files", "history"}
+    if not isinstance(data, dict) or set(data) != digests | counters | {
+            "transport", "provider", "model", "role", "operation", "policy"}:
+        return False
+    if not all(isinstance(data[k], str) and re.fullmatch(r"[a-f0-9]{64}", data[k]) for k in digests):
+        return False
+    if not all(type(data[k]) is int and data[k] >= 0 for k in counters):
+        return False
+    transport, provider = data["transport"], data["provider"]
+    model = data["model"]
+    return bool(
+        0 <= data["from"] < data["step"] <= data["total"] <= 8
+        and data["files"] <= 16 and data["history"] <= 24 and data["duration_ms"] <= 86_400_000
+        and ((transport == "codex" and provider == "chatgpt")
+             or (transport == "api" and provider in ("deepseek", "kimi", "glm", "qwen", "openrouter"))
+             or (transport == "cli" and provider in ("kimi", "qwen")))
+        and isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,143}", model)
+        and redact_text(model) == model and not model.lower().startswith(("sk-", "ghp_", "github_pat_", "eyj"))
+        and data["role"] in ("", "orchestrator", "scanner", "developer", "reviewer", "tester",
+                             "reasoner", "researcher", "planner", "custom")
+        and data["operation"] in ("direct", "proposal", "sequence", "brief", "handoff", "review")
+        and data["policy"] in ("fresh", "continue", "shared", "prior", "brief", "results")
+    )
+
+
 def context_digest(entries: Iterable["LedgerEntry"]) -> str:
     """Order-sensitive digest of the canonical visible content of entries.
 
@@ -138,9 +166,13 @@ class LedgerEntry:
     actor_id: str = ""
     binding_revision: int | None = None
     assignment_revision: int | None = None
+    delivery: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return dataclasses.asdict(self)
+        packet = dataclasses.asdict(self)
+        if not valid_delivery(self.delivery):
+            packet.pop("delivery", None)
+        return packet
 
 
 class ThreadContextLedger:
@@ -376,6 +408,8 @@ class ThreadContextLedger:
         actor_id: str = "",
         binding_revision: int | None = None,
         assignment_revision: int | None = None,
+        delivery: dict[str, Any] | None = None,
+        expected_revision: int | None = None,
     ) -> dict[str, Any]:
         """Append one entry transactionally. Idempotent on entry_id."""
         if kind not in ENTRY_KINDS:
@@ -384,6 +418,10 @@ class ThreadContextLedger:
             return self._packet(STATUS_FAILED, "ledger_entry_id_missing")
         if not isinstance(context_digest, str) or not context_digest:
             return self._packet(STATUS_DEGRADED, "ledger_context_digest_missing")
+        if delivery is not None and (not valid_delivery(delivery)
+                or kind not in (ENTRY_NATIVE_ANSWER, ENTRY_EXTERNAL_OUTPUT)
+                or (delivery["transport"] == "codex") != (kind == ENTRY_NATIVE_ANSWER)):
+            return self._packet(STATUS_FAILED, "ledger_delivery_invalid")
         redacted = redact_text(content)
         if len(redacted.encode("utf-8")) > self.max_entry_bytes:
             return self._packet(STATUS_DEGRADED, "ledger_entry_too_large")
@@ -399,6 +437,11 @@ class ThreadContextLedger:
                 return self._packet(STATUS_FAILED, self._last_error)
             if any(entry.entry_id == entry_id for entry in self._entries):
                 return self._packet(STATUS_OK, "ledger_entry_duplicate_rejected", duplicate=True)
+            if expected_revision is not None and (type(expected_revision) is not int or expected_revision != self._revision):
+                return self._packet(STATUS_DEGRADED, "ledger_revision_mismatch")
+            if delivery and any((entry.delivery or {}).get("dispatch") == delivery["dispatch"]
+                                for entry in self._entries if valid_delivery(entry.delivery)):
+                return self._packet(STATUS_FAILED, "ledger_delivery_duplicate")
             entry = LedgerEntry(
                 entry_id=entry_id,
                 thread_id=self.thread_id,
@@ -412,6 +455,7 @@ class ThreadContextLedger:
                 actor_id=actor_id,
                 binding_revision=binding_revision,
                 assignment_revision=assignment_revision,
+                delivery=dict(delivery) if delivery else None,
             )
             self._entries.append(entry)
             self._revision += 1

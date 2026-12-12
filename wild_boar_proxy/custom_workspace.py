@@ -10,6 +10,7 @@ import os
 import re
 import select
 from threading import Event
+import time
 from typing import Callable
 
 from .custom_client import ROLES, _options
@@ -74,6 +75,10 @@ def _primary_name(model: str) -> str:
     return {"gpt-6-luna": "Luna", "gpt-6.2-sol": "Sol", "gpt-6.1-sol": "Sol"}.get(model, model or "Codex")
 
 
+def _digest(*values: str) -> str:
+    return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
+
+
 def _name(actor: dict, model: str) -> str:
     if actor["primary"]:
         return _primary_name(model)
@@ -104,6 +109,8 @@ class Workspace:
         self.conversations: Conversations | None = None
         self.project: Project | None = None
         self.actors: dict[str, dict] = {}
+        self.external_models: dict[str, str] = {}
+        self.recipients: dict[str, str] = {}
         self.owner = ""
         self.secure_fd = -1
         self.storage = None
@@ -130,6 +137,7 @@ class Workspace:
         self.engine = self.profiles.get(self.owner)
         self.engine.custom, self.engine.cancel = True, self.cancel
         self.registry = self.state.registry_document()
+        connections = []
         if self.mode != "chatgpt_only":
             connections = self.providers.connections()
             if not connections or not all(item["ready"] for item in connections):
@@ -143,9 +151,19 @@ class Workspace:
                 or opened["model"] not in [item["id"] for item in opened["models"]]):
             raise CompanionError("WBP_CUSTOM_ACCOUNT", "Не удалось подтвердить выбранный профиль и модель.")
         self.actors = {a["alias"]: a for a in opened["actors"]}
+        self.external_models = {row["alias"]: row["model"] for row in connections}
+        if set(self.external_models) != {name for name, a in self.actors.items() if not a["primary"]}:
+            raise CompanionError("WBP_CHAT_REGISTRY_CHANGED", "Набор подключений изменился. Обновите команду.")
+        pins = {name: self._recipient(name) for name in self.actors}
         if update:
+            if pins != self.recipients:
+                # Never carry a private role or a file grant onto a replacement connection.
+                self.choices = {k: v for k, v in self.choices.items() if k in pins and pins[k] == self.recipients.get(k)}
+                if self.project:
+                    self.project.selected.clear()
             self.choices = {name: self.choices.get(name, "orchestrator" if a["primary"] else "developer")
                             for name, a in self.actors.items()}
+        self.recipients = pins
         selected = _options(opened["actors"], self.choices)
         namespace = self.owner + "/" + self.engine.account_sha256 + ("/api" if self.mode == "api_only" else "/chat")
         storage = directory(directory(self.providers.path.parent, "users"), hashlib.sha256(namespace.encode()).hexdigest())
@@ -233,7 +251,18 @@ class Workspace:
         actor = self.actors[alias]
         return actor["slot"] + "/" + (model if actor["primary"] else actor["provider"])
 
-    def _dispatch(self, data: dict, emit: Callable, *, previous: str = "") -> str:
+    def _recipient(self, alias):
+        actor = self.actors.get(alias)
+        if not actor:
+            return ""
+        if actor["primary"]:
+            return _digest("selected-codex", actor["slot"], alias)
+        binding = next(item for item in self.registry["slot_bindings"] if item["slot_id"] == actor["slot"])
+        return _digest("external", alias, actor["provider"], actor.get("transport", "api"),
+                       self.external_models[alias], binding["route_id"])
+
+    def _dispatch(self, data: dict, emit: Callable, *, previous: str = "", run: str = "",
+                  position: int = 1, total: int = 1, source_step: int = 0) -> str:
         alias = data["alias"]
         actor = self.actors[alias]
         text = check_text(data["text"]).strip()
@@ -277,15 +306,52 @@ class Workspace:
                                          request_id=data["request"], budget=min(24_000, max(0, budget - 256)))
         self.choices = selection
         emit({"event": "step", "row": user})
-        def store(title, content, who, native):
-            row = threads.record(title, content, binding=self._binding(who, model), revision=rev, native=native)
+        if targets:
+            total = len(targets) * 2 + 1
+        started = time.monotonic()
+        context_offset = data["revision"] + 1
+        reference = text + suffix + context
+
+        def store(title, content, who, operation, dispatch_id):
+            nonlocal started, position, context_offset, reference
+            if not isinstance(dispatch_id, str) or not dispatch_id:
+                raise CompanionError("WBP_CUSTOM_UNPROVEN", "Вызов не подтверждён. Повтор не выполнялся.")
+            sender = self.actors[who]
+            native = sender["primary"]
+            transport = "codex" if native else sender.get("transport", "api")
+            role = selection[who]
+            policy = "prior" if source_step else data["policy"]
+            if operation == "handoff":
+                policy = "brief"
+            elif operation == "review" or (operation == "brief" and position > 1):
+                policy = "results"
+            delivery = {
+                "run": _digest("run", run or data["request"]),
+                "dispatch": _digest(transport, dispatch_id),
+                "assignment": _digest(who, instructions[who], policy),
+                "context": _digest(who, reference),
+                "operation": operation, "step": position, "total": total, "from": source_step,
+                "duration_ms": round((time.monotonic() - started) * 1000),
+                "role": role if isinstance(role, str) else "custom",
+                "provider": sender["provider"], "transport": transport,
+                "model": model if native else self.external_models[who],
+                "policy": policy, "files": len(data["attachments"]),
+                "history": max(0, context.count("\n") - 2) if policy in ("continue", "shared") else 0,
+            }
+            row = threads.record(title, content, binding=self._binding(who, model), revision=rev, native=native,
+                                 delivery=delivery, expected_revision=context_offset)
             emit({"event": "step", "row": row})
+            reference = content
+            started = time.monotonic()
+            position += 1
+            context_offset += 1
 
         def progress(step):
             other = step["alias"]
             title = (_primary_name(model) + "  →  " + other if step["stage"] == "brief"
                      else _name(self.actors[other], model) + "  →  " + _primary_name(model))
-            store(title, step["text"], alias if step["stage"] == "brief" else other, step["stage"] == "brief")
+            brief = step["stage"] == "brief"
+            store(title, step["text"], alias if brief else other, "brief" if brief else "handoff", step["dispatch_id"])
 
         label = _name(actor, model)
         if targets:
@@ -307,12 +373,35 @@ class Workspace:
         output = public_text(result["output_text"])
         if coding:
             output, _ = self.project.parse_answer(output)
-        store(label, output, alias, actor["primary"])
+        operation = "review" if targets else "proposal" if coding else "sequence" if run else "direct"
+        store(label, output, alias, operation, result.get("dispatch_id"))
         return output
 
-    def _saved(self) -> dict:
+    def _templates(self) -> dict:
         path = self.storage / "sequences.json"
         return read_record(path, 1_000_000) if os.path.lexists(path) else {}
+
+    def _saved(self) -> dict:
+        # A saved alias can later refer to a different provider or model.
+        # Older templates have no recipient pin and require explicit reselection too.
+        result = {}
+        for title, steps in self._templates().items():
+            check_text(title, 50)
+            rows = []
+            if not isinstance(steps, list) or not 1 <= len(steps) <= 8:
+                raise ValueError("Invalid template")
+            for index, step in enumerate(steps):
+                name = check_text(step["alias"], 80)
+                role = step["role"]
+                _instruction(role)
+                if type(step["from"]) is not int or not 0 <= step["from"] <= index:
+                    raise ValueError("Invalid source")
+                row = {"alias": name, "role": role, "text": check_text(step["text"], 4000), "from": step["from"]}
+                if not step.get("recipient") or step["recipient"] != self._recipient(name):
+                    row["stale"] = True
+                rows.append(row)
+            result[title] = rows
+        return result
 
     def _steps(self, steps):
         if not isinstance(steps, list) or not 1 <= len(steps) <= 8:
@@ -345,7 +434,8 @@ class Workspace:
                           "revision": self.conversations.data()["revision"] if index else data["revision"],
                           "choices": {**prior, step["alias"]: step["role"]}, "attachments": [], "policy": "fresh",
                           "targets": []}
-                outputs.append(self._dispatch(intent, emit, previous=supplied))
+                outputs.append(self._dispatch(intent, emit, previous=supplied, run=data["request"],
+                                              position=index + 1, total=len(steps), source_step=step["from"]))
         finally:
             self.choices = prior
 
@@ -380,17 +470,18 @@ class Workspace:
                 threads.update_summary(data["id"], archived=data["archived"])
             return {"chat": threads.data()}
         if action in ("saveSequence", "removeSequence", "sequences"):
-            saved = self._saved()
             if action != "sequences":
+                saved = self._templates()
                 name = check_text(data["name"], 50).strip()
                 if action == "removeSequence":
                     saved.pop(name)
                 else:
-                    saved[name] = self._steps(data["steps"])
+                    saved[name] = [{**step, "recipient": self._recipient(step["alias"])}
+                                   for step in self._steps(data["steps"])]
                 if len(saved) > 24 or len(json.dumps(saved, ensure_ascii=False).encode()) > 900_000:
                     raise CompanionError("WBP_CUSTOM_LIMIT", "Достигнут лимит сохранённых цепочек.")
                 write_record(self.storage / "sequences.json", saved)
-            return {"sequences": saved}
+            return {"sequences": self._saved()}
         if action == "preview":
             return {"file": data["file"], "contents": project.preview(data["file"])}
         if action == "check":

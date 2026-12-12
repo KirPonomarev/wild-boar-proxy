@@ -94,7 +94,8 @@ def _configuration(slots: list, revision: int, timestamp: str) -> tuple[dict, li
             or revision < 1 or not isinstance(timestamp, str) or not timestamp):
         raise ValueError("Invalid desktop roster")
     records, bindings = [], []
-    names = {"codex", "luna", "луна", "agent 1", "1"}
+    names = {"codex", "кодекс", "luna", "луна", "sol", "сол", "agent 1", "1"}
+    reserved = {"дип": "deepseek", "дипсик": "deepseek", "кими": "kimi", "квен": "qwen"}
     for index, slot in enumerate(slots, 1):
         if (not isinstance(slot, dict) or set(slot) != _SLOT or not all(isinstance(v, str) for v in slot.values())
                 or slot["provider"] not in PROVIDERS or slot["transport"] not in ("api", "cli")):
@@ -102,6 +103,7 @@ def _configuration(slots: list, revision: int, timestamp: str) -> tuple[dict, li
         key, alias = slot["provider"], slot["alias"]
         if (not re.fullmatch(r"[^\W\d_][\w-]{0,29}", alias) or _has_mixed_confusable_alias_scripts(alias)
                 or alias.casefold() in names or (alias.casefold() == "dip" and key != "deepseek")
+                or reserved.get(alias.casefold(), key) != key
                 or any(alias.casefold() == other and key != other for other in PROVIDERS)):
             raise CompanionError("WBP_CUSTOM_ALIAS", "Укажите разные короткие имена без пробелов. DIP закреплено за DeepSeek.")
         check_text(alias, 30)
