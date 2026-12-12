@@ -360,12 +360,15 @@ class WorkflowCompanion:
             return _blocked("WBP_CHAT_MODE", "Выберите режим запуска.")
         return self._run(None, "", "", state=state, mode=mode)
 
-    def message(self, state: WorkflowControlState, session: str, alias: str, text: str, role: str) -> dict[str, Any]:
+    def message(self, state: WorkflowControlState, session: str, alias: str, text: str, role: str,
+                *, coding: bool = False) -> dict[str, Any]:
         if (not isinstance(session, str) or not session or not isinstance(alias, str) or not alias
                 or not isinstance(text, str) or not text.strip() or len(text) > (48_000 if self.custom else 8000)
                 or not isinstance(role, str) or len(role) > 4096):
             return _blocked("WBP_COMPANION_INPUT", "Проверьте адресата, текст и роль.")
-        return self._run(session, text.strip(), role, state=state, alias=alias)
+        if coding and not self.custom:
+            return _blocked("WBP_CUSTOM_NOT_AVAILABLE", "Режим кода недоступен.")
+        return self._run(session, text.strip(), role, state=state, alias=alias, coding=coding)
 
     def coordinate(self, state: WorkflowControlState, session: str, alias: str, text: str,
                    targets: list[tuple[str, str]], sequence: int, role: str, progress: Callable[[dict], None]) -> dict:
@@ -402,7 +405,7 @@ class WorkflowCompanion:
 
     def _run(
         self, session: str | None, text: str, role: str, *, state: WorkflowControlState | None = None,
-        mode: str = "", alias: str = "", delegation: _Delegation | None = None,
+        mode: str = "", alias: str = "", delegation: _Delegation | None = None, coding: bool = False,
     ) -> dict[str, Any]:
         if not self._lock.acquire(blocking=False):
             return _blocked("WBP_COMPANION_BUSY", "Дождитесь завершения предыдущего запроса.")
@@ -410,7 +413,7 @@ class WorkflowCompanion:
             if session is not None and (session != self._session or bool(self._roster) != (state is not None)):
                 return _blocked("WBP_COMPANION_EXPIRED", "Чат закрыт. Откройте Custom Codex заново.")
             if state is not None:
-                result = self._chat(state, mode, alias, text, role, delegation)
+                result = self._chat(state, mode, alias, text, role, delegation, coding=coding)
                 if result.get("status") == "blocked":
                     return result
             elif session is None:
@@ -438,7 +441,7 @@ class WorkflowCompanion:
 
     def _chat(
         self, state: WorkflowControlState, mode: str, alias: str, text: str, role: str,
-        delegation: _Delegation | None,
+        delegation: _Delegation | None, *, coding: bool = False,
     ) -> dict[str, Any]:
         from .web_workflow_control import chat_actors, run_chat_turn
 
@@ -492,6 +495,18 @@ class WorkflowCompanion:
             self._delegate_sequence += 1
             result = self._turn(text, "", delegation=delegation)
             result["delegate_sequence"] = self._delegate_sequence
+        elif coding:
+            from .custom_project import CHANGE_SCHEMA, CODE_INSTRUCTIONS
+
+            if actor["primary"]:
+                self._verify_profile()
+                self._rpc.deadline = time.monotonic() + 180
+                self._verify_account()
+                self._start_thread(instructions=CODE_INSTRUCTIONS)
+                prompt = f"Роль для этого сообщения. {role}\n\n{text}" if role else text
+                result = self._complete_turn(prompt, output_schema=CHANGE_SCHEMA)
+            else:
+                result = run_chat_turn(state, self._registry, alias, text, CODE_INSTRUCTIONS + "\n" + role)
         elif actor["primary"]:
             result = self._turn(text, role)
             self._primary_role = role
