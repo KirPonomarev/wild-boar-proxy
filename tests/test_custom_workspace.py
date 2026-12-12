@@ -190,7 +190,7 @@ class WorkspaceTests(TestCase):
 
     def test_no_spend_if_any_step_has_an_invalid_rule(self):
         valid = {"text": "one word", "role": "", "alias": "DIP", "from": 0}
-        for rule in ("same", "contains", "execute", None, True, [], {}):
+        for rule in ("same", "contains", "carry", "execute", None, True, [], {}):
             with self.subTest(rule=rule):
                 result = self.run_chain([valid, {**valid, "rule": rule}])
                 self.assertEqual(result["machine_error_code"], "WBP_CUSTOM_RULE")
@@ -209,6 +209,36 @@ class WorkspaceTests(TestCase):
         self.assertTrue(native._accepted("contains", "«ЛУНА!»", "луна"))
         self.assertTrue(native._accepted("contains", "zero1 ZERO, status OK", "zero"))
         self.assertTrue(native._accepted("json", '[{"n":1}]', ""))
+
+    def test_strict_role_does_not_instruct_reviewer_to_add_a_report(self):
+        self.assertEqual(set(native._CHECKED_ROLES), set(native.ROLES) - {""})
+        for role in native._CHECKED_ROLES:
+            self.assertIn(native.ROLES[role][0], native._instruction(role, checked=True))
+        custom = "compare units without rounding"
+        self.assertEqual(native._instruction({"custom": custom}, checked=True), custom)
+        steps = [{"text": "make a word", "role": "", "alias": "DIP", "from": 0, "rule": "line"},
+                 {"text": "append total", "role": "developer", "alias": "DIP", "from": 1, "rule": "carry"},
+                 {"text": "verify total and uppercase", "role": "reviewer", "alias": "DIP", "from": 2,
+                  "rule": "carry"},
+                 {"text": "lowercase", "role": "tester", "alias": "DIP", "from": 3, "rule": "carry"}]
+        result = self.run_chain(steps, "quiltora", "quiltora 527", "Extra review\nQUILTORA 527")
+        self.assertEqual(self.network.call_count, 3)
+        self.assertEqual(result["machine_error_code"], "WBP_CUSTOM_OUTPUT_MISMATCH")
+        prompt = self.network.call_args.kwargs["payload"]["messages"][0]["content"]
+        self.assertIn("Ревьюер", prompt)
+        self.assertIn("Ровно одна строка", prompt)
+        self.assertNotIn("перечисли", prompt)
+        self.assertIn('{"result": "quiltora 527"}', prompt)
+        self.assertFalse(result["chat"]["messages"][-1]["delivery"]["accepted"])
+        self.assertTrue(native._accepted("carry", "QUILTORA 527", "quiltora 527"))
+
+    def test_multiline_input_stops_before_impossible_single_line_carry(self):
+        steps = [{"text": "draft", "role": "", "alias": "DIP", "from": 0},
+                 {"text": "copy", "role": "reviewer", "alias": "DIP", "from": 1, "rule": "carry"}]
+        result = self.run_chain(steps, "word\nnumber")
+        self.assertEqual(self.network.call_count, 1)
+        self.assertEqual(result["machine_error_code"], "WBP_CUSTOM_STEP_INPUT")
+        self.assertEqual(len(result["chat"]["messages"]), 2)
 
     def test_receipt_survives_reload_and_fork_but_is_never_forwarded(self):
         response = self.submit()

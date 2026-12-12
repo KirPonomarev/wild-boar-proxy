@@ -3,8 +3,8 @@
 import AppKit
 
 final class Step: Surface {
-    static let checks = ["", "line", "json", "contains", "same"]
-    static let labels = ["Без проверки", "Одна строка", "JSON", "Включает ответ", "Точная копия"]
+    static let checks = ["", "line", "json", "contains", "carry", "same"]
+    static let labels = ["Без проверки", "Одна строка", "JSON", "Включает ответ", "Строка с ответом", "Точная копия"]
     static func labelFor(_ value: String) -> String {
         guard let i = checks.firstIndex(of: value) else { return "" }
         return labels[i]
@@ -15,7 +15,7 @@ final class Step: Surface {
     let context = popup("", "Ответ с шага")
     let rule = popup("", "Проверка ответа")
     var ruleID: String { Self.checks[max(0, rule.indexOfSelectedItem)] }
-    var missingInput: Bool { ["contains", "same"].contains(ruleID) && context.indexOfSelectedItem <= 0 }
+    var missingInput: Bool { ["contains", "carry", "same"].contains(ruleID) && context.indexOfSelectedItem <= 0 }
     let task = NSTextView()
     lazy var input = textArea(task, true, "task")
     let instruction = entry("", "Своя инструкция для участника")
@@ -55,7 +55,7 @@ final class Step: Surface {
         rule.options(Self.labels, value: Self.labelFor(value.s("rule")))
         rule.target = self
         rule.action = #selector(update)
-        rule.toolTip = "Если ответ не пройдёт проверку, цепочка остановится. «Включает ответ» допускает смену регистра букв."
+        rule.toolTip = "«Строка с ответом» требует одну строку с ответом выбранного шага. Можно менять регистр букв."
         task.string = value.s("text")
         task.textContainerInset = NSSize(width: 6, height: 5)
         task.font = .systemFont(ofSize: 14)
@@ -89,7 +89,7 @@ final class Step: Surface {
     func updateRule() {
         order.textColor = missingInput ? .systemRed : accent
         rule.menu?.autoenablesItems = false
-        for item in rule.itemArray.suffix(2) { item.isEnabled = context.indexOfSelectedItem > 0 }
+        for item in rule.itemArray.suffix(3) { item.isEnabled = context.indexOfSelectedItem > 0 }
     }
     @objc func update() {
         instruction.isHidden = !useCustom

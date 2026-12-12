@@ -112,8 +112,8 @@ def valid_delivery(data: Any) -> bool:
         return False
     if "rule" in data and (
         data["operation"] != "sequence" or type(data["accepted"]) is not bool
-        or data["rule"] not in ("line", "json", "contains", "same")
-        or (data["rule"] in ("contains", "same") and (not data["from"] or data["policy"] != "prior"))
+        or data["rule"] not in ("line", "json", "contains", "carry", "same")
+        or (data["rule"] in ("contains", "carry", "same") and (not data["from"] or data["policy"] != "prior"))
     ):
         return False
     transport, provider = data["transport"], data["provider"]

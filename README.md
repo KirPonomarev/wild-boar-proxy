@@ -110,7 +110,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-The macOS workflow release 0.4.2 opens Wild Boar Proxy from Applications.
+The macOS workflow release 0.4.3 opens Wild Boar Proxy from Applications.
 WBP checks local configuration, manages connections and launches the separate
 native **Codex Custom** workspace. Keep the existing private deployment for
 this local build. Its account files and keys are excluded from the package.
@@ -205,10 +205,13 @@ Review the recipients and number of external requests before starting.
 Saved templates can be reopened or removed. Each step can optionally check
 the delivered answer before another request leaves this Mac. Choose
 **Одна строка**, **JSON** (an object or array), **Включает ответ** (the
-selected earlier answer with letter case ignored) or **Точная копия**
+selected earlier answer with letter case ignored), **Строка с ответом**
+(the same check on one line) or **Точная копия**
 (the earlier answer with only surrounding whitespace ignored). A failed
 check leaves the reply visible, marks the step, stops the chain and excludes
-the failed exchange from automatic history. A format check cannot establish
+the failed exchange from automatic history. A constrained step uses its
+chosen role without a competing report format. User-defined instructions
+are kept verbatim. A format check cannot establish
 factual correctness. The default **Без проверки** keeps the original behavior.
 The separate WBP **Воркфлоу**
 screen handles API workflows and controlled tests. Provider conversations
@@ -259,7 +262,7 @@ the running panel for the same deployment. For package smoke
 verification, the executable accepts `--smoke-web-shell-json` and uses an
 isolated temporary deployment.
 
-To roll back the local 0.4.2 build, finish any active work, close Custom,
+To roll back the local 0.4.3 build, finish any active work, close Custom,
 stop only the WBP panel and restore the saved WBP bundle from before the
 update in Applications. Reopen WBP. Leave the deployment, account bindings,
 API credentials, conversations and undo records in place. Older versions
