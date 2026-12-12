@@ -52,7 +52,7 @@ class WorkspaceTests(TestCase):
         data = self.workspace.conversations.data()
         payload = {"action": "send", "alias": "DIP", "text": "first", "choices": {"DIP": "developer"}, "coding": False,
                    "targets": [], "thread": data["thread"], "revision": data["revision"], "request": "0"*32,
-                   "policy": "fresh", "model": "", "effort": "", "attachments": []}
+                   "policy": "fresh", "model": "", "effort": "", "attachments": [], "fileRecipients": []}
         return self.workspace.handle({**payload, **overrides}, self.notify)
 
     def test_native_paths_are_private_and_replay_stops(self):
@@ -182,6 +182,67 @@ class WorkspaceTests(TestCase):
         self.assertEqual(self.submit()["status"], "blocked")
         self.network.assert_not_called()
 
+    def test_only_confirmed_team_gets_selected_files_and_only_final_can_propose_an_edit(self):
+        self.workspace.close()
+        self.providers.save([api_actor(), api_actor("Check")], 1)
+        bot = self.base
+        model = "gpt-6-luna"
+        def launch():
+            bot._model, bot._thread, bot._session = model, "empty", "separate"
+            bot._models = [{"id": model, "efforts": []}]
+            bot._rpc = mock.Mock()
+            return {"session": bot._session, "profile_bound": True, "models": bot._models, "model": model}
+
+        def start(**kwargs):
+            bot._thread = "new"
+            return model
+
+        self.enterContext(mock.patch.object(bot, "_launch", side_effect=launch))
+        self.enterContext(mock.patch.object(bot, "_verify_profile"))
+        self.enterContext(mock.patch.object(bot, "_verify_account"))
+        self.enterContext(mock.patch.object(bot, "_start_thread", side_effect=start))
+        order = {"action": "delegate", "task": "Check the selected code"}
+        proposal = {"summary": "patch ready", "changes": [
+            {"operation": "replace", "path": "example.py", "before": "n = 22", "after": "n = 23"}]}
+        turns = self.enterContext(mock.patch.object(bot, "_complete_turn", side_effect=[
+            {"dispatch_id": f"unit-{i}", "output_text": json.dumps(answer)}
+            for i, answer in enumerate((order, order, proposal))]))
+        choices = {"Codex": "orchestrator", "DIP": "developer", "Check": "reviewer"}
+        self.workspace = native.Workspace(bot, self.state, "chatgpt_plus_api", choices)
+        self.addCleanup(self.workspace.close)
+        self.workspace.open()
+        path = self.temp / "demo"
+        (path / ".git").mkdir(parents=True)
+        (path / ".git/HEAD").write_text("ref: refs/heads/example\n")
+        target = path / "example.py"
+        target.write_text("n = 22\n")
+        (path / "private_example.py").write_text("never_attach = True\n")
+        self.workspace.project.select(str(path))
+        self.workspace.project.attach(["example.py"])
+        intent = {"alias": "Codex", "coding": True, "choices": choices, "targets": ["DIP", "Check"],
+                  "attachments": ["example.py"], "model": model}
+        for recipients in ([], ["DIP"], ["Check", "DIP"], ["DIP", "Unknown"]):
+            result = self.submit(**intent, fileRecipients=recipients)
+            self.assertEqual(result["machine_error_code"], "WBP_CUSTOM_GRANT")
+        self.network.assert_not_called()
+        turns.assert_not_called()
+        result = self.submit(**intent, fileRecipients=["DIP", "Check"])
+        self.assertEqual(result["status"], "ok", result.get("machine_error_code"))
+        self.assertEqual(self.network.call_count, 2)
+        self.assertIn("n = 22", turns.call_args_list[0].args[0])
+        self.assertEqual(turns.call_args.kwargs["output_schema"]["required"], ["summary", "changes"])
+        for call in self.network.call_args_list:
+            prompt = call.kwargs["payload"]["messages"][0]["content"]
+            self.assertIn("n = 22", prompt)
+            self.assertNotIn("never_attach", prompt)
+        rows = result["chat"]["messages"][1:]
+        self.assertEqual([row["delivery"]["operation"] for row in rows],
+                         ["brief", "handoff", "brief", "handoff", "proposal"])
+        self.assertTrue(all(row["delivery"]["files"] == 1 for row in rows))
+        self.assertNotIn("n = 22", json.dumps(rows))
+        self.assertIn("+n = 23", result["project"]["diff"])
+        self.assertEqual(target.read_text(), "n = 22\n")
+
     def test_code_mode_must_bind_visible_attachments_and_never_auto_applies(self):
         path = self.temp / "demo"
         (path / ".git").mkdir(parents=True)
@@ -193,7 +254,11 @@ class WorkspaceTests(TestCase):
         self.assertEqual(self.submit(coding=True)["status"], "blocked")
         self.respond(json.dumps({"summary": "fix", "changes": [
             {"operation": "replace", "path": "example.py", "before": "x = 0", "after": "x = 42"}]}))
-        result = self.submit(coding=True, attachments=["example.py"])
+        for receivers in ([], ["Other"], ["DIP", "Other"]):
+            self.assertEqual(self.submit(coding=True, attachments=["example.py"],
+                                         fileRecipients=receivers)["machine_error_code"], "WBP_CUSTOM_GRANT")
+        self.network.assert_not_called()
+        result = self.submit(coding=True, attachments=["example.py"], fileRecipients=["DIP"])
         self.assertEqual(result["status"], "ok", result.get("machine_error_code"))
         self.assertIn("+x = 42", result["project"]["diff"])
         self.assertEqual(target.read_text(), "x = 0\n")

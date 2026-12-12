@@ -493,9 +493,8 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         }
         custom.isHidden = role != "custom"
         if !custom.isHidden && custom.stringValue.clean.isEmpty { warning = "Укажите свою инструкцию для \(visibleRole)." }
-        code.isEnabled = !busy && !multi && project.s("change").isEmpty
+        code.isEnabled = !busy && project.s("change").isEmpty
         if !code.isEnabled && !busy { code.state = .off }
-        if multi && !attached.isEmpty { warning = "Снимите выбор файлов перед делегированием." }
         if input.string.unicodeScalars.count > 8000 { warning = "Сократите запрос до 8 000 символов." }
         if !project.s("change").isEmpty { files.title = "Изменения" }
         else { files.title = attached.isEmpty ? "Файлы" : "Файлы · \(attached.count)" }
@@ -517,7 +516,8 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
                 external.first { $0.s("alias") == name }.map { actorTitle($0) }
             } + [primaryName]
             let count = targets.count == 1 ? "1 платный запрос" : "\(targets.count) платных запроса"
-            destination.stringValue = route.joined(separator: "  →  ") + "   ·   " + count
+            destination.stringValue = route.joined(separator: "  →  ") + "   ·   " + count +
+                (attached.isEmpty ? "" : "   ·   файлов \(attached.count)")
         } else {
             let privacy = policy.indexOfSelectedItem == 0 ? "без истории" :
                 policy.indexOfSelectedItem == 1 ? "история этого участника" : "общая история"
@@ -647,12 +647,15 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
             }
             values[name] = choice(name)
         }
-        if !attached.isEmpty && !current.b("primary") &&
-            !app.confirm("Передать файлы участнику \(actorTitle(current))?",
-                         "Провайдер получит текст этих файлов.\n" + attached.joined(separator: "\n"), "Передать") {
-            return
-        }
-        if targets.count > 1 && !app.confirm("Поручить задачу двум участникам?", destination.stringValue +
+        let receivers = attached.isEmpty ? [] : current.b("primary") ? targets : [current.s("alias")]
+        if !receivers.isEmpty {
+            let team = !targets.isEmpty
+            let heading = team ? "Передать файлы команде?" : "Передать файлы участнику \(actorTitle(current))?"
+            let description = team ? destination.stringValue +
+                "\nКаждый участник получит текст выбранных файлов. Список действует только для этого запроса." :
+                "Провайдер получит текст этих файлов."
+            guard app.confirm(heading, description + "\n\n" + attached.joined(separator: "\n"), "Передать") else { return }
+        } else if targets.count > 1 && !app.confirm("Поручить задачу двум участникам?", destination.stringValue +
                 "\nСначала будет отправлен один бриф. Следующий участник получит задание с учётом первого ответа.",
                 "Запустить") { return }
         var packet = turn()
@@ -665,6 +668,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         packet["policy"] = ["fresh", "continue", "shared"][max(policy.indexOfSelectedItem, 0)]
         if policy.indexOfSelectedItem == 2 { policy.selectItem(at: 0) }
         packet["attachments"] = attached
+        packet["fileRecipients"] = receivers
         app.request(packet)
     }
     func receive(_ reply: Packet) {
