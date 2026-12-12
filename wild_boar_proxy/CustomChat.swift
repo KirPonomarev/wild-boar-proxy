@@ -13,7 +13,9 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
     let folder = Click("Выбрать проект", "chooseProject", symbol: "folder", flat: true)
     let flow = Click("Цепочки", "sequences", symbol: "arrow.triangle.branch", flat: true)
     let details = Click("Детали ответов", "receipts", symbol: "list.bullet.rectangle", flat: true)
+    let plain = Click("Исходный текст", "rawText", symbol: "chevron.left.forwardslash.chevron.right", flat: true)
     var receiptsVisible = false
+    var rawText = false
     let prefs = Click("Настройки", "settings", symbol: "gearshape", flat: true)
     let profile = label("", 13, .medium, .labelColor)
     let protection = label("Изолированный профиль", 11)
@@ -60,6 +62,11 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
     var namedOrder: [String] = []
     var body = "", lastReply = "", warning = ""
     var activeRows: [NSRange] = []
+    private var phases: [String] = []
+    private var phase = 0
+    private var stopping = false
+    private var phaseStart = ProcessInfo.processInfo.systemUptime
+    private var progressTimer: Timer?
     var efforts: [String] = []
     var lastModel = ""
     var actors: [Packet] { app.setup.rows("actors") }
@@ -116,7 +123,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         threadList.documentView = threadItems
         threadList.hasVerticalScroller = true
         threadList.drawsBackground = false
-        sidebar.add(logo, create, folder, flow, details, prefs, profile, protection, search, recent, archived, threadList, noThreads)
+        sidebar.add(logo, create, folder, flow, details, plain, prefs, profile, protection, search, recent, archived, threadList, noThreads)
         add(sidebar, title, rename, archive, fork, model, effort, roles, roleLabel, line, transcript, empty, intro, hint,
             composer, destination, status, reconnect, custom)
         composer.add(editor, placeholder, files, code, policy, quote, send)
@@ -171,6 +178,12 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
             self.receiptsVisible.toggle()
             self.restartTranscript()
         }
+        plain.toolTip = "Показать ответ дословно, включая разметку"
+        plain.bind { [weak self] in
+            guard let self, !self.app.busyNow else { return }
+            self.rawText.toggle()
+            self.restartTranscript()
+        }
         fork.bind { [weak self] in self?.branch() }
         archive.bind { [weak self] in self?.toggleArchive() }
         archived.bind { [weak self] in self?.toggleList() }
@@ -203,11 +216,12 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         folder.rect(19, 97, sw - 32, 28)
         flow.rect(19, 132, sw - 32, 28)
         details.rect(19, 167, sw - 32, 28)
-        search.rect(14, 214, sw - 28, 27)
-        recent.rect(19, 255, sw - 98, 21)
-        archived.rect(sw - 80, 252, 61, 24)
-        threadList.rect(8, 280, sw - 16, h - 399)
-        noThreads.rect(19, 287, sw - 38, 60)
+        plain.rect(19, 202, sw - 32, 28)
+        search.rect(14, 249, sw - 28, 27)
+        recent.rect(19, 290, sw - 98, 21)
+        archived.rect(sw - 80, 287, 61, 24)
+        threadList.rect(8, 315, sw - 16, h - 434)
+        noThreads.rect(19, 322, sw - 38, 60)
         layoutThreads()
         profile.rect(19, h - 102, sw - 36, 19)
         protection.rect(19, h - 79, sw - 36, 17)
@@ -468,6 +482,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         }
         let busy = app.busyNow
         details.isEnabled = !busy && data.rows("messages").contains { !$0.p("delivery").isEmpty }
+        plain.isEnabled = !busy && data.rows("messages").contains { !$0.b("user") && !$0.b("notice") }
         placeholder.isHidden = !input.string.isEmpty
         let multi = !targets.isEmpty
         for (i, tab) in tabs.enumerated() {
@@ -502,8 +517,8 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         folder.toolTip = project.isEmpty ? "Открыть папку" : "Сменить проект · " + project.s("project")
         let canStop = ["send", "sequence", "check"].contains(app.busy)
         let ready = !body.isEmpty && warning.isEmpty
-        send.isEnabled = busy ? canStop : ready
-        send.emphasize(busy ? (canStop ? "Остановить" : "Ожидаю…") :
+        send.isEnabled = busy ? canStop && !stopping : ready
+        send.emphasize(busy ? (stopping ? "Останавливаю…" : canStop ? "Остановить" : "Ожидаю…") :
             multi ? (targets.count == 1 ? "Поручить \(targets[0])" : "Запустить") :
             code.state == .on ? "Предложить" : "Отправить")
         input.isEditable = !busy
@@ -526,7 +541,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         }
         destination.toolTip = destination.stringValue
         destination.textColor = multi ? accent : .secondaryLabelColor
-        if busy { setStatus(app.busy == "send" ? "Жду ответ…" : "Выполняю…") }
+        if busy { progressStatus() }
         else if !warning.isEmpty { setStatus(warning, error: true) }
         else if !reconnect.isHidden && status.textColor == .systemRed { }
         else if !project.s("change").isEmpty { setStatus("Правки готовы к просмотру. Исходные файлы ещё не изменены.") }
@@ -540,6 +555,58 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         status.toolTip = text
         status.textColor = error ? .systemRed : .secondaryLabelColor
     }
+    // The local timer displays time only. Advancement requires a delivered row.
+    func beginProgress(_ request: Packet) {
+        guard ["send", "sequence"].contains(request.s("action")) else { return }
+        endProgress()
+        func recipient(_ name: String) -> String {
+            actors.first { $0.s("alias") == name }.map { actorTitle($0) } ?? name
+        }
+        let targets = request.strings("targets")
+        if request.s("action") == "sequence" {
+            phases = request.rows("steps").map { "Жду ответ от " + recipient($0.s("alias")) }
+        } else if targets.isEmpty {
+            phases = ["Жду ответ от " + recipient(request.s("alias"))]
+        } else {
+            for name in targets {
+                phases.append("\(primaryName) готовит бриф для \(name)")
+                phases.append("Жду ответ от " + recipient(name))
+            }
+            phases.append(primaryName + (request.b("coding") ? " готовит правки" : " проверяет результат"))
+        }
+        phaseStart = ProcessInfo.processInfo.systemUptime
+        progressTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.progressStatus() }
+    }
+    func advanceProgress(_ delivery: Packet) {
+        guard delivery.n("step") == phase + 1, delivery.n("total") == phases.count else { return }
+        phase += 1
+        phaseStart = ProcessInfo.processInfo.systemUptime
+        progressStatus()
+    }
+    func stopProgress() {
+        guard !phases.isEmpty else { return }
+        stopping = true
+        refresh()
+    }
+    func endProgress() {
+        progressTimer?.invalidate()
+        progressTimer = nil
+        stopping = false
+        phase = 0
+        phases.removeAll()
+    }
+    private func progressStatus() {
+        guard !phases.isEmpty else { setStatus("Выполняю…"); return }
+        if stopping {
+            setStatus("Останавливаю. Уже отправленный запрос может завершиться. Дальнейшие шаги отменены.")
+        } else if !phases.indices.contains(phase) {
+            setStatus("Сохраняю результат…")
+        } else {
+            let seconds = Int(ProcessInfo.processInfo.systemUptime - phaseStart)
+            let step = phases.count > 1 ? "Шаг \(phase + 1) из \(phases.count)  ·  " : ""
+            setStatus(step + phases[phase] + "  ·  \(seconds) с")
+        }
+    }
     func restartTranscript() {
         history.textStorage?.setAttributedString(NSAttributedString(string: ""))
         lastReply = ""
@@ -550,6 +617,10 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         details.title = show && receiptsVisible ? "Скрыть детали" : "Детали ответов"
         details.setAccessibilityLabel(details.title)
         details.contentTintColor = receiptsVisible && show ? accent : .labelColor
+        plain.title = rawText ? "С форматированием" : "Исходный текст"
+        plain.setAccessibilityLabel(plain.title)
+        plain.contentTintColor = rawText ? accent : .labelColor
+        plain.toolTip = rawText ? "Оформить заголовки и код" : "Показать ответ дословно, включая разметку"
         for v in [empty, intro, hint] { v.isHidden = !rows.isEmpty }
         for row in rows { append(row, scroll: false) }
         updateThreads()
@@ -592,18 +663,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         head.paragraphSpacing = 5
         let block = NSMutableAttributedString(string: author + "\n", attributes: [
             .font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: color, .paragraphStyle: head])
-        let style = NSMutableParagraphStyle()
-        style.lineSpacing = 3
-        style.paragraphSpacing = 5
-        var inCode = false
-        for line in text.components(separatedBy: "\n") {
-            if line.hasPrefix("```") { inCode.toggle() }
-            let mono = inCode || line.hasPrefix("```")
-            let font = mono ? NSFont.monospacedSystemFont(ofSize: 13, weight: .regular) :
-                NSFont.systemFont(ofSize: 15, weight: line.hasPrefix("#") ? .semibold : .regular)
-            block.append(NSAttributedString(string: line + "\n", attributes: [
-                .font: font, .foregroundColor: NSColor.textColor, .paragraphStyle: style]))
-        }
+        block.append(MessageText.render(text, formatted: !rawText && !row.b("user") && !row.b("notice")))
         let delivery = row.p("delivery")
         if receiptsVisible && !delivery.isEmpty {
             block.append(NSAttributedString(string: deliveryLine(delivery) + "\n", attributes: [

@@ -56,7 +56,7 @@ def build_helper(artifact: Path, version: str) -> None:
     }))
     source = artifact / "Contents/Resources/app/wild_boar_proxy"
     files = [source / name for name in ("CodexCustom.swift", "CustomSettings.swift", "CustomFiles.swift",
-                                          "CustomSequences.swift", "CustomChat.swift")]
+                                          "CustomSequences.swift", "CustomChat.swift", "CustomText.swift")]
     try:
         subprocess.run(["/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-parse-as-library", "-O",
                         *map(str, files), "-o", str(target)],

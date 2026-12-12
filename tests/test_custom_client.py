@@ -4,9 +4,45 @@
 import io
 import json
 from pathlib import Path
-from unittest import TestCase, mock
+import subprocess
+import sys
+import tempfile
+from unittest import TestCase, mock, skipUnless
 
 from wild_boar_proxy import custom_client as client
+
+
+@skipUnless(sys.platform == "darwin", "AppKit requires macOS")
+class MessageRenderingTests(TestCase):
+    def test_literal_source_and_formatted_output_are_local_and_inert(self):
+        test = r'''
+import AppKit
+@main struct Check {
+    static func main() {
+        let input = "## Результат 💡\n**1073** и `a_b`.\n- 🔎 **проверено**\n```swift\nlet x = \"**test**\"\n```\n![offline](https://example.test/image)\n"
+        let styled = MessageText.render(input, formatted: true)
+        let raw = MessageText.render(input, formatted: false)
+        precondition(raw.string == input + "\n")
+        precondition(styled.string.hasPrefix("Результат 💡\n1073 и a_b.\n•  🔎 проверено\nswift\nlet x = \"**test**\""))
+        precondition(styled.string.contains("![offline](https://example.test/image)"))
+        styled.enumerateAttributes(in: NSRange(location: 0, length: styled.length)) { attrs, _, _ in
+            precondition(attrs[.link] == nil && attrs[.attachment] == nil)
+        }
+        let huge = String(repeating: "**\n", count: 40_000)
+        precondition(MessageText.render(huge, formatted: true).string == huge + "\n")
+    }
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            script = path / "render.swift"
+            script.write_text(test)
+            binary = path / "render"
+            source = Path(client.__file__).with_name("CustomText.swift")
+            subprocess.run(["/usr/bin/xcrun", "swiftc", "-module-cache-path", str(path / "cache"),
+                            "-swift-version", "5", "-parse-as-library", str(source), str(script), "-o", str(binary)],
+                           check=True, timeout=100)
+            subprocess.run([str(binary)], check=True, timeout=15)
 
 
 class NativeClientTests(TestCase):

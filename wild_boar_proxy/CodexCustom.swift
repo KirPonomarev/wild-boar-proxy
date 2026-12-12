@@ -246,20 +246,29 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func request(_ packet: Packet) {
         guard !busyNow else { NSSound.beep(); return }
         busy = packet.s("action")
+        chat?.beginProgress(packet)
         chat?.refresh()
         settings?.refresh()
         sequences?.refresh()
         files?.refresh()
         emit(packet)
     }
-    func stop() { if busyNow { emit(["action": "stop"]) } }
+    func stop() {
+        guard busyNow else { return }
+        chat?.stopProgress()
+        emit(["action": "stop"])
+    }
     func receive(_ data: Packet) {
         switch data.s("event") {
         case "focus": focus()
         case "settings": focus(); preferences()
         case "device": settings?.device(data)
-        case "step": chat?.append(data.p("row"))
+        case "step":
+            let row = data.p("row")
+            chat?.append(row)
+            chat?.advanceProgress(row.p("delivery"))
         case "result":
+            chat?.endProgress()
             busy = ""
             if data.b("reset") {
                 window.undoManager?.removeAllActions()
