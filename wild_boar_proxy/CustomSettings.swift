@@ -165,6 +165,7 @@ final class Settings: Surface {
     let teamIntro = wrap("Выберите до двух исполнителей для работы с Codex. Имя участника можно использовать в начале сообщения.")
     let slots = [Slot(0), Slot(1)]
     let apply = Click("Сохранить участников", "saveSlots", primary: true)
+    let restore = Click("Вернуть команду WBP", "resetSlots", symbol: "arrow.uturn.backward")
     let provider = popup("provider", "Провайдер")
     let region = popup("region", "Регион API")
     let secret = entry("credential", "Вставьте ключ API", secure: true)
@@ -202,7 +203,7 @@ final class Settings: Surface {
             button.font = .systemFont(ofSize: 14, weight: .medium)
             button.bind { [weak self] in self?.show(i) }
         }
-        panes[0].add(teamIntro, slots[0], slots[1], apply)
+        panes[0].add(teamIntro, slots[0], slots[1], apply, restore)
         panes[1].add(column, right)
         column.add(credentialHeading, provider, region, workspace, secret, keyStatus, providerIntro, saveKey)
         right.add(catalogHeading, list, discover, catalogInfo, use1, use2)
@@ -223,6 +224,7 @@ final class Settings: Surface {
         chosen.target = self
         chosen.action = #selector(changeSelection)
         apply.bind { [weak self] in self?.saveSlots() }
+        restore.bind { [weak self] in self?.restoreSlots() }
         login.bind { [weak self] in self?.beginLogin() }
         activate.bind { [weak self] in self?.switchAccount() }
         saveKey.bind { [weak self] in self?.storeKey() }
@@ -254,7 +256,8 @@ final class Settings: Surface {
             slot.rect(CGFloat(i) * (half + 20), 39, half, slotHeight)
         }
         apply.rect(w - 229, slotHeight + 54, 236, 35)
-        status.rect(x, index == 0 ? 179 + slotHeight : h - 78, w - (index == 0 ? 244 : 10), 66)
+        restore.rect(w - 443, slotHeight + 54, 210, 35)
+        status.rect(x, index == 0 ? 170 + slotHeight : h - 78, w - (index == 0 ? (restore.isHidden ? 244 : 452) : 10), 66)
         let y: CGFloat = 24
         column.rect(0, 7, half, 391)
         right.rect(half + 20, 7, half, 391)
@@ -312,6 +315,9 @@ final class Settings: Surface {
         let ready = !app.busyNow && loaded
         slots.forEach { $0.on = ready; $0.update() }
         back.isEnabled = !app.busyNow
+        restore.isEnabled = ready
+        restore.isHidden = data.p("defaults").s("id").isEmpty
+        apply.emphasize("Сохранить участников")
         for button in links { button.isEnabled = ready }
         for v in [provider, region, workspace, list, secret, saveKey, apply, chosen,
                   loginName, activate, use1, use2, discover] as [NSControl] { v.isEnabled = ready }
@@ -408,11 +414,18 @@ final class Settings: Surface {
         app.request(["action": "saveSlots", "slots": slots.filter { $0.active }.map { $0.payload() },
                      "revision": data.n("revision")])
     }
+    func restoreSlots() {
+        let defaults = data.p("defaults")
+        guard loaded, !defaults.s("id").isEmpty, app.confirm("Вернуть команду WBP?",
+            "Настройки участников Custom заменятся исходными.\n" + defaults.strings("labels").joined(separator: "\n") +
+            "\nАккаунты, ключи и чаты сохранятся.", "Вернуть") else { return }
+        app.request(["action": "resetSlots", "revision": data.n("revision"), "defaults": defaults.s("id")])
+    }
     func receive(_ reply: Packet) {
         if reply.s("action") == "enroll" { deviceText.stringValue = "" }
         if let providers = reply["providers"] as? [Packet], !providers.isEmpty {
             data = reply
-            populate(loaded && reply.s("action") != "saveSlots")
+            populate(loaded && !["saveSlots", "resetSlots", "activate"].contains(reply.s("action")))
         }
         if let names = reply["available"] as? [String], !names.isEmpty {
             let previous = list.stringValue

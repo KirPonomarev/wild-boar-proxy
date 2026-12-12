@@ -26,6 +26,7 @@ from .workflow_companion import CompanionError, WorkflowCompanion, _blocked
 # supplied through the web panel; public identifiers are resolved against the snapshot.
 _FIELDS = {
     "settings": "", "saveSlots": "slots revision", "discover": "provider region workspace",
+    "resetSlots": "revision defaults",
     "storeKey": "provider replace size", "enroll": "label", "activate": "profile", "reconnect": "",
     "openThread": "id", "fork": "thread revision id", "rename": "id title", "archive": "id archived",
     "project": "path", "closeProject": "", "files": "", "preview": "file", "attach": "files",
@@ -211,11 +212,13 @@ class Workspace:
         if action == "enroll":
             self.profiles.enroll(data["label"], emit, self.cancel)
             return {**self.settings(), "message": "Вход подтверждён. Выберите профиль и нажмите «Сделать активным»."}
-        if action in ("activate", "saveSlots"):
+        if action in ("activate", "saveSlots", "resetSlots"):
             self._no_draft()
             with self._writer():
                 if action == "activate":
                     self.profiles.activate(data["profile"])
+                elif action == "resetSlots":
+                    self.providers.reset(data["revision"], data["defaults"])
                 else:
                     self.providers.save(data["slots"], data["revision"])
             if self.mode != "settings":
@@ -249,7 +252,7 @@ class Workspace:
 
     def _binding(self, alias, model):
         actor = self.actors[alias]
-        return actor["slot"] + "/" + (model if actor["primary"] else actor["provider"])
+        return actor["slot"] + "/" + (model if actor["primary"] else self.recipients[alias])
 
     def _recipient(self, alias):
         actor = self.actors.get(alias)
@@ -440,7 +443,7 @@ class Workspace:
             self.choices = prior
 
     def _command(self, action, data, emit):
-        if action in ("settings", "discover", "storeKey", "enroll", "activate", "saveSlots"):
+        if action in ("settings", "discover", "storeKey", "enroll", "activate", "saveSlots", "resetSlots"):
             return self._preferences(action, data, emit)
         if self.mode == "settings":
             raise ValueError("Settings-only window")

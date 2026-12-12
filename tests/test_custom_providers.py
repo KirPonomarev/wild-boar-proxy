@@ -126,6 +126,35 @@ class ProviderTests(TestCase):
         self.assertEqual(before, self.providers.path.read_bytes())
         self.network.assert_not_called()
 
+    def test_confirmed_default_team_reset_removes_only_the_overlay(self):
+        self.allow("deepseek")
+        base = providers.build_deepseek_route_definition(enabled=True)
+        bindings = providers.default_agent_bindings(primary_model_id="gpt-6-luna", api_route_id=base["route_id"])
+        doc = providers.registry.build_actor_registry_document(bindings, route_records=[base])
+        initial = {k: doc[k] for k in ("schema_version", "registry_revision", "actors", "slot_bindings",
+                                        "role_assignments", "agent_bindings", "packet_kind")}
+        self.providers.initial_registry = lambda: initial
+        route_file = self.providers.paths.routes_file
+        routes.write_routes_file(route_file, {"schema_version": 1, "routes": [base]})
+        before = self.providers.catalogue()
+        self.assertFalse(before["defaults"])
+        self.providers.save([slot(), slot(alias="Second", model="deepseek-pro")], before["revision"])
+        private, owned = self.store.read_bytes(), route_file.read_bytes()
+        choices = self.providers.catalogue()
+        self.assertEqual(len(choices["slots"]), 2)
+        self.assertEqual(choices["defaults"]["labels"], ["DIP · deepseek-flash"])
+        token = choices["defaults"]["id"]
+        for rev, value in [(before["revision"], token), (choices["revision"], "stale")]:
+            with self.assertRaises(CompanionError):
+                self.providers.reset(rev, value)
+        self.assertTrue(self.providers.path.is_file())
+        self.providers.reset(choices["revision"], token)
+        self.assertEqual(self.providers.catalogue(), before)
+        self.assertEqual(private, self.store.read_bytes())
+        self.assertEqual(owned, route_file.read_bytes())
+        self.assertFalse(self.providers.path.exists())
+        self.network.assert_not_called()
+
     def test_credential_rotation_is_explicit_and_never_uses_ambient_values(self):
         with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "ambient-key"}):
             self.assertFalse(self.providers.has_key("deepseek"))

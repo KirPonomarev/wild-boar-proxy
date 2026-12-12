@@ -6,6 +6,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -176,6 +177,9 @@ class DesktopProviders(ApiTransportAdapter):
                     if target(record) in disabled:
                         record["enabled"] = False
             return doc, records, data["slots"]
+        return self._defaults()
+
+    def _defaults(self) -> tuple[dict, list[dict], list[dict]]:
         doc, records, slots = self.initial_registry(), [], []
         for binding in doc.get("slot_bindings", []):
             if binding.get("slot_id") == registry.PRIMARY_SLOT_ID or not binding.get("enabled"):
@@ -188,6 +192,29 @@ class DesktopProviders(ApiTransportAdapter):
                           "model": record["upstream_model"], "workspace": "", "region": region,
                           "thinking": (record.get("thinking") or {}).get("reasoning_effort", "off")})
         return doc, records, slots
+
+    def _reset_choice(self) -> dict:
+        if not os.path.lexists(self.path):
+            return {}
+        try:
+            doc, records, slots = self._defaults()
+            if not 1 <= len(slots) <= 2 or not registry.validate_actor_registry_document(doc).get("valid"):
+                return {}
+            # The panel may change between display and confirmation.
+            stamp = json.dumps([slots, [r["enabled"] for r in records]],
+                               sort_keys=True, ensure_ascii=False).encode()
+            return {"id": hashlib.sha256(stamp).hexdigest(),
+                    "labels": [f'{s["alias"]} · {s["model"]}' for s in slots]}
+        except (ValueError, KeyError, TypeError, OSError, StopIteration, CompanionError):
+            return {}
+
+    def reset(self, revision: int, defaults: str) -> None:
+        """Return to the existing WBP team without touching its registry or credentials."""
+        requested = self._reset_choice()
+        if (type(revision) is not int or not requested or requested["id"] != defaults
+                or self.registry().get("registry_revision") != revision):
+            raise CompanionError("WBP_CUSTOM_REVISION", "Команда изменилась. Снова откройте настройки.")
+        self.path.unlink()
 
     def registry(self) -> dict:
         return self.snapshot()[0]
@@ -245,7 +272,7 @@ class DesktopProviders(ApiTransportAdapter):
             if os.path.lexists(self.path):
                 raise
             doc, slots = {}, []
-        return {"revision": doc.get("registry_revision", 0), "slots": slots,
+        return {"revision": doc.get("registry_revision", 0), "slots": slots, "defaults": self._reset_choice(),
                 "providers": [{"id": key, "label": spec.label, "regions": list(spec.regions),
                                "models": list(spec.models), "key": self.has_key(key), "cli": key in CLI,
                                "cliReady": key in CLI and self.cli_ready(key)}
