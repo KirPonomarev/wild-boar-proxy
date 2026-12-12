@@ -163,6 +163,16 @@ class DesktopProviders(ApiTransportAdapter):
         if os.path.lexists(self.path):
             data = read_record(self.path)
             doc, records = _configuration(data["slots"], data["revision"], data["timestamp"])
+            # Saving an alias, role or reasoning level must not re-enable a
+            # target the operator disabled on the WBP API screen.
+            if records and os.path.lexists(self.paths.routes_file):
+                existing = routes.load_routes_file(self.paths.routes_file)["routes"]
+                def target(record):
+                    return tuple(record[k] for k in ("provider", "base_url", "endpoint_path", "upstream_model"))
+                disabled = {target(row) for row in existing if row["enabled"] is not True}
+                for record in records:
+                    if target(record) in disabled:
+                        record["enabled"] = False
             return doc, records, data["slots"]
         doc, records, slots = self.initial_registry(), [], []
         for binding in doc.get("slot_bindings", []):
@@ -342,9 +352,19 @@ class DesktopProviders(ApiTransportAdapter):
             key, cli = slot["provider"], slot["transport"] == "cli"
             if cli:
                 ready = self.cli_ready(key)
+                state = "cli_ready" if ready else "cli_unavailable"
             else:
                 record = next(r for r in records if r["route_id"] == identity)
-                ready = record["enabled"] is True and self.has_key(key)
+                state = ("disabled" if record["enabled"] is not True else
+                         "configured" if self.has_key(key) else "key_missing")
+                ready = state == "configured"
             output.append({"alias": slot["alias"], "provider": key, "transport": slot["transport"],
-                           "model": slot["model"] if not cli else "CLI", "ready": ready})
+                           "model": check_text(slot["model"], 144) if not cli else "CLI",
+                           "ready": ready, "state": state})
         return output
+
+    def public_connections(self) -> list[dict]:
+        try:
+            return self.connections()
+        except (KeyError, OSError, TypeError, CompanionError, ValueError):
+            return []

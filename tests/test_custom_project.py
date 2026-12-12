@@ -44,6 +44,22 @@ class ProjectTests(TestCase):
         self.change = {"operation": "replace", "path": "sample.py", "before": "x = 2", "after": "x = 3"}
         self.new = {"operation": "create", "path": "second.py", "before": "", "after": "y = 4\n"}
 
+    def test_native_picker_system_aliases_do_not_enable_other_links(self):
+        prefix = Path("/tmp")
+        with tempfile.TemporaryDirectory(dir=prefix) as tmp:
+            selected = Path(tmp) / "demo"
+            selected.mkdir()
+            (selected / "main.py").write_text("ok = True\n")
+            packet = self.project.select(str(selected))
+            self.assertEqual(self.project.root, selected.resolve())
+            self.assertEqual(packet["files"], ["main.py"])
+            link = Path(tmp) / "elsewhere"
+            link.symlink_to(selected, target_is_directory=True)
+            with self.assertRaises(CompanionError):
+                self.project.select(str(link))
+            with self.assertRaises(CompanionError):
+                self.project.select(str(selected.parent / ".." / selected.parent.name / "demo"))
+
     def test_edit_test_in_copy_apply_and_undo(self):
         self.project.attach(["sample.py"])
         summary, info = self.project.parse_answer(json.dumps({"summary": "fix", "changes": [self.change, self.new]}))

@@ -7919,7 +7919,12 @@ def build_workflow_health_snapshot(
             route_ids.append(item["alias"])
             labels.append(f'{item["alias"]} · {item["model"]}')
             if item["ready"] is not True:
-                problems.append(f'Проверьте подключение {item["alias"]}.')
+                alias = item["alias"]
+                problems.append({
+                    "disabled": f"Маршрут {alias} отключён. Разрешите его в разделе API.",
+                    "key_missing": f"Добавьте ключ для {alias} в настройках Codex Custom.",
+                    "cli_unavailable": f"Для {alias} не подтверждены установка CLI и отдельный вход.",
+                }.get(item["state"], f"Проверьте подключение {alias}."))
     if not route_ids or (not desktop and workflow["workflow_execution_ready"] is not True):
         problems.append("В реестре нет готовых API-агентов или недоступен исполнитель.")
 
@@ -18732,7 +18737,9 @@ def build_handler(
                     "source": "ui_action_metadata",
                     "action_phase": "workflow_only" if workflow_companion is None else COMPANION_PHASE,
                     **({"workflow_companion": {
-                        "label": workflow_companion.label,
+                        "label": native_client.label(),
+                        **({"desktop_settings": True,
+                            "connections": desktop_providers.public_connections()} if desktop_providers else {}),
                         "actors": web_workflow_control.chat_actors(handler_workflow_control_state.registry_document()),
                         "live_admitted": handler_workflow_control_state.live_dispatch_authorized,
                     }} if workflow_companion else {}),
@@ -19476,7 +19483,19 @@ def build_handler(
             payload = self._read_json_body()
             action = payload.get("ui_action")
             if native_client is not None:
+                if desktop_providers and payload.keys() == {"ui_action"}:
+                    if action == "open_custom_settings":
+                        self._send_json(native_client.launch("settings", {}))
+                        return
+                    if action == "rehearse_original":
+                        from .custom_original import rehearse
+                        self._send_json(rehearse())
+                        return
                 if action == "open_custom_codex" and payload.keys() == {"ui_action", "mode", "roles"}:
+                    if payload["mode"] not in ("api_only", "chatgpt_plus_api", "chatgpt_only"):
+                        self._send_json({"status": "blocked", "machine_error_code": "WBP_CHAT_MODE",
+                                         "human_message": "Выберите режим запуска."})
+                        return
                     if payload["mode"] in ("api_only", "chatgpt_plus_api"):
                         snapshot = build_workflow_health_snapshot(
                             handler_workflow_control_state, api_connections_readonly_runner,

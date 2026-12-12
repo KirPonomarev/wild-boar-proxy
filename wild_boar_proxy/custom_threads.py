@@ -13,7 +13,7 @@ import time
 from typing import Any
 
 from . import thread_context_ledger as ledger
-from .custom_local import check_text, directory, read_record, write_record
+from .custom_local import check_text, directory, public_text, read_record, write_record
 from .workflow_companion import CompanionError, _private_directory, _private_file
 
 _THREAD = re.compile("[a-f0-9]{32}")
@@ -55,7 +55,7 @@ class Conversations:
     @staticmethod
     def _row(row: dict) -> dict:
         kind = row["kind"]
-        return {"id": row["entry_id"], "author": row["source"], "text": ledger.redact_text(row["content"]),
+        return {"id": row["entry_id"], "author": row["source"], "text": public_text(row["content"]),
                 "user": kind == ledger.ENTRY_USER_VISIBLE, "notice": kind == ledger.ENTRY_REDACTED_SUMMARY}
 
     def data(self) -> dict:
@@ -78,7 +78,7 @@ class Conversations:
                     self._snapshot(home.name)  # prune only this owned ledger
                     (home / "summary.json").unlink(missing_ok=True)
                     continue
-                rows.append({"id": home.name, "title": ledger.redact_text(info["title"])[:76], "time": stamp,
+                rows.append({"id": home.name, "title": public_text(info["title"])[:76], "time": stamp,
                              "archived": info.get("archived") is True})
             except (OSError, KeyError, ValueError, TypeError, CompanionError):
                 continue
@@ -145,7 +145,7 @@ class Conversations:
             raise CompanionError("WBP_CUSTOM_HISTORY_STALE", "Содержимое чата изменилось.")
         for row in selected:
             receipt = target.append(entry_id=row["entry_id"], kind=row["kind"], source=row["source"],
-                                    content=row["content"], context_digest=pinned, actor_id=row["actor_id"],
+                                    content=public_text(row["content"]), context_digest=pinned, actor_id=row["actor_id"],
                                     binding_revision=row["binding_revision"], assignment_revision=row["assignment_revision"])
             if receipt["status"] != "ok":
                 raise CompanionError("WBP_CUSTOM_FORK", "Ветка не создана.")
@@ -165,12 +165,21 @@ class Conversations:
         check_text(text)
         rows = []
         if policy != "fresh":
+            # A failed/cancelled submission is visible locally but is not a
+            # completed exchange. Never silently send it with a later turn.
+            answered = False
             for row in reversed(current["entries"]):
                 if row["kind"] == ledger.ENTRY_REDACTED_SUMMARY:
                     continue
+                if row["kind"] == ledger.ENTRY_USER_VISIBLE:
+                    include, answered = answered, False
+                    if not include:
+                        continue
+                else:
+                    answered = True
                 if policy == "continue" and (row["actor_id"] != binding or row["binding_revision"] != binding_revision):
                     continue
-                item = json.dumps({"from": row["source"], "text": row["content"]}, ensure_ascii=False)
+                item = json.dumps({"from": row["source"], "text": public_text(row["content"])}, ensure_ascii=False)
                 if len(item) > budget or len(rows) == 24:
                     break
                 rows.append(item)
@@ -185,5 +194,5 @@ class Conversations:
     def record(self, author: str, text: str, *, binding: str, revision: int, native: bool = False,
                notice: bool = False) -> dict[str, Any]:
         kind = ledger.ENTRY_NATIVE_ANSWER if native else ledger.ENTRY_EXTERNAL_OUTPUT
-        return self._append(ledger.ENTRY_REDACTED_SUMMARY if notice else kind, author, ledger.redact_text(text),
+        return self._append(ledger.ENTRY_REDACTED_SUMMARY if notice else kind, author, public_text(text),
                             binding, revision, secrets.token_hex(16))

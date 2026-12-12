@@ -26,7 +26,7 @@ from threading import Event
 import time
 from typing import Iterator
 
-from .custom_local import check_text, read_record, write_record
+from .custom_local import PRIVATE_CONTENT, check_text, read_record, write_record
 from .repo_lease import RepoLease
 from .thread_context_ledger import redact_text
 from .workflow_companion import CompanionError
@@ -39,10 +39,6 @@ _IGNORED = {"vendor", "target", "node_modules", "dist", "build", "cache", "cache
             "secrets", "credentials", "logs", "keychains", "managed", "codex-home", "private-keys"}
 _SENSITIVE = re.compile(r"(^|[._-])(auth|token|key|passwd|secret|oauth|secrets|credentials|cookies|"
                         r"keychain|session|sessions|private|password|env|apikey|access[-_]?key)([._-]|$)", re.I)
-_PRIVATE = re.compile(r"-----BEGIN [\w ]*PRIVATE KEY|(?:gh[pousr]_|github_pat_)[a-zA-Z0-9_]{15,}|"
-                      r"\bAKIA[A-Z0-9]{16}\b|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|"
-                      r"(?i:[\"']?(?:access_token|refresh_token|client_secret|api[_-]?key|password|private_key|"
-                      r"session_id|authorization|cookie)[\"']?\s*[:=]\s*[\"'][^\"'\s]{4,})")
 _MAX_FILE = 96_000
 _MAX_INPUT = 32_000
 _MAX_FILES = 2_000
@@ -79,7 +75,7 @@ def _error(message="Путь не входит в доступные файлы 
 
 
 def _clean(text: str) -> str:
-    if _PRIVATE.search(text) or "\0" in text:
+    if PRIVATE_CONTENT.search(text) or "\0" in text:
         raise _error("Файл содержит закрытые данные и не будет передан.")
     return check_text(text, _MAX_FILE, empty=True)
 
@@ -140,6 +136,13 @@ class Project:
         if not isinstance(path, str) or not path.startswith("/") or "\0" in path:
             raise _error()
         root = Path(path)
+        # Foundation's standardizedFileURL omits /private on Darwin. Normalize
+        # just the two OS links, never resolve a project or a user-created link.
+        if root.parts[:2] in (("/", "tmp"), ("/", "var")):
+            short = Path("/") / root.parts[1]
+            canonical = Path("/private") / root.parts[1]
+            if short.is_symlink() and short.resolve(strict=True) == canonical and short.lstat().st_uid == 0:
+                root = canonical.joinpath(*root.parts[2:])
         # Reject private and system trees before enumerating or reading any content.
         home = Path(pwd.getpwuid(os.getuid()).pw_dir)
         if (len(root.parts) < 4 or home == root or root in home.parents
@@ -586,5 +589,5 @@ def _run_in_copy(recipe: str, work: Path, mirror: Path, cancel: Event) -> dict:
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
     text = output.decode(errors="replace").replace(str(work), "<копия>")
-    return {"exit": status, "recipe": recipe, "output": redact_text(text) if not _PRIVATE.search(text)
+    return {"exit": status, "recipe": recipe, "output": redact_text(text) if not PRIVATE_CONTENT.search(text)
             else "Вывод скрыт из-за возможных закрытых данных."}

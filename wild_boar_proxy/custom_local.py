@@ -6,10 +6,26 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 from typing import Any
 
 from .workflow_companion import CompanionError, _private_directory, _private_file
+
+# JSON, shell assignments and common credentials missed by plain key=value
+# checks. Drop the whole reply on a match, including multiline key material.
+PRIVATE_CONTENT = re.compile(
+    r"-----BEGIN [\w ]*PRIVATE KEY|(?:gh[pousr]_|github_pat_)[a-zA-Z0-9_]{15,}|"
+    r"\bAKIA[A-Z0-9]{16}\b|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|"
+    r"(?i:[\"']?(?:access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|api[_-]?key|"
+    r"password|private[_-]?key|session[_-]?id|authorization|cookie)[\"']?\s*[:=]\s*"
+    r"(?:[\"'][^\"'\s]{4,}|[A-Za-z0-9.+_~/-]{12,}))"
+)
+
+
+def public_text(text: str) -> str:
+    from .thread_context_ledger import redact_text
+    return "[Скрыто. Обнаружены закрытые данные.]" if PRIVATE_CONTENT.search(text) else redact_text(text)
 
 
 def directory(parent: Path, name: str) -> Path:
@@ -50,6 +66,6 @@ def write_record(path: Path, record: dict[str, Any]) -> None:
 def check_text(value: Any, limit: int = 8000, *, empty: bool = False) -> str:
     from .api_transport_adapter import ApiTransportAdapter
     if (not isinstance(value, str) or len(value) > limit or "\0" in value or (not value.strip() and not empty)
-            or ApiTransportAdapter._contains_secret_shaped_value(value)):
+            or PRIVATE_CONTENT.search(value) or ApiTransportAdapter._contains_secret_shaped_value(value)):
         raise CompanionError("WBP_CUSTOM_PRIVATE", "Проверьте длину текста и уберите ключи или другие секреты.")
     return value

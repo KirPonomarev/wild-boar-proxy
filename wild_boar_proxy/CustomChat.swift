@@ -1,0 +1,624 @@
+// SPDX-FileCopyrightText: 2026 Kirill Ponomarev
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import AppKit
+
+private let providerNames = ["deepseek": "DeepSeek", "kimi": "Kimi", "qwen": "Qwen", "glm": "GLM",
+                             "openrouter": "OpenRouter"]
+
+final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
+    unowned let app: Application
+    let sidebar = Surface(), composer = Surface(), line = NSBox()
+    let logo = label("Codex Custom", 17, .semibold, .labelColor)
+    let create = Click("Новый чат", "new", symbol: "square.and.pencil", flat: true)
+    let folder = Click("Выбрать проект", "chooseProject", symbol: "folder", flat: true)
+    let flow = Click("Цепочки", "sequences", symbol: "arrow.triangle.branch", flat: true)
+    let prefs = Click("Настройки", "settings", symbol: "gearshape", flat: true)
+    let profile = label("", 13, .medium, .labelColor)
+    let protection = label("Изолированный профиль", 11)
+    let search = NSSearchField()
+    let recent = label("Недавние", 12, .medium)
+    let archived = Click("Архив", "archived", flat: true)
+    let threadList = NSScrollView(), threadItems = Surface()
+    let noThreads = wrap("Здесь появятся чаты за последние 7 дней.", 12)
+    var archiveMode = false
+    var drafts: [String: String] = [:]
+    let title = label("Новый чат", 19, .semibold, .labelColor)
+    let rename = Click("", "rename", symbol: "pencil", flat: true)
+    let archive = Click("", "archive", symbol: "archivebox", flat: true)
+    let fork = Click("Ветка", "fork", symbol: "arrow.triangle.branch")
+    let model = popup("model", "Модель Codex")
+    let effort = popup("effort", "Рассуждение")
+    let roles = popup("roles", "Роль участника")
+    let roleLabel = label("Роль", 12, .medium)
+    let custom = entry("instruction", "Напишите роль и ограничения для этого участника")
+    let history = NSTextView(), input = Prompt()
+    lazy var transcript = textArea(history, false, "transcript")
+    lazy var editor = textArea(input, true, "prompt")
+    let empty = label("Что будем создавать?", 28, .medium, .labelColor)
+    let intro = label("", 14)
+    let hint = label("", 12)
+    let placeholder = label("Напишите сообщение…", 16)
+    let quote = Click("Вставить ответ", "quote", symbol: "text.quote")
+    let files = Click("Файлы", "files", symbol: "paperclip")
+    let code = NSButton(checkboxWithTitle: "Правки", target: nil, action: nil)
+    let policy = popup("context", "Какие сообщения передать")
+    let send = Click("Отправить", "send", primary: true)
+    let destination = label("", 13, .medium)
+    let status = label("", 12)
+    let reconnect = Click("Переподключить", "reconnect")
+    var tabs: [Click] = []
+    var data: Packet
+    var project: Packet
+    var saved: Packet
+    var choices: [String: String]
+    var customText: [String: String]
+    var selected = 0, active = 0
+    var visibleRole = ""
+    var historyRecipient = ""
+    var body = "", lastReply = "", warning = ""
+    var activeRows: [NSRange] = []
+    var efforts: [String] = []
+    var lastModel = ""
+    var actors: [Packet] { app.setup.rows("actors") }
+    var primary: Bool { actors.first?.b("primary") == true }
+    var external: [Packet] { actors.filter { !$0.b("primary") } }
+    var options: [Packet] { app.setup.rows("roles") + [["id": "custom", "title": "Своя инструкция"]] }
+    var selectedModel: String {
+        let id = model.indexOfSelectedItem
+        let rows = app.setup.rows("models")
+        return rows.indices.contains(id) ? rows[id].s("id") : app.setup.s("model")
+    }
+    var effortName: String {
+        let i = effort.indexOfSelectedItem
+        return efforts.indices.contains(i) ? efforts[i] : ""
+    }
+    var primaryName: String {
+        if selectedModel == "gpt-6-luna" { return "Luna" }
+        if selectedModel.hasSuffix("-sol") { return "Sol" }
+        return selectedModel.isEmpty ? "Codex" : selectedModel
+    }
+    func actorTitle(_ actor: Packet) -> String {
+        if actor.b("primary") { return primaryName }
+        let alias = actor.s("alias")
+        let name = providerNames[actor.s("provider")] ?? alias
+        return (name.lowercased() == alias.lowercased() ? name : "\(name) · \(alias)") +
+                (actor.s("transport") == "cli" ? " · CLI" : "")
+    }
+    var groups: [[String]] {
+        if !app.setup.b("delegate") { return [] }
+        let names = external.map { $0.s("alias") }
+        return names.map { [$0] } + (names.count > 1 ? [names] : [])
+    }
+    var targets: [String] {
+        let i = active - actors.count
+        return groups.indices.contains(i) ? groups[i] : []
+    }
+    var current: Packet { actors[active < actors.count ? active : 0] }
+    var roleTarget: String { targets.first ?? current.s("alias") }
+    var attached: [String] { project.strings("selected") }
+
+    init(_ host: Application, _ config: Packet) {
+        app = host
+        data = config.p("chat")
+        project = config.p("project")
+        saved = config.p("sequences")
+        choices = config["selected"] as? [String: String] ?? [:]
+        customText = config["custom"] as? [String: String] ?? [:]
+        super.init(frame: .zero)
+        line.boxType = .separator
+        search.placeholderString = "Поиск чатов"
+        search.delegate = self
+        search.identify("search")
+        threadList.documentView = threadItems
+        threadList.hasVerticalScroller = true
+        threadList.drawsBackground = false
+        sidebar.add(logo, create, folder, flow, prefs, profile, protection, search, recent, archived, threadList, noThreads)
+        add(sidebar, title, rename, archive, fork, model, effort, roles, roleLabel, line, transcript, empty, intro, hint,
+            composer, destination, status, reconnect, custom)
+        composer.add(editor, placeholder, files, code, policy, quote, send)
+        profile.stringValue = config.s("label") + (config.s("plan").isEmpty ? "" : "  ·  " + config.s("plan").capitalized)
+        profile.identify("profile")
+        profile.toolTip = profile.stringValue
+        for v in [empty, intro, hint] { v.alignment = .center }
+        intro.stringValue = app.setup.b("delegate") ? "Можно спросить участника напрямую или поручить задачу через Codex." :
+            "Укажите роль и напишите задачу. Проект можно подключить отдельно."
+        hint.stringValue = "Enter отправляет сообщение. Shift + Enter добавляет строку."
+        destination.identify("destination")
+        status.identify("status")
+        archived.alignment = .right
+        archived.contentTintColor = accent
+        fork.toolTip = "Начать ветку от выделенного сообщения или от последнего ответа"
+        rename.toolTip = "Переименовать чат"
+        rename.setAccessibilityLabel("Переименовать")
+        archive.toolTip = "В архив или из архива"
+        archive.setAccessibilityLabel("Изменить архивирование")
+        let models = config.rows("models")
+        model.options(models.map { $0.s("title") })
+        if !models.isEmpty { model.selectItem(at: models.firstIndex { $0.s("id") == config.s("model") } ?? 0) }
+        reconnect.isHidden = true
+        model.isHidden = !primary
+        effort.isHidden = !primary
+        model.target = self
+        model.action = #selector(modelChanged)
+        policy.options(["Только запрос", "Мой диалог", "Общий тред"])
+        policy.target = self
+        policy.action = #selector(choosePolicy)
+        policy.toolTip = "Только запрос, диалог с выбранным участником или видимая история всех участников."
+        roles.options(options.map { $0.s("title") })
+        roles.target = self
+        roles.action = #selector(roleChanged)
+        custom.delegate = self
+        code.identify("code")
+        code.target = self
+        code.action = #selector(toggleCode)
+        code.toolTip = "Получить и проверить предложение по коду до применения"
+        input.delegate = self
+        input.submit = { [weak self] in self?.submit() }
+        send.bind { [weak self] in self?.submit() }
+        create.bind { [weak self] in self?.openThread("") }
+        folder.bind { [weak self] in self?.chooseFolder() }
+        prefs.bind { [weak self] in self?.app.preferences() }
+        quote.bind { [weak self] in self?.insertReply() }
+        files.bind { [weak self] in self?.openFiles() }
+        flow.bind { [weak self] in self?.app.workflows() }
+        fork.bind { [weak self] in self?.branch() }
+        archive.bind { [weak self] in self?.toggleArchive() }
+        archived.bind { [weak self] in self?.toggleList() }
+        rename.bind { [weak self] in self?.renameChat() }
+        reconnect.bind { [weak self] in self?.app.request(["action": "reconnect"]) }
+        for i in 0..<(actors.count + groups.count) {
+            let item = Click("", "tab-\(i)", flat: true)
+            item.alignment = .center
+            item.bind { [weak self] in self?.choose(i) }
+            item.font = .systemFont(ofSize: 13, weight: .medium)
+            tabs.append(item)
+            addSubview(item)
+        }
+        refresh()
+        restartTranscript()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        let w = bounds.width, h = bounds.height
+        let sw: CGFloat = w > 1120 ? 232 : 208
+        let x = sw + 24, width = max(600, w - x - 24)
+        fill(.textBackgroundColor)
+        sidebar.rect(0, 0, sw, h)
+        sidebar.fill(sidebarColor)
+        logo.rect(21, 21, sw - 36, 24)
+        create.rect(19, 62, sw - 32, 28)
+        folder.rect(19, 97, sw - 32, 28)
+        flow.rect(19, 132, sw - 32, 28)
+        search.rect(14, 179, sw - 28, 27)
+        recent.rect(19, 220, sw - 98, 21)
+        archived.rect(sw - 80, 217, 61, 24)
+        threadList.rect(8, 245, sw - 16, h - 364)
+        noThreads.rect(19, 252, sw - 38, 60)
+        layoutThreads()
+        profile.rect(19, h - 102, sw - 36, 19)
+        protection.rect(19, h - 79, sw - 36, 17)
+        prefs.rect(19, h - 49, sw - 32, 27)
+        let modelWidth: CGFloat = primary ? 320 : 0
+        let labelWidth = (title.stringValue as NSString).size(withAttributes: [.font: title.font!]).width
+        let caption = min(width - modelWidth - 153, ceil(labelWidth) + 12)
+        title.rect(x, 20, caption, 27)
+        rename.rect(x + caption + 9, 21, 24, 24)
+        archive.rect(x + caption + 38, 21, 24, 24)
+        fork.rect(x + caption + 66, 17, 81, 32)
+        model.rect(w - 339, 17, 174, 32)
+        effort.rect(w - 162, 17, 143, 32)
+        let maxTabs = width - 193
+        let gap: CGFloat = tabs.count > 4 ? 3 : 7
+        let count = CGFloat(max(1, tabs.count))
+        let tabWidth = min(170, (maxTabs - gap * (count - 1)) / count)
+        for (i, tab) in tabs.enumerated() {
+            tab.rect(x + (tabWidth + gap) * CGFloat(i), 65, tabWidth, 32)
+            tab.fill(i == active ? accent.withAlphaComponent(0.13) : sidebarColor, radius: 8)
+            tab.contentTintColor = i == active ? accent : .secondaryLabelColor
+        }
+        roleLabel.rect(w - 207, 72, 38, 20)
+        roles.rect(w - 171, 65, 153, 32)
+        let y: CGFloat = custom.isHidden ? 113 : 157
+        custom.rect(x, 111, width, 29)
+        line.rect(x, y, width, 1)
+        let mid = (h - 221 - y) * 0.46 + y
+        transcript.rect(x, y + 8, width, h - y - 215)
+        empty.rect(x, mid - 37, width, 43)
+        intro.rect(x, mid + 13, width, 26)
+        hint.rect(x, mid + 47, width, 22)
+        status.rect(x + 5, h - 201, width - (reconnect.isHidden ? 10 : 169), 23)
+        reconnect.rect(w - 182, h - 208, 164, 31)
+        composer.rect(x, h - 176, width, 124)
+        composer.fill(.controlBackgroundColor, radius: 19, stroke: .separatorColor)
+        editor.rect(8, 6, width - 16, 68)
+        placeholder.rect(21, 14, width - 42, 30)
+        files.rect(11, 80, 133, 33)
+        code.rect(150, 84, 83, 24)
+        policy.rect(234, 80, 146, 33)
+        quote.rect(384, 80, 153, 33)
+        send.rect(width - 160, 80, 150, 33)
+        destination.rect(x + 5, h - 38, width - 10, 23)
+    }
+
+    func layoutThreads() {
+        let w = max(1, threadList.contentSize.width)
+        threadItems.rect(0, 0, w, max(1, CGFloat(threadItems.subviews.count) * 36 + 2))
+        for (i, button) in threadItems.subviews.enumerated() {
+            button.rect(0, CGFloat(i) * 36, w, 33)
+            let current = button.identifier?.rawValue == data.s("thread")
+            button.fill(current ? accent.withAlphaComponent(0.11) : .clear, radius: 7)
+        }
+    }
+
+    func updateThreads() {
+        let q = search.stringValue.clean.lowercased()
+        let all = data.rows("threads")
+        let rows = all.filter { $0.b("archived") == archiveMode && (q.isEmpty || $0.s("title").lowercased().contains(q)) }
+        recent.stringValue = archiveMode ? "Архив" : "Недавние"
+        archived.title = archiveMode ? "Назад" : "Архив"
+        noThreads.isHidden = !rows.isEmpty
+        noThreads.stringValue = !q.isEmpty ? "Чаты не найдены." :
+            archiveMode ? "В архиве пока пусто." : "Здесь появятся чаты за последние 7 дней."
+        threadItems.subviews.forEach { $0.removeFromSuperview() }
+        for (index, row) in rows.enumerated() {
+            let id = row.s("id")
+            let button = Click("  " + row.s("title"), "thread-\(index)", flat: true)
+            button.identifier = NSUserInterfaceItemIdentifier(rawValue: id)
+            button.toolTip = row.s("title")
+            button.bind { [weak self] in self?.openThread(id) }
+            threadItems.addSubview(button)
+        }
+        let current = all.first { $0.s("id") == data.s("thread") }
+        title.stringValue = current?.s("title") ?? "Новый чат"
+        title.toolTip = title.stringValue
+        archive.title = ""
+        archive.image = NSImage(systemSymbolName: current?.b("archived") == true ? "tray.and.arrow.up" : "archivebox",
+                                accessibilityDescription: nil)
+        for v in [archive, rename, fork] { v.isHidden = current == nil }
+        layoutThreads()
+        needsLayout = true
+    }
+
+    func openThread(_ id: String) {
+        guard !app.busyNow else { return }
+        drafts[data.s("thread")] = input.string
+        app.request(["action": "openThread", "id": id])
+    }
+    func branch() {
+        let selection = history.selectedRange()
+        let rows = data.rows("messages")
+        guard !rows.isEmpty else { return }
+        let i = selection.length > 0 ? activeRows.firstIndex(where: { NSLocationInRange(selection.location, $0) }) : nil
+        let row = rows[i ?? (rows.count - 1)]
+        app.request(["action": "fork", "thread": data.s("thread"), "revision": data.n("revision"), "id": row.s("id")])
+    }
+    func toggleList() { archiveMode.toggle(); updateThreads() }
+    func toggleArchive() {
+        guard let row = data.rows("threads").first(where: { $0.s("id") == data.s("thread") }) else { return }
+        app.request(["action": "archive", "id": row.s("id"), "archived": !row.b("archived")])
+    }
+    func renameChat() {
+        let dialog = NSAlert()
+        dialog.messageText = "Название чата"
+        let field = entry("threadName", "До 76 символов")
+        field.rect(0, 0, 345, 27)
+        field.stringValue = title.stringValue
+        dialog.accessoryView = field
+        dialog.window.initialFirstResponder = field
+        dialog.addButton(withTitle: "Сохранить")
+        dialog.addButton(withTitle: "Отмена")
+        guard dialog.runModal() == .alertFirstButtonReturn, !field.stringValue.clean.isEmpty else { return }
+        app.request(["action": "rename", "id": data.s("thread"), "title": field.stringValue.clean])
+    }
+    func chooseFolder() {
+        guard !app.busyNow else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Проект Codex Custom"
+        panel.message = "Выберите папку. Какие файлы передать модели, вы решите отдельно."
+        panel.prompt = "Выбрать проект"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        panel.resolvesAliases = false
+        panel.beginSheetModal(for: app.window) { [weak self] response in
+            guard let self, response == .OK, let url = panel.url else { return }
+            self.app.request(["action": "project", "path": url.standardizedFileURL.path])
+        }
+    }
+    func openFiles() {
+        if project.isEmpty { chooseFolder() }
+        else { app.showFiles(project.s("change").isEmpty ? "" : "diff") }
+    }
+
+    @objc func modelChanged() {
+        if policy.indexOfSelectedItem == 2 { policy.selectItem(at: 0) }
+        refresh()
+    }
+    @objc func toggleCode() {
+        if code.state == .on && project.isEmpty { code.state = .off; chooseFolder() }
+        refresh()
+    }
+    @objc func choosePolicy() {
+        historyRecipient = current.s("alias") + "/" + targets.joined(separator: "/")
+        if policy.indexOfSelectedItem == 2 && !app.confirm("Передать общую историю?",
+            "Только для следующего запроса. До 24 последних сообщений, включая ответы других участников, будут доступны выбранному адресату.",
+            "Разрешить") { policy.selectItem(at: 0) }
+        refresh()
+    }
+    @objc func roleChanged() {
+        if options.indices.contains(roles.indexOfSelectedItem) {
+            let item = options[roles.indexOfSelectedItem]
+            choices[roleTarget] = item.s("id")
+            refresh()
+            if !custom.isHidden { window?.makeFirstResponder(custom) }
+        }
+    }
+    func textDidChange(_ notification: Notification) { refresh() }
+    func controlTextDidChange(_ notification: Notification) {
+        if notification.object as? NSTextField === custom {
+            customText[visibleRole] = custom.stringValue
+            refresh()
+        } else { updateThreads() }
+    }
+    func choose(_ index: Int) {
+        guard !app.busyNow else { return }
+        if selected != index && policy.indexOfSelectedItem == 2 { policy.selectItem(at: 0) }
+        selected = index
+        refresh()
+        window?.makeFirstResponder(input)
+    }
+    func names(_ a: Packet) -> [String] {
+        let extra = a.b("primary") ? [primaryName] + (primaryName == "Luna" ? ["луна"] : []) :
+            [a.s("provider")] + (a.s("provider") == "deepseek" ? ["дипсик", "дипсика", "дипсику", "дип", "дипа", "дипу"] : [])
+        return (a.strings("aliases") + extra).map { $0.lowercased() }
+    }
+    func route() {
+        body = input.string.clean
+        active = selected
+        warning = ""
+        let parts = body.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        if parts.count == 2 {
+            let prefix = String(parts[0]).clean.lowercased()
+            let matches = actors.indices.filter { names(actors[$0]).contains(prefix) }
+            if matches.count == 1 {
+                active = matches[0]
+                body = String(parts[1]).clean
+            } else if matches.count > 1 || prefix.range(of: #"^(?:[a-z][\w-]*|agent +\d+|\d+)$"#,
+                                                        options: .regularExpression) != nil {
+                warning = "Имя в сообщении не совпадает с адресатом. Запрос не отправлен."
+                return
+            }
+        }
+        let directive = #"^(?:(?:луна|luna|sol|codex)[, ]+)?(?:забрифуй|поручи|спроси|попроси|передай|делегируй|ask|brief|delegate)\s+(?:у\s+)?"#
+        if !targets.isEmpty || !current.b("primary") || choices[current.s("alias")] != "orchestrator" { return }
+        if let match = body.range(of: directive, options: [.regularExpression, .caseInsensitive]) {
+            let rest = String(body[match.upperBound...]).lowercased()
+            let matches = external.indices.filter { i in names(external[i]).contains { alias in
+                rest.hasPrefix(alias) && (rest.count == alias.count || rest.dropFirst(alias.count).first?.isLetter != true)
+            } }
+            if matches.count == 1 && app.setup.b("delegate") {
+                active = actors.count + matches[0]
+            } else if !matches.isEmpty || rest.range(of: #"^(deepseek|дип|kimi|glm|qwen|openrouter|dip|agent )"#,
+                                                    options: .regularExpression) != nil {
+                warning = "Нет однозначного исполнителя. Проверьте подключения и выберите вкладку."
+            }
+        }
+    }
+
+    func refresh() {
+        guard !actors.isEmpty else { return }
+        if lastModel != selectedModel {
+            lastModel = selectedModel
+            let row = app.setup.rows("models").first(where: { $0.s("id") == selectedModel })
+            efforts = [""] + (row?.strings("efforts") ?? [])
+            let labels = ["": "По умолчанию", "minimal": "Минимум", "none": "Без анализа", "low": "Лёгкое",
+                          "medium": "Среднее", "high": "Высокое", "xhigh": "Максимум"]
+            effort.options(efforts.map { labels[$0] ?? $0 }, value: "По умолчанию")
+        }
+        route()
+        if policy.indexOfSelectedItem == 2 && historyRecipient != current.s("alias") + "/" + targets.joined(separator: "/") {
+            policy.selectItem(at: 0)
+        }
+        let busy = app.busyNow
+        placeholder.isHidden = !input.string.isEmpty
+        let multi = !targets.isEmpty
+        for (i, tab) in tabs.enumerated() {
+            let caption: String
+            if i < actors.count {
+                caption = tabs.count > 4 && !actors[i].b("primary") ? actors[i].s("alias") : actorTitle(actors[i])
+            } else {
+                let t = groups[i - actors.count]
+                caption = t.count == 1 ? "\(primaryName) + \(t[0])" : "Команда"
+            }
+            tab.title = caption
+            tab.toolTip = i < actors.count ? actorTitle(actors[i]) : groups[i - actors.count].joined(separator: " → ")
+            tab.setAccessibilityLabel(caption)
+            tab.isEnabled = !busy
+        }
+        roleLabel.stringValue = "Роль"
+        roles.toolTip = "Роль участника " + roleTarget
+        let role = choices[roleTarget] ?? ""
+        roles.selectItem(at: options.firstIndex { $0.s("id") == role } ?? 0)
+        if visibleRole != roleTarget {
+            visibleRole = roleTarget
+            custom.stringValue = customText[visibleRole] ?? ""
+        }
+        custom.isHidden = role != "custom"
+        if !custom.isHidden && custom.stringValue.clean.isEmpty { warning = "Укажите свою инструкцию для \(visibleRole)." }
+        code.isEnabled = !busy && !multi && project.s("change").isEmpty
+        if !code.isEnabled && !busy { code.state = .off }
+        if multi && !attached.isEmpty { warning = "Снимите выбор файлов перед делегированием." }
+        if input.string.unicodeScalars.count > 8000 { warning = "Сократите запрос до 8 000 символов." }
+        if !project.s("change").isEmpty { files.title = "Изменения" }
+        else { files.title = attached.isEmpty ? "Файлы" : "Файлы · \(attached.count)" }
+        folder.title = project.isEmpty ? "Выбрать проект" : project.s("project")
+        folder.toolTip = project.isEmpty ? "Открыть папку" : "Сменить проект · " + project.s("project")
+        let canStop = ["send", "sequence", "check"].contains(app.busy)
+        let ready = !body.isEmpty && warning.isEmpty
+        send.isEnabled = busy ? canStop : ready
+        send.emphasize(busy ? (canStop ? "Остановить" : "Ожидаю…") :
+            multi ? (targets.count == 1 ? "Поручить \(targets[0])" : "Запустить") :
+            code.state == .on ? "Предложить" : "Отправить")
+        input.isEditable = !busy
+        for control in [create, folder, flow, prefs, rename, archive, fork, roles, custom, files, model,
+                        effort, quote, policy, reconnect] as [NSControl] { control.isEnabled = !busy }
+        quote.isHidden = lastReply.isEmpty
+        let target = actorTitle(current)
+        if multi {
+            let route = [primaryName] + targets.compactMap { name in
+                external.first { $0.s("alias") == name }.map { actorTitle($0) }
+            } + [primaryName]
+            let count = targets.count == 1 ? "1 платный запрос" : "\(targets.count) платных запроса"
+            destination.stringValue = route.joined(separator: "  →  ") + "   ·   " + count
+        } else {
+            let privacy = policy.indexOfSelectedItem == 0 ? "без истории" :
+                policy.indexOfSelectedItem == 1 ? "история этого участника" : "общая история"
+            destination.stringValue = target + (current.b("primary") ? "" : "   ·   1 платный запрос") + "   ·   " + privacy +
+                (attached.isEmpty ? "" : "   ·   файлов \(attached.count)")
+        }
+        destination.toolTip = destination.stringValue
+        destination.textColor = multi ? accent : .secondaryLabelColor
+        if busy { setStatus(app.busy == "send" ? "Жду ответ…" : "Выполняю…") }
+        else if !warning.isEmpty { setStatus(warning, error: true) }
+        else if !reconnect.isHidden && status.textColor == .systemRed { }
+        else if !project.s("change").isEmpty { setStatus("Правки готовы к просмотру. Исходные файлы ещё не изменены.") }
+        else if !attached.isEmpty { setStatus("К сообщению будут приложены выбранные файлы.") }
+        else { setStatus("") }
+        needsLayout = true
+    }
+
+    func setStatus(_ text: String, error: Bool = false) {
+        status.stringValue = text
+        status.toolTip = text
+        status.textColor = error ? .systemRed : .secondaryLabelColor
+    }
+    func restartTranscript() {
+        history.textStorage?.setAttributedString(NSAttributedString(string: ""))
+        lastReply = ""
+        activeRows = []
+        let rows = data.rows("messages")
+        for v in [empty, intro, hint] { v.isHidden = !rows.isEmpty }
+        for row in rows { append(row, scroll: false) }
+        updateThreads()
+        history.scrollToEndOfDocument(nil)
+        quote.isHidden = lastReply.isEmpty
+    }
+    func append(_ row: Packet, scroll: Bool = true) {
+        for v in [empty, intro, hint] { v.isHidden = true }
+        let text = row.s("text")
+        let author = row.s("author")
+        let color: NSColor = row.b("notice") ? .systemRed : row.b("user") ? .secondaryLabelColor :
+            author.hasPrefix(primaryName) ? accent : .systemIndigo
+        if !row.b("user"), !row.b("notice") { lastReply = text }
+        let rangeStart = history.textStorage?.length ?? 0
+        let head = NSMutableParagraphStyle()
+        head.paragraphSpacing = 5
+        let block = NSMutableAttributedString(string: author + "\n", attributes: [
+            .font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: color, .paragraphStyle: head])
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 3
+        style.paragraphSpacing = 5
+        var inCode = false
+        for line in text.components(separatedBy: "\n") {
+            if line.hasPrefix("```") { inCode.toggle() }
+            let mono = inCode || line.hasPrefix("```")
+            let font = mono ? NSFont.monospacedSystemFont(ofSize: 13, weight: .regular) :
+                NSFont.systemFont(ofSize: 15, weight: line.hasPrefix("#") ? .semibold : .regular)
+            block.append(NSAttributedString(string: line + "\n", attributes: [
+                .font: font, .foregroundColor: NSColor.textColor, .paragraphStyle: style]))
+        }
+        block.append(NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: 10)]))
+        history.textStorage?.append(block)
+        activeRows.append(NSRange(location: rangeStart, length: block.length))
+        if scroll { history.scrollToEndOfDocument(nil) }
+    }
+    func insertReply() {
+        guard !app.busyNow else { return }
+        let selected = history.selectedRange()
+        let value = selected.length == 0 ? lastReply : (history.string as NSString).substring(with: selected)
+        guard !value.isEmpty else { return }
+        let quote = value.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n")
+        input.string = input.string + (input.string.isEmpty ? "" : "\n") + quote
+        refresh()
+        window?.makeFirstResponder(input)
+        input.setSelectedRange(NSRange(location: (input.string as NSString).length, length: 0))
+    }
+    func choice(_ name: String) -> Any {
+        if choices[name] == "custom" { return ["custom": customText[name] ?? ""] }
+        return choices[name] ?? ""
+    }
+    func turn() -> Packet {
+        ["request": UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+         "thread": data.s("thread"), "revision": data.n("revision"), "model": selectedModel, "effort": effortName]
+    }
+    func submit() {
+        if app.busyNow { app.stop(); return }
+        refresh()
+        guard send.isEnabled else { NSSound.beep(); return }
+        var values: Packet = [:]
+        for actor in actors {
+            let name = actor.s("alias")
+            if choices[name] == "custom", (customText[name] ?? "").clean.isEmpty {
+                setStatus("Заполните инструкцию для \(name) или выберите готовую роль.", error: true)
+                return
+            }
+            values[name] = choice(name)
+        }
+        if !attached.isEmpty && !current.b("primary") &&
+            !app.confirm("Передать файлы участнику \(actorTitle(current))?",
+                         "Провайдер получит текст этих файлов.\n" + attached.joined(separator: "\n"), "Передать") {
+            return
+        }
+        var packet = turn()
+        packet["action"] = "send"
+        packet["alias"] = current.s("alias")
+        packet["choices"] = values
+        packet["targets"] = targets
+        packet["text"] = body
+        packet["coding"] = code.state == .on
+        packet["policy"] = ["fresh", "continue", "shared"][max(policy.indexOfSelectedItem, 0)]
+        if policy.indexOfSelectedItem == 2 { policy.selectItem(at: 0) }
+        packet["attachments"] = attached
+        app.request(packet)
+    }
+    func receive(_ reply: Packet) {
+        let action = reply.s("action")
+        let success = reply.s("status") == "ok"
+        if let latest = reply["chat"] as? Packet {
+            if latest.s("thread") != data.s("thread") {
+                input.undoManager?.removeAllActions()
+                input.string = drafts[latest.s("thread")] ?? ""
+                policy.selectItem(at: 0)
+                selected = 0
+                code.state = .off
+            }
+            data = latest
+            restartTranscript()
+        }
+        if let value = reply["project"] as? Packet { project = value }
+        if let list = reply["sequences"] as? Packet { saved = list }
+        if action == "send" && success {
+            input.string = ""
+            input.undoManager?.removeAllActions()
+            if !project.s("change").isEmpty { code.state = .off }
+        }
+        reconnect.isHidden = success || !["send", "sequence"].contains(action)
+        refresh()
+        if !success {
+            let message = reply.s("human_message")
+            setStatus(message, error: true)
+            if ["send", "sequence"].contains(action) {
+                append(["author": "Ошибка", "text": message, "notice": true])
+            }
+            return
+        }
+        if action == "project" && app.files == nil { app.showFiles() }
+        if action == "send" && !project.s("change").isEmpty { app.showFiles("diff") }
+        if action == "fork" { policy.selectItem(at: 1); refresh() }
+        if action == "send" && app.page === self { window?.makeFirstResponder(input) }
+    }
+}

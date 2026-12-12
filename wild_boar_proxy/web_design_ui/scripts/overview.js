@@ -943,7 +943,9 @@ function updateChatMode() {
     row.hidden = !actors.some(actor => actor.alias === row.dataset.alias);
   }
   const api = mode !== "chatgpt_only";
-  const allowed = (!api || (chatApiReady !== false && chatProfile?.live_admitted && actors.some(a => !a.primary)))
+  const ready = !chatProfile?.desktop_settings || actors.filter(a => !a.primary).every(actor =>
+    chatProfile.connections?.some(item => item.alias === actor.alias && item.provider === actor.provider && item.ready));
+  const allowed = (!api || (ready && chatApiReady !== false && chatProfile?.live_admitted && actors.some(a => !a.primary)))
     && (mode === "api_only" || actors.some(a => a.primary));
   for (const id of ["startChat", "workflowOpenCompanion"]) {
     const btn = document.getElementById(id);
@@ -951,7 +953,7 @@ function updateChatMode() {
     btn.textContent = openingCustom ? "Запускаю…" : "Открыть Codex Custom";
   }
   text("chatHint", !allowed ? "Проверьте подключения или выберите другой режим."
-    : [mode !== "api_only" ? "Вход Free проверяется при открытии." : "",
+    : [mode !== "api_only" ? "Выбранный профиль проверяется при открытии." : "",
       api ? "Запросы к API оплачиваются по тарифу провайдера." : "",
       mode === "chatgpt_plus_api" && actors.some(a => a.alias === "DIP" && a.provider === "deepseek")
         ? "В Codex Custom выберите «Luna + DIP», чтобы поручить задачу DeepSeek." : ""].filter(Boolean).join(" "));
@@ -963,7 +965,14 @@ function configureChat(profile) {
   if (!workflowDesktopRelease()) return;
   const settings = document.getElementById("chatSettings");
   if (!settings) return;
+  if (chatProfile?.label !== profile?.label) chatRoles.clear();
   chatProfile = profile;
+  const customRows = document.getElementById("customRosterRows");
+  customRows.replaceChildren();
+  document.getElementById("customRoster").hidden = profile?.desktop_settings !== true;
+  for (const id of ["customPreferences", "originalControl"]) {
+    document.getElementById(id).hidden = profile?.desktop_settings !== true;
+  }
   const start = document.getElementById("startChat");
   const bar = document.getElementById("workflowCompanionBar");
   settings.hidden = start.hidden = bar.hidden = !profile;
@@ -979,6 +988,9 @@ function configureChat(profile) {
   }
   document.title = "Wild Boar Proxy";
   const mode = document.getElementById("chatMode");
+  const cli = profile.actors.some(actor => actor.transport === "cli");
+  mode.options[0].text = cli ? "Codex + агенты" : "Codex + API";
+  mode.options[2].text = cli ? "Только агенты" : "Только API";
   if (!profile.actors.length) connections.textContent = "Проверьте реестр участников, затем нажмите «Обновить».";
   for (const actor of profile.actors) {
     const row = document.createElement("div");
@@ -991,7 +1003,28 @@ function configureChat(profile) {
     aliases.textContent = actor.aliases.slice(1).join(" · ");
     title.append(name, aliases);
     const provider = document.createElement("strong");
-    provider.textContent = actor.primary ? profile.label : (actor.provider === "deepseek" ? "DeepSeek" : actor.provider);
+    const names = { deepseek: "DeepSeek", kimi: "Kimi", qwen: "Qwen", glm: "GLM", openrouter: "OpenRouter" };
+    provider.textContent = actor.primary ? profile.label : (names[actor.provider] || actor.provider) +
+      (actor.transport === "cli" ? " · CLI" : "");
+    if (profile.desktop_settings && !actor.primary) {
+      const connection = profile.connections?.find(item =>
+        item.alias === actor.alias && item.provider === actor.provider);
+      const labels = {
+        configured: "Ключ сохранён", key_missing: "Нет ключа", disabled: "Маршрут отключён",
+        cli_ready: "CLI подключён", cli_unavailable: "CLI недоступен"
+      };
+      const state = labels[connection?.state] || "Проверьте настройки";
+      const detail = document.createElement("span");
+      detail.className = "secondary";
+      detail.textContent = connection?.transport === "api" ? connection.model + " · " + state : state;
+      provider.append(detail);
+      const line = document.createElement("div");
+      line.className = "launch-row";
+      const title = document.createElement("strong");
+      title.textContent = actor.alias + " · " + (names[actor.provider] || actor.provider);
+      line.append(title, detail.cloneNode(true));
+      customRows.append(line);
+    }
     row.append(title, provider);
     connections.append(row);
 
@@ -1029,6 +1062,25 @@ function configureChat(profile) {
 }
 
 
+
+async function desktopControl(button, action, output) {
+  if (!chatProfile?.desktop_settings || openingCustom || button.disabled) return;
+  button.disabled = true;
+  text(output, action === "open_custom_settings" ? "Открываю настройки…" : "Проверяю на временных файлах…");
+  try {
+    const response = await fetch("api/action", {
+      method: "POST", cache: "no-store",
+      headers: webPostHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ ui_action: action })
+    });
+    const packet = await response.json();
+    const success = response.ok && packet.status === "ok";
+    text(output, success && packet.window > 0 ? "Настройки открыты в Codex Custom." :
+      packet.human_message || "Проверка не подтверждена.");
+  } catch {
+    text(output, "Панель не ответила. Проверьте статус WBP.");
+  } finally { button.disabled = false; }
+}
 
 async function openWorkflowCompanion() {
   if (!chatProfile || openingCustom) return;
@@ -18515,6 +18567,17 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
   document.getElementById("workflowRun")?.addEventListener("click", () => runWorkflowControl());
   document.getElementById("startChat")?.addEventListener("click", openWorkflowCompanion);
+  document.getElementById("customPreferences")?.addEventListener("click", event =>
+    desktopControl(event.currentTarget, "open_custom_settings", "startChatStatus"));
+  document.getElementById("manageCustomRoster")?.addEventListener("click", event =>
+    desktopControl(event.currentTarget, "open_custom_settings", "customRosterStatus"));
+  document.getElementById("originalCheck")?.addEventListener("click", event =>
+    desktopControl(event.currentTarget, "rehearse_original", "originalResult"));
+  window.addEventListener("focus", () => {
+    if (chatProfile?.desktop_settings && !openingCustom && ["quick-start", "api-connections"].includes(currentScreen())) {
+      refreshCurrentSource();
+    }
+  });
   document.getElementById("workflowOpenCompanion")?.addEventListener("click", openWorkflowCompanion);
   document.getElementById("workflowsScreen")?.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {

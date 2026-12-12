@@ -7361,6 +7361,7 @@ def _run_package_launchable_verify_impl(
         )
     violating_entries: list[str] = []
     from .custom_client import HELPER, HELPER_FILES, verify_helper
+    from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
 
     native = metadata.get("workflow_release") is True and (artifact_path / HELPER).exists()
     if native:
@@ -7371,7 +7372,8 @@ def _run_package_launchable_verify_impl(
                 violating_entries.append("Codex Custom incomplete")
         except (OSError, subprocess.SubprocessError):
             violating_entries.append("Codex Custom signature")
-    elif metadata.get("workflow_release") is True and metadata.get("version") == "0.3.8" and sys.platform == "darwin":
+    elif (metadata.get("workflow_release") is True and sys.platform == "darwin"
+          and metadata.get("version") in {"0.3.8", WORKFLOW_DESKTOP_RELEASE_VERSION}):
         violating_entries.append("Codex Custom missing")
     for file_path in list_launchable_package_entries(artifact_path):
         relative_path = file_path.relative_to(artifact_path)

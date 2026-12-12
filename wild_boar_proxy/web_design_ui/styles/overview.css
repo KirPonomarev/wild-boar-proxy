@@ -9040,7 +9040,7 @@ button:disabled {
 }
 .desktop[data-workflow-release] .window::after { display: none; }
 .desktop[data-workflow-release] .window::before {
-  content: "WBP  /  LOCAL DESKTOP  0.3.8";
+  content: "WBP  /  LOCAL DESKTOP  0.4.0";
   position: absolute;
   inset: 0 0 auto;
   height: 30px;
@@ -9107,6 +9107,10 @@ button:disabled {
   border-bottom: 1px solid var(--border);
 }
 .launch-row .secondary { display: block; font-size: 12px; }
+.launch-row strong .secondary { margin-top: 3px; font-weight: 400; }
+#customRoster .launch-row > span { overflow-wrap: anywhere; }
+#customRoster p { margin: 16px 0 0; line-height: 1.5; }
+#customRoster .launch-tools { margin-top: 14px; justify-content: flex-start; }
 .launch-row strong { font-weight: 600; overflow-wrap: anywhere; }
 .launch-desk select, .launch-desk textarea {
   font: 500 15px/20px var(--font-ui);
@@ -9124,6 +9128,14 @@ button:disabled {
 .launch-tools a, .launch-tools .launch-link { font-size: 14px; color: var(--blue); text-underline-offset: 4px; text-decoration: underline; }
 .launch-check { border-top: 1px solid var(--border); padding-top: clamp(18px, 3vh, 30px); }
 .launch-check p { max-width: 830px; line-height: 1.55; margin: 8px 0; }
+#originalControl:not([hidden]) {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px;
+  padding: 14px 0 0; margin-top: 16px; border-top: 1px solid var(--border);
+  font-size: 13px; color: var(--secondary);
+}
+#originalCheck { font: inherit; color: var(--blue); cursor: pointer; border: 0; padding: 0;
+  background: transparent; text-decoration: underline; text-underline-offset: 3px; }
+#originalResult:not(:empty) { flex: 1 1 100%; max-width: 75ch; line-height: 1.45; }
 #startChatStatus { min-height: 20px; margin-top: 10px; text-align: right; }
 .desktop[data-workflow-release][data-screen="quick-start"] #startChat { height: 46px; padding-inline: 22px; font-size: 15px; }
 .workflow-answer { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); padding-block: 8px; }

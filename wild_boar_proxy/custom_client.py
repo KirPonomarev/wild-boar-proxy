@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import plistlib
 import select
@@ -12,11 +13,12 @@ import tempfile
 from threading import Lock, Thread
 from typing import Any
 
-from .workflow_companion import WorkflowCompanion, _blocked
+from .workflow_companion import CompanionError, WorkflowCompanion, _blocked
 
 HELPER = Path("Contents/Helpers/Codex Custom.app")
 CLIENT = Path("Contents/MacOS/CodexCustom")
 CLIENT_ID = "com.kirponomarev.wildboarproxy.custom"
+_GRANTS = {"com.apple.security.app-sandbox": True, "com.apple.security.files.user-selected.read-only": True}
 HELPER_FILES = {HELPER / CLIENT, HELPER / "Contents/Info.plist", HELPER / "Contents/_CodeSignature/CodeResources"}
 
 # Also used by the standalone workflow editor. Parity is enforced in test_web_workflow_ui.
@@ -52,13 +54,16 @@ def build_helper(artifact: Path, version: str) -> None:
         "NSHighResolutionCapable": True, "NSPrincipalClass": "NSApplication",
         "NSQuitAlwaysKeepsWindows": False,
     }))
-    source = artifact / "Contents/Resources/app/wild_boar_proxy/CodexCustom.swift"
+    source = artifact / "Contents/Resources/app/wild_boar_proxy"
+    files = [source / name for name in ("CodexCustom.swift", "CustomSettings.swift", "CustomFiles.swift",
+                                          "CustomSequences.swift", "CustomChat.swift")]
     try:
-        subprocess.run(["/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-O", str(source), "-o", str(target)],
+        subprocess.run(["/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-parse-as-library", "-O",
+                        *map(str, files), "-o", str(target)],
                        check=True, timeout=120)
         with tempfile.TemporaryDirectory() as tmp:
             grants = Path(tmp) / "grants.plist"
-            grants.write_bytes(plistlib.dumps({"com.apple.security.app-sandbox": True}))
+            grants.write_bytes(plistlib.dumps(_GRANTS))
             subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none",
                             "--entitlements", str(grants), str(bundle)], check=True, timeout=20)
         verify_helper(bundle)
@@ -76,7 +81,7 @@ def verify_helper(bundle: Path) -> None:
         ["/usr/bin/codesign", "--display", "--xml", "--entitlements", "-", str(bundle)],
         stderr=subprocess.DEVNULL, timeout=10,
     )
-    if plistlib.loads(grants) != {"com.apple.security.app-sandbox": True}:
+    if plistlib.loads(grants) != _GRANTS:
         raise OSError("Invalid client sandbox")
 
 
@@ -97,6 +102,7 @@ def _stop(child: subprocess.Popen) -> None:
 
 def _options(actors: list, choices: dict) -> dict:
     from .api_transport_adapter import ApiTransportAdapter
+    from .custom_local import PRIVATE_CONTENT
 
     if not isinstance(choices, dict) or set(choices) != {a["alias"] for a in actors}:
         raise ValueError
@@ -104,6 +110,7 @@ def _options(actors: list, choices: dict) -> dict:
         if not isinstance(choice, str):
             if (not isinstance(choice, dict) or set(choice) != {"custom"} or not isinstance(choice["custom"], str)
                     or not choice["custom"].strip() or len(choice["custom"]) > 4096
+                    or PRIVATE_CONTENT.search(choice["custom"])
                     or ApiTransportAdapter._contains_secret_shaped_value(choice["custom"])):
                 raise ValueError
         elif choice not in ROLES:
@@ -131,17 +138,37 @@ class NativeClient:
         self.process = None
         self.configuration = None
         self.window = None
+        self.output_lock = Lock()
+        self.workspace = None
+
+    def label(self) -> str:
+        if self.companion.custom is True:
+            from .custom_profiles import Profiles
+            try:
+                return Profiles(self.companion).active().label
+            except Exception:
+                return "Проверьте профиль"
+        return self.companion.label
+
+    def _emit(self, child, data):
+        with self.output_lock:
+            _send(child, data)
 
     def launch(self, mode: str, choices: dict) -> dict:
         if not self.lock.acquire(blocking=False):
             return _blocked("WBP_CUSTOM_BUSY", "Дождитесь открытия Codex Custom.")
         try:
             if self.process is not None:
+                if mode == "settings" and self.workspace and self.process.poll() is None:
+                    self._emit(self.process, {"event": "settings"})
+                    return {**self.window, "reused": True}
                 if self.process.poll() is not None or self.configuration != (mode, choices):
                     return _blocked("WBP_CUSTOM_OPEN", "Закройте текущее окно Codex Custom перед сменой настроек.")
-                _send(self.process, {"event": "focus"})
+                self._emit(self.process, {"event": "focus"})
                 return {**self.window, "reused": True}
             bundle = _packaged_helper()
+            if self.companion.custom is True:
+                return self._start_workspace(bundle, mode, choices)
             opened = self.companion.open_chat(self.state, mode)
             if opened["status"] != "ok":
                 return _blocked(opened["machine_error_code"], opened["human_message"])
@@ -175,10 +202,93 @@ class NativeClient:
                     if child is not None:
                         _stop(child)
                     self.companion.close(opened["session"])
+        except CompanionError as exc:
+            return _blocked(exc.code, str(exc))
         except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
             return _blocked("WBP_CUSTOM_LAUNCH", "Окно Codex Custom не подтвердило запуск. Проверьте сборку и роли.")
         finally:
             self.lock.release()
+
+    def _start_workspace(self, bundle: Path, mode: str, choices: dict) -> dict:
+        from .custom_workspace import Workspace
+
+        workspace = Workspace(self.companion, self.state, mode, choices)
+        child = None
+        try:
+            start = workspace.open()
+            workspace.secure_fd, key_writer = os.pipe()
+            try:
+                child = subprocess.Popen(
+                    [str(bundle / CLIENT), str(key_writer)], cwd="/", env={"PATH": "/usr/bin:/bin"},
+                    pass_fds=(key_writer,), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, start_new_session=True,
+                )
+            finally:
+                os.close(key_writer)
+            self._emit(child, start)
+            if not select.select([child.stdout], [], [], 12)[0]:
+                raise TimeoutError
+            ready = json.loads(child.stdout.readline(1024))
+            if (not isinstance(ready, dict) or ready.get("event") != "ready"
+                    or type(ready.get("window")) is not int or ready["window"] < 1):
+                raise ValueError
+            self.window = {"status": "ok", "machine_error_code": "OK", "pid": child.pid, "window": ready["window"]}
+            self.configuration = (mode, choices)
+            self.workspace = workspace
+            Thread(target=self._serve_workspace, args=(child, workspace), daemon=True).start()
+            self.process = child
+            return dict(self.window)
+        finally:
+            if self.process is None:
+                if child:
+                    _stop(child)
+                workspace.close()
+                if workspace.secure_fd >= 0:
+                    os.close(workspace.secure_fd)
+
+    def _serve_workspace(self, child, workspace):
+        # A separate reader keeps Stop and window close responsive during network and test calls.
+        working = Lock()
+        worker = None
+
+        def emit(packet):
+            self._emit(child, packet)
+
+        def perform(request):
+            try:
+                result = workspace.handle(request, emit)
+            finally:
+                working.release()
+            try:
+                emit(result)
+            except OSError:
+                pass
+
+        try:
+            while line := child.stdout.readline(256_000):
+                if not line.endswith(b"\n"):
+                    break
+                data = json.loads(line)
+                if data == {"action": "stop"}:
+                    workspace.cancel.set()
+                    continue
+                if not working.acquire(blocking=False):
+                    emit({"event": "busy"})
+                    continue
+                workspace.cancel.clear()
+                worker = Thread(target=perform, args=(data,), daemon=True)
+                worker.start()
+        except (OSError, ValueError, RecursionError):
+            pass
+        finally:
+            workspace.cancel.set()
+            if worker:
+                worker.join()
+            workspace.close()
+            os.close(workspace.secure_fd)
+            with self.lock:
+                _stop(child)
+                self.process = self.configuration = self.window = self.workspace = None
 
     def _dispatch(self, opened: dict, choices: dict, request: dict) -> dict:
         if (not isinstance(request, dict) or set(request) != {"action", "alias", "text", "role"}

@@ -30,6 +30,16 @@ class _IdCollector(HTMLParser):
 
 
 class WebWorkflowUiTests(unittest.TestCase):
+    def test_native_roster_shows_settings_without_credentials(self):
+        js = (UI / "scripts" / "overview.js").read_text(encoding="utf-8")
+        for field in ("customRoster", "customRosterRows", "customRosterStatus", "manageCustomRoster"):
+            self.assertIn(f'id="{field}"', self.html)
+            self.assertIn(f'"{field}"', js)
+        self.assertIn("item.alias === actor.alias && item.provider === actor.provider && item.ready", js)
+        self.assertIn("chatRoles.clear()", js)
+        self.assertIn("connection.model", js)
+        self.assertIn('desktopControl(event.currentTarget, "open_custom_settings", "customRosterStatus")', js)
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.html = (UI / "index.html").read_text(encoding="utf-8")

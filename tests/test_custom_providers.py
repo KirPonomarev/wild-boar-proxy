@@ -11,7 +11,7 @@ from unittest import TestCase, mock
 
 from wild_boar_proxy import custom_providers as providers
 from wild_boar_proxy import web_workflow_control as control
-from wild_boar_proxy.external_models import credentials, http_client
+from wild_boar_proxy.external_models import credentials, http_client, routes
 from wild_boar_proxy.workflow_companion import WorkflowCompanion, CompanionError
 
 
@@ -85,6 +85,31 @@ class ProviderTests(TestCase):
         self.assertEqual(instance.message(self.state, sid, "DIP", "test", "")["machine_error_code"],
                          "WBP_CHAT_REGISTRY_CHANGED")
         self.network.assert_called_once()
+
+    def test_disabled_target_stays_blocked_after_customization_and_reopen(self):
+        from wild_boar_proxy.web_design_live_server import build_workflow_health_snapshot
+        external = providers.PROVIDERS["deepseek"]
+        base = external.builder(enabled=False, upstream_model=external.models[0])
+
+        def persist():
+            routes.write_routes_file(self.providers.paths.routes_file, {"schema_version": 1, "routes": [base]})
+        persist()
+        self.allow("deepseek")
+        self.providers.save([slot(alias="Scan", thinking="high")], 0)
+        connections = self.providers.public_connections()
+        self.assertEqual(connections[0]["state"], "disabled")
+        self.assertFalse(connections[0]["ready"])
+        self.assertNotIn("unit-only-value", json.dumps(connections))
+        snapshot = build_workflow_health_snapshot(self.state, mock.Mock(side_effect=AssertionError))
+        self.assertFalse(snapshot["workflow_health"]["live_configuration_ready"])
+        self.assertIn("отключён", snapshot["runtime"]["human_message"])
+        reply = control.run_chat_turn(self.state, self.providers.registry(), "Scan", "ok", "")
+        self.assertNotEqual(reply["status"], "ok")
+        self.network.assert_not_called()
+        base["enabled"] = True
+        persist()
+        self.assertTrue(self.providers.connections()[0]["ready"])
+        self.assertTrue(build_workflow_health_snapshot(self.state, mock.Mock())["workflow_health"]["live_configuration_ready"])
 
     def test_malformed_or_ambiguous_slot_never_changes_registry(self):
         self.allow("deepseek")

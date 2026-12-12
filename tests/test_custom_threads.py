@@ -30,6 +30,7 @@ class ConversationTests(TestCase):
         self.assertEqual(self.send("A", "A-private"), "")
         self.store.record("A", "answer-one", binding="A", revision=1, native=True)
         self.assertEqual(self.send("B", "B-private", "continue"), "")
+        self.store.record("B", "answer-two", binding="B", revision=1)
         self.assertEqual(self.send("A", "A-2", "continue", version=2), "")
         context = self.send("A", policy="continue")
         self.assertIn("A-private", context)
@@ -38,6 +39,30 @@ class ConversationTests(TestCase):
         self.assertNotIn("B-private", context)
         self.assertIn("B-private", self.send("A", policy="shared"))
         self.assertEqual(self.send("A", policy="fresh"), "")
+
+    def test_unanswered_turn_not_forwarded_even_in_shared_history(self):
+        self.send("A", "not-sent")
+        self.send("B", "sent")
+        self.store.record("B", "completed", binding="B", revision=1)
+        self.send("A", "cancelled")
+        history = self.send("A", policy="shared")
+        self.assertIn("completed", history)
+        self.assertNotIn("not-sent", history)
+        self.assertNotIn("cancelled", history)
+        self.assertEqual(self.store.data()["messages"][0]["text"], "not-sent")
+
+    def test_private_json_and_assignments_are_never_saved_or_resent(self):
+        self.send("A")
+        for field in ("access_token", "refresh_token", "id_token", "client_secret", "private_key"):
+            marker = "isolated-" + field + "-fixture"
+            for value in (json.dumps({field: marker}), field.upper() + "=" + marker):
+                with self.assertRaises(CompanionError):
+                    self.send("A", text=value)
+                row = self.store.record("A", value, binding="A", revision=1)
+                self.assertNotIn(marker, row["text"])
+                self.assertNotIn(marker, self.send("A", policy="shared"))
+                for path in self.root.rglob("*.json"):
+                    self.assertNotIn(marker, path.read_text())
 
     def test_fork_pins_visible_prefix_and_preserves_original(self):
         self.send("A", "first")

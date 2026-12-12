@@ -148,6 +148,7 @@
                 <div class="launch-tools">
                   <button class="button live-action" type="button" data-ui-action="refresh_health_detail">Проверить статус</button>
                   <button class="launch-link" type="button" data-screen-link="api-connections">Настроить API ↗</button>
+                  <button class="launch-link" type="button" id="customPreferences" hidden>Профили и провайдеры ↗</button>
                 </div>
               </section>
               <section id="chatSettings" hidden>
@@ -173,6 +174,11 @@
                 <button id="startChat" class="button primary" type="button" hidden>Открыть Codex Custom</button>
               </div>
               <div id="startChatStatus" role="status"></div>
+              <div id="originalControl" hidden>
+                <span>Основной Codex</span>
+                <button id="originalCheck" type="button">Проверить откат без запуска</button>
+                <span id="originalResult" role="status"></span>
+              </div>
             </section>
           </section>
           <div id="quickStartBanner" class="fixture-banner blue">
@@ -1933,6 +1939,15 @@
         </section>
 
         <section id="apiConnectionsScreen" class="screen" data-screen="api-connections" data-api-connections-mode="readonly-registry" hidden>
+          <section id="customRoster" class="card" hidden>
+            <h2 class="card-title">Подключения Codex Custom</h2>
+            <div id="customRosterRows"></div>
+            <div class="launch-tools">
+              <button id="manageCustomRoster" type="button" class="button">Настроить в Codex Custom</button>
+              <span id="customRosterStatus" role="status" class="secondary"></span>
+            </div>
+            <p class="secondary">Ниже — базовые маршруты WBP. Отключение маршрута блокирует эту модель и в Custom. Ответ модели проверяется только отправкой запроса.</p>
+          </section>
           <div id="apiConnectionsBanner" class="fixture-banner neutral">
             Демо-режим. Маршруты показаны как ограниченная сводка, не как runtime config truth.
           </div>

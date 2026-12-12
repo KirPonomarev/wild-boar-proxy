@@ -2,39 +2,138 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import AppKit
 
-// The parent supplies public actor metadata once. No account files, network or browser session.
+// No URLs are opened and no account files are read by this process.
 typealias Packet = [String: Any]
-struct Actor: Decodable {
-    let primary: Bool
-    let alias: String
-    let aliases: [String]
-    let provider: String
-    var name: String { primary ? "Luna" : (provider == "deepseek" ? "DeepSeek · " + alias : alias) }
+extension Dictionary where Key == String, Value == Any {
+    func s(_ key: String) -> String { self[key] as? String ?? "" }
+    func b(_ key: String) -> Bool { self[key] as? Bool == true }
+    func n(_ key: String) -> Int { self[key] as? Int ?? 0 }
+    func p(_ key: String) -> Packet { self[key] as? Packet ?? [:] }
+    func rows(_ key: String) -> [Packet] { self[key] as? [Packet] ?? [] }
+    func strings(_ key: String) -> [String] { self[key] as? [String] ?? [] }
 }
-struct Role: Decodable { let id: String; let title: String }
-struct Setup: Decodable {
-    let label: String
-    let actors: [Actor]
-    let roles: [Role]
-    let selected: [String: String]
-    let delegate: Bool
+extension String {
+    var clean: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+extension NSView {
+    func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) {
+        frame = NSRect(x: x.rounded(), y: y.rounded(), width: max(w.rounded(), 0), height: max(h.rounded(), 0))
+    }
+    func add(_ views: NSView...) { for view in views { addSubview(view) } }
+    func identify(_ name: String) { setAccessibilityIdentifier(name) }
+    func fill(_ color: NSColor, radius: CGFloat = 0, stroke: NSColor? = nil) {
+        wantsLayer = true
+        layer?.backgroundColor = color.cgColor
+        layer?.cornerRadius = radius
+        layer?.cornerCurve = .continuous
+        layer?.borderColor = stroke?.cgColor
+        layer?.borderWidth = stroke == nil ? 0 : 1
+    }
+}
+extension NSPopUpButton {
+    func options(_ titles: [String], value: String? = nil) {
+        let desired = value ?? titleOfSelectedItem ?? ""
+        if itemTitles != titles {
+            removeAllItems()
+            for title in titles { menu?.addItem(withTitle: title, action: nil, keyEquivalent: "") }
+        }
+        if let index = titles.firstIndex(of: desired) { selectItem(at: index) }
+        else if !titles.isEmpty { selectItem(at: 0) }
+    }
 }
 
-func emit(_ packet: Packet) {
-    guard var data = try? JSONSerialization.data(withJSONObject: packet) else { exit(1) }
-    data.append(10)
-    FileHandle.standardOutput.write(data)
+let accent = NSColor(name: nil) { a in
+    a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        ? NSColor(calibratedRed: 0.39, green: 0.83, blue: 0.72, alpha: 1)
+        : NSColor(calibratedRed: 0.07, green: 0.40, blue: 0.32, alpha: 1)
 }
-
-func label(_ title: String, _ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSTextField {
-    let field = NSTextField(labelWithString: title)
-    field.font = .systemFont(ofSize: size, weight: weight)
-    field.textColor = .secondaryLabelColor
-    field.lineBreakMode = .byTruncatingTail
-    return field
+let sidebarColor = NSColor(name: nil) { a in
+    a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.145, alpha: 1)
+        : NSColor(calibratedRed: 0.961, green: 0.967, blue: 0.965, alpha: 1)
 }
-
-func textArea(_ view: NSTextView, _ editable: Bool, _ name: String) -> NSScrollView {
+let onAccent = NSColor(calibratedRed: 0.07, green: 0.39, blue: 0.31, alpha: 1)
+class Surface: NSView {
+    override var isFlipped: Bool { true }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsLayout = true
+    }
+}
+final class Click: NSButton {
+    var callback: () -> Void = {}
+    var highlightedRow = false
+    init(_ title: String, _ id: String, symbol: String = "", flat: Bool = false, primary: Bool = false) {
+        super.init(frame: .zero)
+        self.title = title
+        identify(id)
+        font = .systemFont(ofSize: 13, weight: primary ? .semibold : .regular)
+        bezelStyle = .rounded
+        target = self
+        action = #selector(pressed)
+        if flat {
+            isBordered = false
+            bezelStyle = .regularSquare
+            focusRingType = .exterior
+            alignment = .left
+            contentTintColor = .labelColor
+        }
+        if primary {
+            bezelColor = onAccent
+            contentTintColor = .white
+            emphasize(title)
+        }
+        if !symbol.isEmpty {
+            image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            imagePosition = title.isEmpty ? .imageOnly : .imageLeading
+            imageScaling = .scaleProportionallyDown
+        }
+        if !title.isEmpty { setAccessibilityLabel(title) }
+        cell?.lineBreakMode = .byTruncatingTail
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    @objc func pressed() { callback() }
+    func emphasize(_ value: String) {
+        attributedTitle = NSAttributedString(string: value, attributes: [
+            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+            .foregroundColor: NSColor.white])
+        setAccessibilityLabel(value)
+    }
+    func bind(_ action: @escaping () -> Void) { callback = action }
+}
+func label(_ title: String, _ size: CGFloat = 13, _ weight: NSFont.Weight = .regular,
+           _ color: NSColor = .secondaryLabelColor) -> NSTextField {
+    let v = NSTextField(labelWithString: title)
+    v.font = .systemFont(ofSize: size, weight: weight)
+    v.textColor = color
+    v.lineBreakMode = .byTruncatingTail
+    return v
+}
+func wrap(_ title: String, _ size: CGFloat = 13) -> NSTextField {
+    let v = NSTextField(wrappingLabelWithString: title)
+    v.font = .systemFont(ofSize: size)
+    v.textColor = .secondaryLabelColor
+    v.isSelectable = true
+    return v
+}
+func entry(_ id: String, _ placeholder: String, secure: Bool = false) -> NSTextField {
+    let v: NSTextField = secure ? NSSecureTextField() : NSTextField()
+    v.identify(id)
+    v.placeholderString = placeholder
+    v.setAccessibilityLabel(placeholder)
+    v.font = .systemFont(ofSize: 14)
+    v.bezelStyle = .roundedBezel
+    v.isBezeled = true
+    v.cell?.isScrollable = true
+    return v
+}
+func popup(_ id: String, _ title: String) -> NSPopUpButton {
+    let p = NSPopUpButton()
+    p.setAccessibilityIdentifier(id)
+    p.setAccessibilityLabel(title)
+    p.font = .systemFont(ofSize: 13)
+    return p
+}
+func textArea(_ view: NSTextView, _ editable: Bool, _ name: String, mono: Bool = false) -> NSScrollView {
     let scroll = NSScrollView()
     scroll.drawsBackground = false
     scroll.hasVerticalScroller = true
@@ -47,20 +146,20 @@ func textArea(_ view: NSTextView, _ editable: Bool, _ name: String) -> NSScrollV
     view.isAutomaticTextReplacementEnabled = false
     view.isContinuousSpellCheckingEnabled = false
     view.isGrammarCheckingEnabled = false
+    view.isAutomaticLinkDetectionEnabled = false
     view.allowsUndo = editable
     view.isVerticallyResizable = true
     view.isHorizontallyResizable = false
     view.autoresizingMask = [.width]
     view.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
     view.textContainer?.widthTracksTextView = true
-    view.font = .systemFont(ofSize: 16)
+    view.font = mono ? .monospacedSystemFont(ofSize: 13, weight: .regular) : .systemFont(ofSize: 16)
     view.textContainerInset = NSSize(width: 8, height: 8)
     view.setAccessibilityIdentifier(name)
     view.setAccessibilityLabel(editable ? "Сообщение" : "Переписка")
     scroll.documentView = view
     return scroll
 }
-
 final class Prompt: NSTextView {
     var submit: (() -> Void)?
     override func keyDown(with event: NSEvent) {
@@ -70,287 +169,159 @@ final class Prompt: NSTextView {
     }
 }
 
-final class Chat: NSView, NSTextViewDelegate {
-    override var isFlipped: Bool { true }
-    let setup: Setup
-    let profile = label("", 13, .medium)
-    let heading = label("Codex Custom", 21, .semibold)
-    let roleLabel = label("Роль", 13, .medium)
-    let role = NSPopUpButton()
-    let history = NSTextView()
-    let input = Prompt()
-    let placeholder = label("Напишите сообщение…", 16)
-    let hint = label("", 13)
-    let state = label("", 13, .medium)
-    let send = NSButton(title: "Отправить", target: nil, action: nil)
-    let quote = NSButton(title: "Вставить ответ", target: nil, action: nil)
-    var lastReply = ""
-    let composer = NSView()
-    let empty = label("С чего начнём?", 28, .medium)
-    let intro = label("", 14)
-    let rule = NSBox()
-    var tabs: [NSButton] = []
-    lazy var transcript = textArea(history, false, "transcript")
-    lazy var editor = textArea(input, true, "prompt")
-    var choices: [String: String]
-    var selected = 0
-    var active = 0
-    var waiting = false
-    var options: [Role] = []
-    var current: Actor { setup.actors[active == setup.actors.count ? 0 : active] }
-    var joint: Bool { active == setup.actors.count }
-    var roleTarget: String { joint ? "DIP" : current.alias }
-    var recipient: String { joint ? "Luna + DIP" : current.name }
-    var body = ""
-
-    init(_ config: Setup) {
-        setup = config
-        choices = config.selected
-        super.init(frame: NSRect(x: 0, y: 0, width: 900, height: 712))
-        heading.textColor = .labelColor
-        profile.stringValue = config.label + (config.actors.contains(where: { $0.primary }) ? "   ·   gpt-6-luna" : "")
-        profile.alignment = .right
-        rule.boxType = .separator
-        intro.stringValue = config.delegate ? "Спросите Luna или DeepSeek. Для общей задачи выберите «Luna + DIP»." :
-            "Сообщения остаются в этом окне до закрытия. Доступа к файлам нет."
-        for item in [empty, intro] { item.alignment = .center }
-        empty.textColor = .labelColor
-        placeholder.textColor = .placeholderTextColor
-        composer.wantsLayer = true
-        composer.layer?.cornerRadius = 16
-        composer.layer?.borderWidth = 1
-        role.target = self
-        role.action = #selector(changeRole)
-        role.setAccessibilityIdentifier("roles")
-        role.setAccessibilityLabel("Роль")
-        send.bezelStyle = .rounded
-        send.controlSize = .large
-        send.bezelColor = .systemTeal
-        send.target = self
-        send.action = #selector(submit)
-        send.setAccessibilityIdentifier("send")
-        quote.target = self
-        quote.action = #selector(insertReply)
-        quote.setAccessibilityIdentifier("quote")
-        quote.toolTip = "Вставляет последний ответ в черновик. Отправьте его выбранному участнику после проверки."
-        input.delegate = self
-        input.submit = { [weak self] in self?.submit() }
-        state.setAccessibilityIdentifier("status")
-        hint.setAccessibilityIdentifier("destination")
-        for item in [heading, profile, roleLabel, role, rule, empty, intro, transcript, composer,
-                     placeholder, editor, send, hint, state, quote] as [NSView] { addSubview(item) }
-        let names = config.actors.map { $0.name } + (config.delegate ? ["Luna + DIP"] : [])
-        for (i, title) in names.enumerated() {
-            let button = NSButton(title: title, target: self, action: #selector(choose(_:)))
-            button.tag = i
-            button.bezelStyle = .rounded
-            button.controlSize = .large
-            button.setButtonType(.pushOnPushOff)
-            button.setAccessibilityIdentifier("tab-\(i)")
-            tabs.append(button)
-            addSubview(button)
-        }
-        refresh()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func layout() {
-        super.layout()
-        let w = min(960, bounds.width - 64), x = (bounds.width - w) / 2, h = bounds.height
-        func put(_ v: NSView, _ left: CGFloat, _ top: CGFloat, _ width: CGFloat, _ height: CGFloat) {
-            v.frame = NSRect(x: x + left, y: top, width: width, height: height)
-        }
-        put(heading, 0, 19, 255, 31)
-        put(profile, 260, 25, w-260, 22)
-        let tw = min(151, (w - 252) / CGFloat(tabs.count))
-        for (i, tab) in tabs.enumerated() { put(tab, CGFloat(i)*tw - 4, 60, tw, 40) }
-        put(roleLabel, w-237, 71, 66, 20)
-        put(role, w-172, 65, 176, 30)
-        put(rule, 0, 111, w, 1)
-        put(empty, 0, (h-152)/2, w, 44)
-        put(intro, 0, (h-152)/2+48, w, 24)
-        put(transcript, -8, 118, w+16, h-307)
-        put(state, 1, h-186, w-146, 22)
-        put(quote, w-135, h-190, 140, 30)
-        put(composer, 0, h-155, w, 133)
-        put(placeholder, 18, h-141, w-40, 24)
-        put(editor, 5, h-150, w-10, 78)
-        put(hint, 18, h-57, w-185, 23)
-        put(send, w-155, h-67, 148, 40)
-        updateColors()
-    }
-
-    func updateColors() {
-        composer.layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
-        composer.layer?.borderColor = NSColor.separatorColor.cgColor
-    }
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateColors()
-    }
-    @objc func choose(_ button: NSButton) {
-        selected = button.tag
-        refresh()
-        window?.makeFirstResponder(input)
-    }
-    @objc func changeRole() {
-        choices[roleTarget] = options[role.indexOfSelectedItem].id
-        refresh()
-        window?.makeFirstResponder(input)
-    }
-    func textDidChange(_ notification: Notification) { refresh() }
-
-    // Display the effective recipient before sending. A delegation requires a dedicated tab
-    // or an explicit imperative addressed to Luna. Merely mentioning DIP is a direct turn.
-    func refresh() {
-        let text = input.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        placeholder.isHidden = !input.string.isEmpty
-        body = text
-        active = selected
-        let fields = text.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-        if fields.count == 2 {
-            let name = fields[0].trimmingCharacters(in: .whitespaces).lowercased()
-            let matches = setup.actors.indices.filter { i in
-                let a = setup.actors[i]
-                let extra = a.primary ? ["luna", "луна"] : (a.provider == "deepseek" ? ["deepseek"] : [])
-                return (a.aliases + extra).contains { $0.lowercased() == name }
-            }
-            if matches.count == 1 {
-                active = matches[0]
-                body = fields[1].trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        }
-        if !joint && current.primary && setup.delegate && choices[current.alias] == "orchestrator" &&
-            body.range(of: #"^(?:(?:луна|luna|codex)[, ]+)?(?:забрифуй|поручи|спроси|попроси|передай|делегируй)\s+(?:у\s+)?(?:deepseek|дипсик[ау]?|dip|дип[ау]?)\b"#,
-                       options: [.regularExpression, .caseInsensitive]) != nil {
-            active = setup.actors.count
-        }
-        for tab in tabs { tab.state = tab.tag == active ? .on : .off; tab.isEnabled = !waiting }
-        roleLabel.stringValue = joint ? "Роль DIP" : "Роль"
-        var next = setup.roles
-        if setup.selected[roleTarget] == "custom" { next.append(Role(id: "custom", title: "Своя инструкция")) }
-        if options.count != next.count {
-            options = next
-            role.removeAllItems()
-            role.addItems(withTitles: options.map { $0.title })
-        }
-        role.selectItem(at: options.firstIndex { $0.id == choices[roleTarget] } ?? 0)
-        role.isEnabled = !waiting
-        quote.isHidden = lastReply.isEmpty
-        quote.isEnabled = !waiting
-        input.isEditable = !waiting
-        send.isEnabled = !waiting && !body.isEmpty && body.unicodeScalars.count <= 8000
-        send.title = waiting ? "Ожидаю…" : (joint ? "Поручить DIP" : "Отправить")
-        hint.stringValue = joint ? "Luna → DeepSeek → Luna  ·  1 платный запрос API" :
-            current.primary ? "Luna  ·  Enter отправляет, Shift + Enter переносит строку" :
-            current.name + "  ·  1 платный запрос API"
-        if !waiting {
-            state.textColor = .secondaryLabelColor
-            state.stringValue = body.unicodeScalars.count > 8000 ? "Сократите сообщение до 8 000 символов." :
-                (joint ? "Luna составит задание из этого сообщения и проверит ответ DIP." :
-                current.primary ? "Личный диалог с Luna. Доступа к файлам нет." : "Провайдер получит только это сообщение и роль.")
-        }
-    }
-
-    func append(_ title: String, _ text: String, _ color: NSColor) {
-        empty.isHidden = true
-        intro.isHidden = true
-        let value = NSMutableAttributedString(string: title + "\n", attributes: [
-            .font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: color])
-        let style = NSMutableParagraphStyle()
-        style.paragraphSpacingBefore = 4
-        style.lineSpacing = 3
-        value.append(NSAttributedString(string: text + "\n\n", attributes: [
-            .font: NSFont.systemFont(ofSize: 16), .foregroundColor: NSColor.labelColor, .paragraphStyle: style]))
-        history.textStorage?.append(value)
-        history.scrollToEndOfDocument(nil)
-    }
-
-    @objc func insertReply() {
-        guard !waiting, !lastReply.isEmpty else { return }
-        let block = lastReply.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n")
-        input.string += (input.string.isEmpty ? "" : "\n\n") + block + "\n\n"
-        window?.makeFirstResponder(input)
-        input.setSelectedRange(NSRange(location: (input.string as NSString).length, length: 0))
-        input.scrollToEndOfDocument(nil)
-        refresh()
-    }
-
-    @objc func submit() {
-        guard send.isEnabled && !waiting, options.indices.contains(role.indexOfSelectedItem) else { return }
-        let visible = options[role.indexOfSelectedItem]
-        choices[roleTarget] = visible.id
-        waiting = true
-        append("Вы  →  " + recipient + "   ·   " + visible.title, body, .secondaryLabelColor)
-        state.stringValue = joint ? "Luna готовит задание, ожидаю ответ DIP и проверку…" : "Жду ответ · " + recipient
-        refresh()
-        emit(["action": joint ? "delegate" : "message", "alias": current.alias, "role": visible.id, "text": body])
-    }
-
-    func reply(_ packet: Packet) {
-        guard waiting else { return }
-        if let task = packet["task"] as? String, let dip = packet["dip"] as? String {
-            lastReply = dip
-            append("Luna  →  DIP", task, .systemTeal)
-            append("DeepSeek · DIP  →  Luna", dip, .systemIndigo)
-        }
-        let success = packet["status"] as? String == "ok"
-        if success, let result = packet["output_text"] as? String {
-            lastReply = result
-            append(joint ? "Luna  ·  Проверка" : current.name, result, current.primary ? .systemTeal : .systemIndigo)
-        }
-        waiting = false
-        if success || packet["dip"] != nil {
-            input.string = ""
-            input.undoManager?.removeAllActions()
-        }
-        refresh()
-        if !success {
-            let error = packet["human_message"] as? String ?? "Ответ не подтверждён."
-            append(packet["dip"] != nil ? "DIP ответил. Проверка не завершена" : "Ошибка", error, .systemRed)
-            state.textColor = .systemRed
-            state.stringValue = error
-        }
-        window?.makeFirstResponder(input)
-    }
+func emit(_ packet: Packet) {
+    guard var data = try? JSONSerialization.data(withJSONObject: packet) else { exit(1) }
+    data.append(10)
+    FileHandle.standardOutput.write(data)
 }
 
 final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    let chat: Chat
+    var setup: Packet
     let window: NSWindow
+    var chat: Chat!
+    var settings: Settings?
+    var files: Files?
+    var sequences: Sequences?
+    var page: Surface? { window.contentView as? Surface }
+    var busy = ""
+    private var closing = false
+    var busyNow: Bool { !busy.isEmpty }
 
-    init(_ setup: Setup) {
-        chat = Chat(setup)
-        window = NSWindow(contentRect: chat.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                          backing: .buffered, defer: false)
+    init(_ packet: Packet) {
+        setup = packet
+        let box = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1220, height: 820)
+        let size = NSSize(width: min(1190, box.width - 44), height: min(800, box.height - 68))
+        window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init()
     }
 
+    func display(_ view: Surface) {
+        let size = window.contentView?.bounds.size ?? window.contentLayoutRect.size
+        view.frame = NSRect(origin: .zero, size: size)
+        view.autoresizingMask = [.width, .height]
+        window.contentView = view
+        view.needsLayout = true
+        focus()
+    }
     func focus() {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        window.makeFirstResponder(chat.input)
+        if let chat, page === chat { window.makeFirstResponder(chat.input) }
     }
+    func showChat() {
+        guard !busyNow else { return }
+        guard !setup.b("settingsOnly"), let chat else { window.performClose(nil); return }
+        settings = nil
+        files = nil
+        sequences = nil
+        chat.refresh()
+        display(chat)
+    }
+    func preferences() {
+        guard !busyNow else { return }
+        if let settings { display(settings); return }
+        settings = Settings(self, setup)
+        display(settings!)
+        request(["action": "settings"])
+    }
+    func showFiles(_ mode: String = "") {
+        guard !busyNow, let chat else { return }
+        files = Files(self, chat.project, mode)
+        display(files!)
+    }
+    func workflows() {
+        guard !busyNow, chat != nil else { return }
+        sequences = Sequences(self)
+        display(sequences!)
+    }
+    func confirm(_ prompt: String, _ description: String, _ action: String) -> Bool {
+        let dialog = NSAlert()
+        dialog.messageText = prompt
+        dialog.informativeText = description
+        dialog.addButton(withTitle: action)
+        dialog.addButton(withTitle: "Отмена")
+        return dialog.runModal() == .alertFirstButtonReturn
+    }
+    func request(_ packet: Packet) {
+        guard !busyNow else { NSSound.beep(); return }
+        busy = packet.s("action")
+        chat?.refresh()
+        settings?.refresh()
+        sequences?.refresh()
+        files?.refresh()
+        emit(packet)
+    }
+    func stop() { if busyNow { emit(["action": "stop"]) } }
+    func receive(_ data: Packet) {
+        switch data.s("event") {
+        case "focus": focus()
+        case "settings": focus(); preferences()
+        case "device": settings?.device(data)
+        case "step": chat?.append(data.p("row"))
+        case "result":
+            busy = ""
+            if data.b("reset") {
+                window.undoManager?.removeAllActions()
+                window.makeFirstResponder(nil)
+                setup = ["settingsOnly": true]
+                chat = nil
+                sequences = nil
+                files = nil
+            } else if let updated = data["setup"] as? Packet {
+                window.makeFirstResponder(nil)
+                window.undoManager?.removeAllActions()
+                setup = updated
+                chat = Chat(self, updated)
+                if settings == nil { display(chat) }
+            }
+            if settings != nil { settings?.receive(data) }
+            if let chat, data["setup"] == nil {
+                chat.receive(data)
+                files?.receive(data)
+                sequences?.receive(data)
+            }
+        default: break
+        }
+    }
+
+    @objc func newThread() { if let chat, page === chat { chat.openThread("") } }
+    @objc func openPreferences() { if page === chat { preferences() } }
+    @objc func search() { if let chat, page === chat { window.makeFirstResponder(chat.search) } }
+    @objc func openProject() { if let chat, page === chat { chat.chooseFolder() } }
+    @objc func back() { if page !== chat { showChat() } }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
-        let app = menu.addItem(withTitle: "Codex Custom", action: nil, keyEquivalent: "")
         let main = NSMenu()
+        menu.addItem(withTitle: "Codex Custom", action: nil, keyEquivalent: "").submenu = main
+        main.addItem(withTitle: "Настройки…", action: #selector(openPreferences), keyEquivalent: ",").target = self
+        main.addItem(.separator())
         main.addItem(withTitle: "Закрыть окно", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         main.addItem(withTitle: "Завершить Codex Custom", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        app.submenu = main
-        let edit = menu.addItem(withTitle: "Правка", action: nil, keyEquivalent: "")
+        let nav = NSMenu(title: "Файл")
+        menu.addItem(withTitle: "Файл", action: nil, keyEquivalent: "").submenu = nav
+        for (name, action, key) in [("Новый чат", #selector(newThread), "n"),
+                                    ("Выбрать проект…", #selector(openProject), "o"),
+                                    ("Найти чат", #selector(search), "f"),
+                                    ("К чату", #selector(back), "[")] {
+            nav.addItem(withTitle: name, action: action, keyEquivalent: key).target = self
+        }
         let actions = NSMenu(title: "Правка")
+        menu.addItem(withTitle: "Правка", action: nil, keyEquivalent: "").submenu = actions
         for (title, command, key) in [("Отменить","undo:","z"), ("Вырезать","cut:","x"),
                                      ("Копировать","copy:","c"), ("Вставить","paste:","v"),
                                      ("Выделить всё","selectAll:","a")] {
             actions.addItem(withTitle: title, action: NSSelectorFromString(command), keyEquivalent: key)
         }
-        edit.submenu = actions
+        let windows = NSMenu(title: "Окно")
+        menu.addItem(withTitle: "Окно", action: nil, keyEquivalent: "").submenu = windows
+        windows.addItem(withTitle: "Свернуть", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windows.addItem(withTitle: "Масштаб", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        NSApp.windowsMenu = windows
         NSApp.mainMenu = menu
         let icon = NSImage(size: NSSize(width: 128, height: 128), flipped: false) { _ in
-            NSColor(calibratedRed: 0.11, green: 0.31, blue: 0.25, alpha: 1).setFill()
+            onAccent.setFill()
             NSBezierPath(roundedRect: NSRect(x: 8, y: 8, width: 112, height: 112), xRadius: 26, yRadius: 26).fill()
             ("›_" as NSString).draw(at: NSPoint(x: 26, y: 36), withAttributes: [
                 .foregroundColor: NSColor.white, .font: NSFont.monospacedSystemFont(ofSize: 61, weight: .semibold)])
@@ -361,30 +332,55 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.delegate = self
         window.isReleasedWhenClosed = false
         window.title = "Codex Custom"
-        window.contentView = chat
-        window.contentMinSize = NSSize(width: 790, height: 500)
+        window.contentMinSize = NSSize(width: 976, height: 628)
         window.center()
-        focus()
+        if setup.b("settingsOnly") {
+            settings = Settings(self, setup)
+            display(settings!)
+        } else {
+            chat = Chat(self, setup)
+            display(chat)
+        }
         emit(["event": "ready", "window": window.windowNumber])
         DispatchQueue.global(qos: .userInitiated).async {
             while let line = readLine(), let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? Packet {
-                DispatchQueue.main.async {
-                    if obj["event"] as? String == "focus" { self.focus() }
-                    else if obj["event"] as? String == "reply" { self.chat.reply(obj) }
-                }
+                DispatchQueue.main.async { self.receive(obj) }
             }
-            DispatchQueue.main.async { NSApp.terminate(nil) }
+            DispatchQueue.main.async { self.closing = true; NSApp.terminate(nil) }
         }
     }
 
-    func windowWillClose(_ notification: Notification) { NSApp.terminate(nil) }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if busyNow {
+            if ["apply", "undo", "saveSlots", "storeKey", "activate"].contains(busy) { return false }
+            return confirm("Остановить текущую задачу?", "Уже отправленный запрос может быть оплачен.", "Остановить и закрыть")
+        }
+        if let chat, !chat.project.s("change").isEmpty {
+            return confirm("Закрыть без применения правок?", "Предложение останется неприменённым.", "Закрыть")
+        }
+        return true
+    }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if closing { return .terminateNow }
+        guard windowShouldClose(window) else { return .terminateCancel }
+        closing = true
+        stop()
+        return .terminateNow
+    }
+    func windowWillClose(_ notification: Notification) { closing = true; stop(); NSApp.terminate(nil) }
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 }
 
-guard let first = readLine(), let setup = try? JSONDecoder().decode(Setup.self, from: Data(first.utf8)),
-      !setup.actors.isEmpty else { exit(1) }
-let app = NSApplication.shared
-app.setActivationPolicy(.regular)
-let delegate = Application(setup)
-app.delegate = delegate
-app.run()
+@main
+struct CustomApp {
+    static func main() {
+        guard let first = readLine(),
+              let setup = try? JSONSerialization.jsonObject(with: Data(first.utf8)) as? Packet,
+              setup.b("settingsOnly") || !setup.rows("actors").isEmpty else { exit(1) }
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let delegate = Application(setup)
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
+}
