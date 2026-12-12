@@ -3,7 +3,124 @@
 import AppKit
 
 private let providerNames = ["deepseek": "DeepSeek", "kimi": "Kimi", "qwen": "Qwen", "glm": "GLM",
-                             "openrouter": "OpenRouter"]
+                             "openrouter": "OpenRouter", "gemini": "Gemini", "mistral": "Mistral",
+                             "groq": "Groq", "cerebras": "Cerebras"]
+
+struct NativeModel {
+    let id: String
+    let title: String
+    let efforts: [String]
+    let preferred: String
+    let names: [String]
+
+    init(_ row: Packet) {
+        id = row.s("id")
+        title = row.s("title").clean.isEmpty ? (id.isEmpty ? "Codex" : id) : row.s("title").clean
+        efforts = [""] + row.strings("efforts").filter { !$0.isEmpty }
+        preferred = efforts.contains(row.s("effort")) ? row.s("effort") : ""
+        // Only a confirmed model ID can grant a model-specific address.
+        let family = String(id.lowercased().split(separator: "-").last ?? "")
+        let nicknames = ["luna": ["luna", "луна"], "sol": ["sol", "сол"]]
+        names = ["codex", "кодекс"] + (nicknames[family] ?? [])
+    }
+
+    var labels: [String] {
+        let labels = ["": "По умолчанию", "minimal": "Минимум", "none": "Без анализа", "low": "Лёгкое",
+                      "medium": "Среднее", "high": "Высокое", "xhigh": "Очень высокое", "max": "Максимум"]
+        return efforts.map { labels[$0] ?? $0 }
+    }
+}
+
+// Resolve the preview and submission with the same roster, selected model and tab.
+// A rejected name must never fall back to the currently selected paid participant.
+struct ChatRoute {
+    var active: Int
+    var body: String
+    var namedOrder: [String] = []
+    var warning = ""
+
+    init(_ text: String, selected: Int, actors: [Packet], model: NativeModel, delegate: Bool, orchestrator: Bool) {
+        body = text.clean
+        active = selected
+        let primary = actors.first?.b("primary") == true
+        let external = actors.filter { !$0.b("primary") }
+        let nativeNames = ["луна", "luna", "сол", "sol", "codex", "кодекс"]
+        let unavailable = "Этот адресат не выбран. Проверьте профиль и модель."
+        let invalid = "Нет однозначного исполнителя. Проверьте имена и порядок участников."
+        let pronunciations = ["deepseek": ["дипсик", "дипсика", "дипсику", "дип", "дипа", "дипу"],
+                              "kimi": ["кими"], "qwen": ["квен", "квена", "квену"]]
+        func names(_ actor: Packet) -> [String] {
+            let key = actor.s("provider")
+            let extra = actor.b("primary") ? model.names + [model.id.lowercased()] : [key] + (pronunciations[key] ?? [])
+            let actual = (actor.strings("aliases") + [actor.s("alias")]).map { $0.lowercased() }
+            return (actual.filter { !nativeNames.contains($0) } + extra).filter { !$0.isEmpty }
+        }
+        let parts = body.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        if parts.count == 2 {
+            let prefix = String(parts[0]).clean.lowercased()
+            let matches = actors.indices.filter { names(actors[$0]).contains(prefix) }
+            if matches.count == 1 {
+                active = matches[0]
+                body = String(parts[1]).clean
+                if !actors[active].b("primary") { return }
+            } else if !matches.isEmpty || nativeNames.contains(prefix) || prefix.hasPrefix("gpt-") ||
+                        prefix.range(of: #"^(?:[a-z][\w-]*|agent +\d+|\d+|дип(?:сик)?|кими|квен)$"#, options: .regularExpression) != nil {
+                warning = "Имя в сообщении не совпадает с адресатом. Запрос не отправлен."
+                return
+            }
+        }
+        var instruction = body.lowercased()
+        if let greeting = instruction.range(of: #"^(?:луна|luna|сол|sol|codex|кодекс)(?=$|[,\s.!?])"#, options: .regularExpression) {
+            guard primary, model.names.contains(String(instruction[greeting])) else { warning = unavailable; return }
+            active = 0
+            instruction = String(instruction[greeting.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: ", \n\t"))
+        }
+        let directive = #"^(?:забрифуй|поручи|спроси|попроси|передай|делегируй|ask|brief|delegate)\s+(?:у\s+)?"#
+        guard let match = instruction.range(of: directive, options: .regularExpression) else { return }
+        var rest = String(instruction[match.upperBound...])
+        func refers(_ alias: String) -> Bool {
+            guard rest.hasPrefix(alias) else { return false }
+            guard let next = rest.dropFirst(alias.count).first else { return true }
+            return !next.isLetter && !next.isNumber && next != "-" && next != "_"
+        }
+        let both = ["обоих", "обоим", "both"].contains(where: refers)
+        let all = both || ["команде", "команду", "всем", "всех", "team"].contains(where: refers)
+        let permitted = primary && delegate && (active >= actors.count || (active == 0 && orchestrator))
+        if all {
+            guard permitted, !external.isEmpty, !both || external.count == 2,
+                  !external.contains(where: { names($0).contains(where: refers) }) else { warning = invalid; return }
+            active = actors.count + (external.count == 1 ? 0 : external.count)
+            return
+        }
+        var order = [Int]()
+        while true {
+            let matches = external.indices.filter { names(external[$0]).contains(where: refers) }
+            guard matches.count == 1, let i = matches.first, !order.contains(i), permitted,
+                  let alias = names(external[i]).filter(refers).max(by: { $0.count < $1.count }) else {
+                warning = invalid
+                return
+            }
+            order.append(i)
+            rest = String(rest.dropFirst(alias.count))
+            let separator = #"^(?:\s*,\s*(?:(?:и|and)\s+)?|\s+(?:и|and)\s+|\s*[&+]\s*)"#
+            guard let join = rest.range(of: separator, options: .regularExpression) else { break }
+            let comma = String(rest[join]).clean == ","
+            rest = String(rest[join.upperBound...])
+            // A plain comma can also introduce a task. Prefer a configured actor
+            // over a verb, and reject unclear names instead of dropping a target.
+            if comma && !external.contains(where: { names($0).contains(where: refers) }) {
+                let task = #"^(?:[«"“'\x60…]|\.{3}|(?:чтобы|пусть|как|что|проверь|проверить|напиши|написать|ответь|ответить|сделай|сделать|подготовь|подготовить|найди|найти|объясни|сравни|please|review|check|write|test|explain)\b)"#
+                guard rest.range(of: task, options: .regularExpression) != nil else {
+                    warning = "Проверьте имя после запятой. Перед текстом задания можно поставить двоеточие."
+                    return
+                }
+                break
+            }
+        }
+        active = actors.count + (order.count == 1 ? order[0] : external.count)
+        namedOrder = order.map { external[$0].s("alias") }
+    }
+}
 
 final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
     unowned let app: Application
@@ -76,20 +193,17 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
     var primary: Bool { actors.first?.b("primary") == true }
     var external: [Packet] { actors.filter { !$0.b("primary") } }
     var options: [Packet] { app.setup.rows("roles") + [["id": "custom", "title": "Своя инструкция"]] }
-    var selectedModel: String {
-        let id = model.indexOfSelectedItem
+    var selectedModel: NativeModel {
+        let i = model.indexOfSelectedItem
         let rows = app.setup.rows("models")
-        return rows.indices.contains(id) ? rows[id].s("id") : app.setup.s("model")
+        return NativeModel(primary && rows.indices.contains(i) ? rows[i] : [:])
     }
     var effortName: String {
         let i = effort.indexOfSelectedItem
         return efforts.indices.contains(i) ? efforts[i] : ""
     }
-    var primaryName: String {
-        if selectedModel == "gpt-6-luna" { return "Luna" }
-        if selectedModel.hasSuffix("-sol") { return "Sol" }
-        return selectedModel.isEmpty ? "Codex" : selectedModel
-    }
+    var primaryName: String { selectedModel.title }
+    var hasModel: Bool { !primary || !selectedModel.id.isEmpty }
     func actorTitle(_ actor: Packet) -> String {
         if actor.b("primary") { return primaryName }
         let alias = actor.s("alias")
@@ -98,7 +212,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
                 (actor.s("transport") == "cli" ? " · CLI" : "")
     }
     var groups: [[String]] {
-        if !app.setup.b("delegate") { return [] }
+        if !primary || !app.setup.b("delegate") { return [] }
         let names = external.map { $0.s("alias") }
         return names.map { [$0] } + (names.count > 1 ? [names] : [])
     }
@@ -149,8 +263,8 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         archive.toolTip = "В архив или из архива"
         archive.setAccessibilityLabel("Изменить архивирование")
         let models = config.rows("models")
-        model.options(models.map { $0.s("title") })
-        if !models.isEmpty { model.selectItem(at: models.firstIndex { $0.s("id") == config.s("model") } ?? 0) }
+        model.options(models.map { NativeModel($0).title })
+        if !models.isEmpty { model.selectItem(at: models.firstIndex { $0.s("id") == config.s("model") } ?? -1) }
         reconnect.isHidden = true
         model.isHidden = !primary
         effort.isHidden = !primary
@@ -257,19 +371,22 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         effort.rect(w - 162, 17, 143, 32)
         let maxTabs = width - 193
         let gap: CGFloat = tabs.count > 4 ? 3 : 7
-        let count = CGFloat(max(1, tabs.count))
+        let stacked = tabs.count > 4
+        let count = CGFloat(max(1, stacked ? actors.count : tabs.count))
         let tabWidth = min(170, (maxTabs - gap * (count - 1)) / count)
         for (i, tab) in tabs.enumerated() {
-            tab.rect(x + (tabWidth + gap) * CGFloat(i), 65, tabWidth, 32)
+            let lower = stacked && i >= actors.count
+            tab.rect(x + (tabWidth + gap) * CGFloat(lower ? i - actors.count : i), lower ? 103 : 65, tabWidth, 32)
             tab.fill(i == active ? accent.withAlphaComponent(0.13) : sidebarColor, radius: 8)
             tab.contentTintColor = i == active ? accent : .secondaryLabelColor
         }
         roleLabel.rect(w - 207, 72, 38, 20)
         roles.rect(w - 171, 65, 153, 32)
-        let shift: CGFloat = roleOrder.isEmpty ? 0 : 34
+        let tabShift: CGFloat = stacked ? 38 : 0
+        let shift = tabShift + (roleOrder.isEmpty ? 0 : 34)
         let itemWidth = (width + 6) / CGFloat(max(1, roleOrder.count))
         for (i, button) in teamRoles.enumerated() where !button.isHidden {
-            button.rect(x + itemWidth * CGFloat(i), 104, itemWidth - 6, 27)
+            button.rect(x + itemWidth * CGFloat(i), 104 + tabShift, itemWidth - 6, 27)
             button.fill(i == editingRole ? accent.withAlphaComponent(0.13) : sidebarColor, radius: 7)
             button.contentTintColor = i == editingRole ? accent : .secondaryLabelColor
         }
@@ -423,87 +540,22 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         refresh()
         window?.makeFirstResponder(input)
     }
-    func names(_ a: Packet) -> [String] {
-        let aliases = ["deepseek": ["дипсик", "дипсика", "дипсику", "дип", "дипа", "дипу"],
-                       "kimi": ["кими"], "qwen": ["квен", "квена", "квену"]]
-        let local = ["Luna": "луна", "Sol": "сол"]
-        let extra = a.b("primary") ? [primaryName, "кодекс", local[primaryName] ?? "codex"] :
-            [a.s("provider")] + (aliases[a.s("provider")] ?? [])
-        return (a.strings("aliases") + extra).map { $0.lowercased() }
-    }
-    func route() {
-        body = input.string.clean
-        active = selected
-        namedOrder = []
-        warning = ""
-        let parts = body.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-        if parts.count == 2 {
-            let prefix = String(parts[0]).clean.lowercased()
-            let matches = actors.indices.filter { names(actors[$0]).contains(prefix) }
-            if matches.count == 1 {
-                active = matches[0]
-                body = String(parts[1]).clean
-                if !current.b("primary") { return }
-            } else if matches.count > 1 || prefix.range(of: #"^(?:[a-z][\w-]*|agent +\d+|\d+|луна|сол|кодекс|дип(?:сик)?|кими|квен)$"#,
-                                                        options: .regularExpression) != nil {
-                warning = "Имя в сообщении не совпадает с адресатом. Запрос не отправлен."
-                return
-            }
-        }
-        let directive = #"^(?:(?:луна|luna|sol|сол|кодекс|codex)[, ]+)?(?:забрифуй|поручи|спроси|попроси|передай|делегируй|ask|brief|delegate)\s+(?:у\s+)?"#
-        if let match = body.range(of: directive, options: [.regularExpression, .caseInsensitive]) {
-            let lead = String(body[..<match.upperBound]).lowercased()
-            let explicit = lead.split(whereSeparator: { $0 == "," || $0.isWhitespace }).first.map(String.init) ?? ""
-            if ["луна", "luna", "сол", "sol", "codex", "кодекс"].contains(explicit) {
-                guard primary && names(actors[0]).contains(explicit) else {
-                    warning = "Этот оркестратор не выбран. Проверьте профиль и модель."
-                    return
-                }
-                active = 0
-            }
-            if !current.b("primary") || (targets.isEmpty && choices[current.s("alias")] != "orchestrator") { return }
-            let rest = String(body[match.upperBound...]).lowercased()
-            func refers(_ value: String, to alias: String) -> Bool {
-                guard value.hasPrefix(alias) else { return false }
-                guard let next = value.dropFirst(alias.count).first else { return true }
-                return !next.isLetter && !next.isNumber && next != "-" && next != "_"
-            }
-            let matches = external.indices.filter { i in names(external[i]).contains { refers(rest, to: $0) } }
-            let all = ["команде", "команду", "обоих", "обоим", "обоих агентов", "team"].contains { refers(rest, to: $0) }
-            if all && external.count == 2 && app.setup.b("delegate") {
-                active = actors.count + external.count
-            } else if matches.count == 1 && app.setup.b("delegate") {
-                if let first = names(external[matches[0]]).filter({ refers(rest, to: $0) }).max(by: { $0.count < $1.count }),
-                   let join = rest.dropFirst(first.count).range(of: #"^\s*(?:и|and|&|\+)\s+"#, options: .regularExpression) {
-                    let tail = String(rest[join.upperBound...])
-                    let pair = external.indices.filter { i in i != matches[0] && names(external[i]).contains { refers(tail, to: $0) } }
-                    guard pair.count == 1 else {
-                        warning = "Проверьте второго исполнителя или укажите его в цепочке."
-                        return
-                    }
-                    active = actors.count + external.count
-                    namedOrder = [external[matches[0]].s("alias"), external[pair[0]].s("alias")]
-                    return
-                }
-                active = actors.count + matches[0]
-            } else if all || !matches.isEmpty || rest.range(of: #"^(deepseek|дип|kimi|кими|glm|qwen|квен|openrouter|dip|agent )"#,
-                                                    options: .regularExpression) != nil {
-                warning = "Нет однозначного исполнителя. Проверьте подключения и выберите вкладку."
-            }
-        }
-    }
-
     func refresh() {
         guard !actors.isEmpty else { return }
-        if lastModel != selectedModel {
-            lastModel = selectedModel
-            let row = app.setup.rows("models").first(where: { $0.s("id") == selectedModel })
-            efforts = [""] + (row?.strings("efforts") ?? [])
-            let labels = ["": "По умолчанию", "minimal": "Минимум", "none": "Без анализа", "low": "Лёгкое",
-                          "medium": "Среднее", "high": "Высокое", "xhigh": "Максимум"]
-            effort.options(efforts.map { labels[$0] ?? $0 }, value: "По умолчанию")
+        let selection = selectedModel
+        if lastModel != selection.id {
+            lastModel = selection.id
+            model.toolTip = selection.id
+            efforts = selection.efforts
+            effort.options(selection.labels)
+            effort.selectItem(at: efforts.firstIndex(of: selection.preferred) ?? 0)
         }
-        route()
+        let route = ChatRoute(input.string, selected: selected, actors: actors, model: selection,
+                              delegate: app.setup.b("delegate"), orchestrator: choices[actors[0].s("alias")] == "orchestrator")
+        active = route.active
+        namedOrder = route.namedOrder
+        body = route.body
+        warning = hasModel ? route.warning : "Выберите подтверждённую модель для этого профиля."
         let order = targets.isEmpty ? [] : [current.s("alias")] + targets
         if order != roleOrder {
             roleOrder = order
@@ -518,7 +570,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
             button.title = participant + "  ·  " + role
             button.setAccessibilityLabel(button.title)
             button.isEnabled = !app.busyNow
-            button.toolTip = "Выбрать роль для " + participant
+            button.toolTip = button.title
         }
         if policy.indexOfSelectedItem == 2 && historyRecipient != current.s("alias") + "/" + targets.joined(separator: "/") {
             policy.selectItem(at: 0)
@@ -576,12 +628,12 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
                 external.first { $0.s("alias") == name }.map { actorTitle($0) }
             } + [primaryName]
             let count = targets.count == 1 ? "1 платный запрос" : "\(targets.count) платных запроса"
-            destination.stringValue = route.joined(separator: "  →  ") + "   ·   " + count +
+            destination.stringValue = count + "   ·   " + route.joined(separator: "  →  ") +
                 (attached.isEmpty ? "" : "   ·   файлов \(attached.count)")
         } else {
             let privacy = policy.indexOfSelectedItem == 0 ? "без истории" :
                 policy.indexOfSelectedItem == 1 ? "история этого участника" : "общая история"
-            destination.stringValue = target + (current.b("primary") ? "" : "   ·   1 платный запрос") + "   ·   " + privacy +
+            destination.stringValue = (current.b("primary") ? "" : "1 платный запрос   ·   ") + target + "   ·   " + privacy +
                 (attached.isEmpty ? "" : "   ·   файлов \(attached.count)")
         }
         destination.toolTip = destination.stringValue
@@ -704,7 +756,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         let text = row.s("text")
         let author = row.s("author")
         let color: NSColor = row.b("notice") ? .systemRed : row.b("user") ? .secondaryLabelColor :
-            author.hasPrefix(primaryName) ? accent : .systemIndigo
+            row.p("delivery").s("transport") == "codex" ? accent : .systemIndigo
         if !row.b("user"), !row.b("notice") { lastReply = text }
         let rangeStart = history.textStorage?.length ?? 0
         let head = NSMutableParagraphStyle()
@@ -746,7 +798,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
     }
     func turn() -> Packet {
         ["request": UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
-         "thread": data.s("thread"), "revision": data.n("revision"), "model": selectedModel, "effort": effortName]
+         "thread": data.s("thread"), "revision": data.n("revision"), "model": selectedModel.id, "effort": effortName]
     }
     func submit() {
         if app.busyNow { app.stop(); return }
@@ -769,8 +821,8 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
                 "\nКаждый участник получит текст выбранных файлов. Список действует только для этого запроса." :
                 "Провайдер получит текст этих файлов."
             guard app.confirm(heading, description + "\n\n" + attached.joined(separator: "\n"), "Передать") else { return }
-        } else if targets.count > 1 && !app.confirm("Поручить задачу двум участникам?", destination.stringValue +
-                "\nСначала будет отправлен один бриф. Следующий участник получит задание с учётом первого ответа.",
+        } else if targets.count > 1 && !app.confirm("Поручить задачу участникам команды?", destination.stringValue +
+                "\nКаждый следующий бриф будет составлен с учётом предыдущего ответа.",
                 "Запустить") { return }
         var packet = turn()
         packet["action"] = "send"

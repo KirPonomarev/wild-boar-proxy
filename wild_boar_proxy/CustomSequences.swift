@@ -259,6 +259,11 @@ final class Sequences: Surface {
     }
     func start() {
         guard validate() else { return }
+        guard app.chat.hasModel else {
+            note.stringValue = "Выберите подтверждённую модель для этого профиля."
+            note.textColor = .systemRed
+            return
+        }
         let payload = steps.map { $0.payload() }
         let names = payload.map { $0.s("alias") }
         let route = names.compactMap { name in

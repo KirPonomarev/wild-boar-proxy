@@ -502,6 +502,85 @@ class WorkspaceTests(TestCase):
         self.assertEqual(self.submit()["status"], "blocked")
         self.network.assert_not_called()
 
+    def test_catalogue_result_is_bound_to_the_requested_endpoint(self):
+        target = dict(provider="qwen", region="Singapore", workspace="example")
+        with mock.patch.object(self.providers, "discover", return_value=["example-chat"]) as discover:
+            result = self.workspace.handle({"action": "discover", **target}, self.notify)
+        discover.assert_called_once_with("qwen", "Singapore", "example")
+        self.assertEqual({key: result[key] for key in target}, target)
+        self.assertEqual(result["available"], ["example-chat"])
+        self.network.assert_not_called()
+
+    def _open_three_actor_team(self):
+        self.workspace.close()
+        self.providers.save([api_actor(), api_actor("Review"), api_actor("Test")], 1)
+        bot = self.base
+        model = "gpt-other"
+        def launch():
+            bot._model, bot._thread, bot._session = model, "empty", "separate"
+            bot._models = [{"id": model, "title": "New Model", "efforts": ["max"]}]
+            bot._rpc = mock.Mock()
+            return {"session": bot._session, "profile_bound": True, "models": bot._models, "model": model}
+
+        def start(**kwargs):
+            bot._thread = "new"
+            return model
+
+        self.enterContext(mock.patch.object(bot, "_launch", side_effect=launch))
+        self.enterContext(mock.patch.object(bot, "_verify_profile"))
+        self.enterContext(mock.patch.object(bot, "_verify_account"))
+        self.enterContext(mock.patch.object(bot, "_start_thread", side_effect=start))
+        orders = [{"action": "delegate", "task": text} for text in ("One", "Two", "Three")]
+        turns = self.enterContext(mock.patch.object(bot, "_complete_turn", side_effect=[
+            {"dispatch_id": f"unit-{i}", "output_text": json.dumps(answer)}
+            for i, answer in enumerate([*orders, "reviewed"])]))
+        choices = {"Codex": "orchestrator", "DIP": "developer", "Review": "reviewer", "Test": "tester"}
+        self.workspace = native.Workspace(bot, self.state, "chatgpt_plus_api", choices)
+        self.addCleanup(self.workspace.close)
+        opened = self.workspace.open()
+        self.assertEqual([actor["alias"] for actor in opened["actors"]], list(choices))
+        self.assertTrue(opened["delegate"])
+        return turns, dict(alias="Codex", choices=choices, targets=["Test", "DIP", "Review"],
+                           model=model, effort="max")
+
+    def test_non_luna_model_hands_off_to_three_in_the_confirmed_order(self):
+        turns, intent = self._open_three_actor_team()
+        for invalid in (["Test", "DIP", "Review", "Extra"], ["Test", "Test"], ["Missing"]):
+            self.assertEqual(self.submit(**dict(intent, targets=invalid))["status"], "blocked")
+        self.network.assert_not_called()
+        result = self.submit(**intent)
+        self.assertEqual(result["status"], "ok", result.get("machine_error_code"))
+        self.assertEqual(self.network.call_count, 3)
+        self.assertEqual(turns.call_count, 4)
+        rows = result["chat"]["messages"][1:]
+        self.assertEqual([row["delivery"]["step"] for row in rows], list(range(1, 8)))
+        self.assertTrue(all(row["delivery"]["total"] == 7 for row in rows))
+        self.assertEqual([row["delivery"]["role"] for row in rows[1::2]], ["tester", "developer", "reviewer"])
+        self.assertTrue(all(row["delivery"]["model"] == "gpt-other" for row in rows[::2]))
+        self.assertEqual(rows[-1]["delivery"]["operation"], "review")
+        self.assertIn("New Model", json.dumps(rows, ensure_ascii=False))
+
+    def test_partial_team_failure_never_dispatches_remaining_recipients(self):
+        turns, intent = self._open_three_actor_team()
+        self.network.side_effect = [self.network.return_value, SimpleNamespace(status_code=401, payload={})]
+        result = self.submit(**intent)
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(self.network.call_count, 2)
+        self.assertEqual(turns.call_count, 2)
+        self.assertFalse(any(row.get("delivery", {}).get("operation") == "review"
+                             for row in self.workspace.conversations.data()["messages"]))
+
+    def test_account_change_while_writing_brief_blocks_first_paid_call(self):
+        turns, intent = self._open_three_actor_team()
+        alternative = self.alternate_profile()
+        def change_during_brief(*args, **kwargs):
+            write_record(self.workspace.profiles.selector, {"profile": alternative})
+            return {"dispatch_id": "one", "output_text": '{"action":"delegate","task":"Check"}'}
+        turns.side_effect = change_during_brief
+        result = self.submit(**intent)
+        self.assertEqual(result["machine_error_code"], "WBP_CUSTOM_PROFILE_CHANGED")
+        self.network.assert_not_called()
+
     def test_only_confirmed_team_gets_selected_files_and_only_final_can_propose_an_edit(self):
         self.workspace.close()
         self.providers.save([api_actor(), api_actor("Check")], 1)

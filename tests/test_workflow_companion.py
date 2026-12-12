@@ -67,13 +67,66 @@ class WorkflowCompanionTest(unittest.TestCase):
             registry_document=document, adapter=mock.Mock(), live_dispatch_authorized=True,
         )
 
-    def start(self, state=None):
+    def start(self, state=None, *, custom=False):
         instance = self.bind()
+        instance.custom = custom
         with (mock.patch.object(companion, "EXECUTABLE", self.profile / "installation_id"),
               mock.patch.object(companion.subprocess, "run", return_value=mock.Mock(returncode=0)),
               mock.patch.object(companion, "_Channel", return_value=self.rpc)):
             result = instance.open_chat(state, "chatgpt_plus_api") if state else instance.open()
         return instance, result
+
+    def test_profile_catalog_default_is_authoritative_even_when_luna_is_present(self):
+        pages = iter([{"data": [{"model": "gpt-6-luna"}], "nextCursor": "next"},
+                      {"data": [{"model": "gpt-other", "isDefault": True,
+                                 "supportedReasoningEfforts": [{"reasoningEffort": "max"}],
+                                 "defaultReasoningEffort": "max"}]}])
+        def respond(method, **params):
+            if method == "model/list":
+                self.assertIs(params["includeHidden"], False)
+                return next(pages)
+            packet = self.standard_response(method, **params)
+            if method == "thread/start":
+                self.assertEqual(params["model"], "gpt-other")
+                packet["model"] = "gpt-other"
+            return packet
+        self.rpc.request.side_effect = respond
+        instance, result = self.start(custom=True)
+        self.assertEqual(result["model"], "gpt-other")
+        self.assertEqual(result["models"][1]["effort"], "max")
+        instance.select_model(result["session"], "gpt-other", "max")
+        with self.assertRaises(companion.CompanionError):
+            instance.select_model(result["session"], "gpt-6-luna", "max")
+
+    def test_no_default_defers_to_server_and_rejects_an_unlisted_model(self):
+        for chosen in ("gpt-other", "gpt-unlisted"):
+            def respond(method, **params):
+                if method == "model/list":
+                    return {"data": [{"model": "gpt-first"}, {"model": "gpt-other"}]}
+                packet = self.standard_response(method, **params)
+                if method == "thread/start":
+                    self.assertNotIn("model", params)
+                    packet["model"] = chosen
+                return packet
+            self.rpc.request.side_effect = respond
+            bot, result = self.start(custom=True)
+            if chosen == "gpt-other":
+                self.assertEqual(bot._model, chosen)
+                self.assertEqual(result["model"], chosen)
+            else:
+                self.assertEqual(result["machine_error_code"], "WBP_CUSTOM_MODEL")
+                self.assertFalse(bot._session)
+
+    def test_catalogue_never_silently_truncates(self):
+        bot = self.bind()
+        bot._rpc = self.rpc
+        pages = [{"data": [{"model": f"gpt-{i}"}], "nextCursor": str(i+1)} for i in range(6)]
+        pages[-1].pop("nextCursor")
+        self.rpc.request.side_effect = pages
+        self.assertEqual(len(bot._available_models()), 6)
+        self.rpc.request.side_effect = [pages[0], pages[0]]
+        with self.assertRaises(companion.CompanionError):
+            bot._available_models()
 
     def start_luna(self):
         state = self.chat_state()

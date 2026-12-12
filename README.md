@@ -110,7 +110,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-The macOS workflow release 0.4.7 opens the Wild Boar Proxy panel from
+The macOS workflow release 0.5.0 opens the Wild Boar Proxy panel from
 Applications. **Открыть Codex Custom** launches the separate native workspace
 with the profile and participants shown on **Старт**. The regular ChatGPT
 desktop stays untouched. Keep the existing private deployment for this local
@@ -124,13 +124,15 @@ build. Its account files and keys are excluded from the package.
    participants are configured, the menu refers to agents. Select a role
    for each participant, then press **Открыть Codex Custom**. Repeating
    the same launch focuses one window. Close it before changing modes.
-3. In Custom, select the primary model and effort available for the active
-   account. Choose a participant tab or address one by name, e.g.
+3. In Custom, select a primary model and reasoning effort from the active
+   account's catalogue. Custom uses the default reported by Codex. The role
+   stays assigned to Codex when you switch models. Choose a participant tab
+   or address one by name, e.g.
    `DIP: Ответь ровно pong`. Check the recipient and fee indication.
    Enter sends and Shift + Enter inserts a line break.
-4. To delegate with the default team, choose **Оркестратор** for Luna
-   and **Разработчик** or **Ревьюер** for DIP. Choose **Luna + DIP** or
-   start with “Луна, забрифуй DeepSeek”. The button shows **Поручить DIP**.
+4. To delegate with the default team, choose **Оркестратор** for Codex
+   and **Разработчик** or **Ревьюер** for DIP. Select their joint tab or
+   start with “Codex, забрифуй DIP”. The button shows **Поручить DIP**.
    The same thread shows the primary brief, provider reply and final review.
    A direct turn has one recipient. An approved handoff uses one external
    request per recipient. An error stops later steps without a retry or
@@ -142,9 +144,10 @@ build. Its account files and keys are excluded from the package.
    32,768-character step limit and stop before sending an oversized context.
    **Остановить** interrupts a pending API response and stops later steps.
    A provider can still charge for a request it has already received.
-5. For two participants choose **Команда**, or name them in order, e.g.
-   “Луна, попроси DIP и Kimi проверить решение”. Confirm the order. The
-   primary model receives the first result before preparing the second brief.
+5. To contact two or three external actors, choose **Команда** or name them
+   in order, e.g. “Codex, попроси DIP и Kimi проверить решение”. Confirm the
+   recipients. The primary model receives each result before preparing
+   the next brief. The final review runs in the same Custom thread.
    In a team tab, select the participant below the tabs, then choose their
    role in the menu. The member row shows the order and all current roles.
    **Детали ответов** shows the step, model, role, context, elapsed time
@@ -182,17 +185,21 @@ close Custom, check the selection in WBP and open Custom again.
   dedicated account. Switching clears pending chat input and file selection.
 - **Провайдеры** accepts a key locally through a separate native pipe.
   Select the appropriate region, load available models or enter an ID.
-  The initial list contains examples. DeepSeek, Kimi, GLM, Qwen and
-  OpenRouter have independent provider settings. Qwen accepts an optional
-  workspace ID. A successful catalogue lookup does not prove a paid turn.
-- **Участники** assigns one or two independently named external slots.
-  `Agent 1` is the primary participant. External slots retain `Agent 2`
-  and `Agent 3`. `DIP` is reserved for DeepSeek. Choose API or an admitted
+  The initial list contains examples. Choose a provider and region first.
+  Custom requests its model catalogue when a saved key is available and
+  the endpoint selection changes. The key stays bound to that provider.
+  DeepSeek, Kimi, GLM and Qwen have provider-specific options. Qwen accepts
+  a workspace ID. The shared OpenAI-compatible adapter has pinned endpoints
+  for OpenRouter, Mistral, Groq, Cerebras and Gemini. Model discovery does
+  not run a completion or verify that a particular model can answer.
+- **Участники** assigns one to three independently named external slots.
+  `Agent 1` is the primary participant. External slots have aliases
+  `Agent 2`, `Agent 3` and `Agent 4`. `DIP` is reserved for DeepSeek. Choose API or an admitted
   Kimi or Qwen one-shot CLI with its own installation and login. An
   unverified CLI stays unavailable. No CLI is installed or signed in
   automatically. **Сохранить участников** updates the local selection.
   **Вернуть команду WBP** restores the original configured team while
-  retaining credentials and conversations. **Только Codex** excludes both
+  retaining credentials and conversations. **Только Codex** excludes all
   external participants for that session.
 
 ### Context, roles and workflows
@@ -280,8 +287,10 @@ the running panel for the same deployment. For package smoke
 verification, the executable accepts `--smoke-web-shell-json` and uses an
 isolated temporary deployment.
 
-To roll back the local 0.4.7 build, finish any active work, close Custom,
-stop only the WBP panel and restore the saved 0.4.6 WBP bundle in
+To roll back the local 0.5.0 build, finish any active work and use
+**Вернуть команду WBP** or save up to two compatible participants if
+the current roster includes a third actor or a new provider. Close Custom,
+stop only the WBP panel and restore the saved 0.4.7 WBP bundle in
 Applications. Reopen WBP. Leave the deployment, account bindings,
 API credentials, conversations and undo records in place. Older versions
 may not display newer profiles, rosters or history. Keep a copy of the

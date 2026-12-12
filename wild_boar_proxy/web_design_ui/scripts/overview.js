@@ -1002,7 +1002,8 @@ function configureChat(profile) {
     name.title = actor.aliases.slice(1).join(" · ");
     const provider = document.createElement("span");
     provider.className = "secondary";
-    const names = { deepseek: "DeepSeek", kimi: "Kimi", qwen: "Qwen", glm: "GLM", openrouter: "OpenRouter" };
+    const names = { deepseek: "DeepSeek", kimi: "Kimi", qwen: "Qwen", glm: "GLM", openrouter: "OpenRouter",
+      mistral: "Mistral", groq: "Groq", cerebras: "Cerebras", gemini: "Gemini" };
     provider.textContent = actor.primary ? "Отдельный профиль · " + profile.label : (names[actor.provider] || actor.provider) +
       (actor.transport === "cli" ? " · CLI" : "");
     if (profile.desktop_settings && !actor.primary) {

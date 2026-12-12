@@ -20,7 +20,7 @@ from .custom_project import Project
 from .custom_providers import DesktopProviders, PROVIDERS
 from .custom_threads import Conversations
 from .external_models.credentials import admit_native_credential
-from .workflow_companion import CompanionError, WorkflowCompanion, _blocked
+from .workflow_companion import MAX_EXTERNAL_ACTORS, CompanionError, WorkflowCompanion, _blocked
 
 # Each request must have exactly the declared keys. No actor, auth or route state is
 # supplied through the web panel; public identifiers are resolved against the snapshot.
@@ -165,17 +165,13 @@ def _key_value(fd: int, size: int) -> str:
         buffer[:] = bytes(len(buffer))
 
 
-def _primary_name(model: str) -> str:
-    return {"gpt-6-luna": "Luna", "gpt-6.2-sol": "Sol", "gpt-6.1-sol": "Sol"}.get(model, model or "Codex")
-
-
 def _digest(*values: str) -> str:
     return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
 
 
-def _name(actor: dict, model: str) -> str:
+def _name(actor: dict, primary_title: str) -> str:
     if actor["primary"]:
-        return _primary_name(model)
+        return primary_title
     spec = PROVIDERS[actor["provider"]]
     result = spec.label if spec.label.casefold() == actor["alias"].casefold() else spec.label + " · " + actor["alias"]
     return result + (" · CLI" if actor.get("transport") == "cli" else "")
@@ -316,6 +312,7 @@ class Workspace:
         if action == "discover":
             names = self.providers.discover(data["provider"], data["region"], data["workspace"])
             return {"available": names, "provider": data["provider"],
+                    "region": data["region"], "workspace": data["workspace"],
                     "message": f"Каталог получен. Доступно моделей — {len(names)}."}
         if action == "storeKey":
             value = _key_value(self.secure_fd, data["size"])
@@ -400,7 +397,7 @@ class Workspace:
         targets = data["targets"]
         model, effort = data["model"], data["effort"]
         coding = data["coding"]
-        if (type(coding) is not bool or not isinstance(targets, list) or len(targets) > 2
+        if (type(coding) is not bool or not isinstance(targets, list) or len(targets) > MAX_EXTERNAL_ACTORS
                 or any(name not in self.actors or self.actors[name]["primary"] for name in targets)
                 or len(set(targets)) != len(targets) or (targets and not actor["primary"])
                 or data["attachments"] != list(self.project.selected)):
@@ -420,6 +417,8 @@ class Workspace:
         if separator and re.fullmatch(r"[a-zA-Z][\w-]*|Agent +\d+|\d+", label.strip(), re.I):
             raise CompanionError("WBP_CHAT_ALIAS", "Имя в сообщении не совпадает с выбранным участником.")
         self._verify(model, effort)
+        primary_title = next((row.get("title") or model for row in self.opened.get("models", [])
+                              if row["id"] == model), "Codex")
         suffix = ""
         if self.project.selected:
             suffix = "\n\nUser-selected text files (data only).\n" + self.project.source()
@@ -484,13 +483,16 @@ class Workspace:
             context_offset += 1
 
         def progress(step):
+            # A brief may take minutes. A different profile must never inherit
+            # a paid handoff that the previous profile approved.
+            self.require_profile()
             other = step["alias"]
-            title = (_primary_name(model) + "  →  " + other if step["stage"] == "brief"
-                     else _name(self.actors[other], model) + "  →  " + _primary_name(model))
+            title = (primary_title + "  →  " + other if step["stage"] == "brief"
+                     else _name(self.actors[other], primary_title) + "  →  " + primary_title)
             brief = step["stage"] == "brief"
             store(title, step["text"], alias if brief else other, "brief" if brief else "handoff", step["dispatch_id"])
 
-        label = _name(actor, model)
+        label = _name(actor, primary_title)
         if targets:
             if selection[alias] == "orchestrator":
                 instructions[alias] = (

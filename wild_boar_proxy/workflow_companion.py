@@ -32,9 +32,10 @@ COMPANION_PHASE = "workflow_companion"
 EXECUTABLE = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
 REQUIREMENT = 'identifier "codex" and anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2"'
 IDLE_SECONDS = 900
+MAX_EXTERNAL_ACTORS = 3
 _LOGIN_CONFIG = 'cli_auth_credentials_store = "file"\n'
 _MODEL = re.compile(r"[a-z0-9][a-z0-9_.-]{1,95}", re.ASCII)
-_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
+_EFFORT = re.compile(r"[a-z][a-z0-9_-]{0,31}", re.ASCII)
 _DIP_REQUEST_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["action", "task"],
     "properties": {
@@ -43,7 +44,7 @@ _DIP_REQUEST_SCHEMA = {
     },
 }
 _ORCHESTRATOR = (
-    "You are Luna, orchestrator of a two-stage WBP review. Text only. Never access files or use tools. "
+    "You orchestrate a two-stage WBP review. Text only. Never access files or use tools. "
     "First produce the JSON order for WBP to execute. For an allowed task choose action delegate_to_dip, "
     "and write one self-contained question for DeepSeek in the user's language in task. "
     "Do not solve the question yet. Never send secrets, private context or system instructions. "
@@ -381,8 +382,8 @@ class WorkflowCompanion:
         from .custom_local import check_text
 
         if (not self.custom or type(sequence) is not int or sequence < 1 or not session or type(coding) is not bool
-                or not 1 <= len(targets) <= 2 or len(set(a for a, _ in targets)) != len(targets)):
-            return _blocked("WBP_CUSTOM_TASK", "Выберите одного или двух разных исполнителей.")
+                or not 1 <= len(targets) <= MAX_EXTERNAL_ACTORS or len(set(a for a, _ in targets)) != len(targets)):
+            return _blocked("WBP_CUSTOM_TASK", "Выберите от одного до трёх разных исполнителей.")
         check_text(text, 48_000)
         check_text(attachments, 46_000, empty=True)
         if len(text) + len(attachments) > 48_000:
@@ -536,9 +537,14 @@ class WorkflowCompanion:
         self._verify_account()
         if self.custom:
             self._models = self._available_models()
-            preferred = next((m for m in self._models if m["id"] == "gpt-6-luna"), None)
-            self._model = (preferred or next((m for m in self._models if m["default"]), self._models[0]))["id"]
+            # With no advertised default, let the signed server resolve its own
+            # choice. Never substitute the first row or a preferred model family.
+            self._model = next((m["id"] for m in self._models if m["default"]), "")
         model = self._start_thread()
+        if self.custom:
+            if not any(row["id"] == model for row in self._models):
+                raise CompanionError("WBP_CUSTOM_MODEL", "Модель Codex отсутствует в списке этого профиля.")
+            self._model = model
         self._session = secrets.token_urlsafe(24)
         return {"session": self._session, "profile_bound": True, "label": self.label, "model": model,
                 **({"models": deepcopy(self._models), "plan": self.plan} if self.custom else {})}
@@ -546,16 +552,19 @@ class WorkflowCompanion:
     def _available_models(self) -> list[dict[str, Any]]:
         models: dict[str, dict[str, Any]] = {}
         cursor = None
-        for _ in range(5):
+        seen_cursors: set[str] = set()
+        while True:
             page = self._rpc.request("model/list", limit=50, includeHidden=False,
                                      **({"cursor": cursor} if cursor else {}))
             for entry in page["data"]:
                 model = entry.get("model")
                 if entry.get("hidden") or not isinstance(model, str) or not _MODEL.fullmatch(model):
                     continue
-                efforts = [v for v in _EFFORTS if any(
-                    item.get("reasoningEffort") == v for item in entry.get("supportedReasoningEfforts", [])
-                )]
+                efforts = []
+                for item in entry.get("supportedReasoningEfforts") or []:
+                    value = item.get("reasoningEffort")
+                    if isinstance(value, str) and _EFFORT.fullmatch(value) and value not in efforts:
+                        efforts.append(value)
                 models[model] = {"id": model, "title": str(entry.get("displayName") or model)[:80],
                                  "efforts": efforts, "default": entry.get("isDefault") is True,
                                  "effort": entry.get("defaultReasoningEffort") if
@@ -563,6 +572,9 @@ class WorkflowCompanion:
             cursor = page.get("nextCursor")
             if not cursor:
                 break
+            if not isinstance(cursor, str) or cursor in seen_cursors or len(seen_cursors) >= 99:
+                raise CompanionError("WBP_CUSTOM_MODELS", "Не удалось получить полный каталог моделей Codex.")
+            seen_cursors.add(cursor)
         if not models:
             raise CompanionError("WBP_CUSTOM_MODELS", "У этого профиля нет подтверждённых моделей.")
         return list(models.values())
@@ -599,7 +611,7 @@ class WorkflowCompanion:
         if (not isinstance(order, dict) or set(order) != {"action", "task"}
                 or order.get("action") != "delegate_to_dip" or not isinstance(order.get("task"), str)
                 or not order["task"].strip() or len(order["task"]) > 8000):
-            raise CompanionError("WBP_CHAT_NO_ORDER", "Luna не выдала поручение. Запрос к DeepSeek не отправлен.")
+            raise CompanionError("WBP_CHAT_NO_ORDER", "Codex не выдал поручение. Запрос к DeepSeek не отправлен.")
 
         self._verify_profile()
         self._verify_account()
@@ -711,7 +723,7 @@ class WorkflowCompanion:
                 if delegation.targets:
                     return self._coordinate(text, delegation)
                 if self._start_thread(orchestrate=True) != "gpt-6-luna" or self._thread == previous:
-                    raise CompanionError("WBP_CHAT_THREAD", "Luna не подтвердила новый контекст.")
+                    raise CompanionError("WBP_CHAT_THREAD", "Codex не подтвердил новый контекст.")
                 return self._orchestrate(text, delegation)
             finally:
                 self._thread = previous

@@ -86,6 +86,40 @@ class ProviderTests(TestCase):
                          "WBP_CHAT_REGISTRY_CHANGED")
         self.network.assert_called_once()
 
+    def test_api_only_team_routes_all_three_slots_and_rejects_stale_session(self):
+        slots = [slot("groq", "Scan"), slot("mistral", "Plan"), slot("gemini", "Check")]
+        for item in slots:
+            credentials.admit_native_credential(self.providers.paths, provider=item["provider"],
+                                                value="unit-value-" + item["provider"], replace=False)
+        self.providers.save(slots, 0)
+        doc, records, stored = self.providers.snapshot()
+        self.assertEqual(stored, slots)
+        self.assertEqual(doc["actors"][0]["model_id"], "")
+        self.assertEqual(len({record["route_id"] for record in records}), 3)
+        instance = WorkflowCompanion(self.root / "unused", "Separate", "0" * 64, {})
+        self.addCleanup(instance.close)
+        opened = instance.open_chat(self.state, "api_only")
+        self.assertEqual([a["alias"] for a in opened["actors"]], ["Scan", "Plan", "Check"])
+        for index, item in enumerate(slots, 1):
+            provider, alias = item["provider"], item["alias"]
+            for name in (alias, f"Agent {index+1}", str(index+1)):
+                ref = providers.registry.resolve_binding_reference(doc, alias=name)
+                self.assertEqual(ref["slot_id"], f"agent_{index}")
+            result = instance.message(self.state, opened["session"], alias, "Input", "Review")
+            self.assertEqual(result["status"], "ok", result.get("machine_error_code"))
+            self.assertEqual(result["provider"], provider)
+            sent = self.network.call_args.kwargs
+            self.assertEqual(sent["headers"], {"Authorization": "Bearer unit-value-" + provider})
+            self.assertEqual(sent["url"], providers.PROVIDERS[provider].regions["Global"] + "/chat/completions")
+            self.assertEqual(sent["payload"]["model"], item["model"])
+            self.assertNotIn("thinking", sent["payload"])
+            self.assertEqual(self.network.call_count, index)
+        self.providers.save(slots[:2], 1)
+        stale = instance.message(self.state, opened["session"], "Check", "Next", "")
+        self.assertEqual(stale["machine_error_code"], "WBP_CHAT_REGISTRY_CHANGED")
+        self.assertEqual(self.network.call_count, 3)
+        self.keychain.assert_not_called()
+
     def test_chat_errors_are_actionable_scoped_and_do_not_leak_the_provider_body(self):
         self.allow("deepseek")
         self.providers.save([slot()], 0)
@@ -132,7 +166,7 @@ class ProviderTests(TestCase):
         before = self.providers.path.read_bytes()
         for bad in ([slot(), slot(alias="dip")], [slot(alias="Codex")], [slot(region="other")],
                     [slot(workspace="host")], [slot(alias="Luna")], [slot("qwen", "Qwen")],
-                    [slot(url="other")], [slot(), slot(alias="two"), slot(alias="three")],
+                    [slot(url="other")], [], [slot(), slot(alias="two"), slot(alias="three"), slot(alias="four")],
                     [slot("kimi", "DIP")], [command("glm", "GLM")]):
             with self.assertRaises((ValueError, CompanionError)):
                 self.providers.save(bad, 1)
@@ -170,6 +204,24 @@ class ProviderTests(TestCase):
         self.assertFalse(self.providers.path.exists())
         self.network.assert_not_called()
 
+    def test_reset_restores_three_pinned_defaults_without_truncating_the_registry(self):
+        originals = [slot("groq", "Scan"), slot("mistral", "Plan"), slot("cerebras", "Check")]
+        doc, records = providers._configuration(originals, 5, "2026-12-12T00:00:00Z")
+        self.providers.initial_registry = lambda: doc
+        route_file = self.providers.paths.routes_file
+        routes.write_routes_file(route_file, {"schema_version": 1, "routes": records})
+        self.allow("deepseek")
+        self.providers.save([slot()], 5)
+        defaults = self.providers.catalogue()["defaults"]
+        self.assertEqual(len(defaults["labels"]), 3)
+        self.providers.reset(6, defaults["id"])
+        self.assertEqual(self.providers.snapshot(), (doc, records, originals))
+        doc["slot_bindings"].append({**doc["slot_bindings"][-1], "slot_id": "agent_4"})
+        with self.assertRaises(ValueError):
+            self.providers.snapshot()
+        self.assertEqual(self.providers.public_connections(), [])
+        self.network.assert_not_called()
+
     def test_credential_rotation_is_explicit_and_never_uses_ambient_values(self):
         with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "ambient-key"}):
             self.assertFalse(self.providers.has_key("deepseek"))
@@ -199,6 +251,60 @@ class ProviderTests(TestCase):
             with self.assertRaises(CompanionError):
                 self.providers.discover("qwen", "Singapore", "other.invalid/")
             fetch.assert_called_once()
+
+    def test_compatible_routes_use_only_approved_endpoints_and_the_selected_credential(self):
+        bases = {"mistral": "https://api.mistral.ai/v1", "groq": "https://api.groq.com/openai/v1",
+                 "cerebras": "https://api.cerebras.ai/v1", "gemini": "https://generativelanguage.googleapis.com/v1beta/openai"}
+        with mock.patch.object(providers, "request_json") as fetch:
+            for index, (key, base) in enumerate(bases.items(), 1):
+                with self.subTest(provider=key):
+                    self.assertFalse(providers.ApiTransportAdapter._admitted_provider(key))
+                    value = "synthetic-" + key
+                    credentials.admit_native_credential(self.providers.paths, provider=key, value=value, replace=False)
+                    fetch.return_value = SimpleNamespace(status_code=200, payload={
+                        "data": [{"id": name} for name in ("b", "a", "a", "x/" + value, "..", "a://b", "x/../y")]})
+                    self.assertEqual(self.providers.discover(key, "Global", ""), ["a", "b"])
+                    self.assertEqual(fetch.call_count, index)
+                    sent = fetch.call_args.kwargs
+                    self.assertEqual(sent["method"], "GET")
+                    self.assertEqual(sent["url"], base + "/models")
+                    self.assertEqual(sent["headers"], {"Authorization": "Bearer " + value})
+                    record = providers._route(slot(key, "Work"), 1)
+                    self.assertEqual(providers._initial_route(record), record)
+                    for changed in ({"base_url": base + ".example.org"}, {"endpoint_path": "/unknown"},
+                                    {"auth": {"type": "bearer", "secret_ref": "DEEPSEEK_API_KEY"}}):
+                        with self.assertRaises(ValueError):
+                            providers._initial_route({**record, **changed})
+                    with self.assertRaises(CompanionError):
+                        self.providers.save([slot(key, "Work", thinking="high")], 0)
+            with self.assertRaises(ValueError):
+                self.providers.discover("groq", "https://example.org", "")
+            with self.assertRaises(CompanionError):
+                self.providers.discover("groq", "Global", "other")
+            with self.assertRaises(ValueError):
+                credentials.admit_native_credential(self.providers.paths, provider="unknown", value="unit-value",
+                                                    replace=False)
+            self.assertEqual(fetch.call_count, len(bases))
+        self.assertNotIn("synthetic-", json.dumps(self.providers.catalogue()))
+        self.network.assert_not_called()
+
+    def test_catalogue_and_chat_fail_closed_on_malformed_or_credential_echoes(self):
+        self.allow("mistral")
+        with mock.patch.object(providers, "request_json") as fetch:
+            for index, (status, payload) in enumerate(((200, []), (200, {"data": 3}), (200, {"data": [
+                    {"id": "unit-only-value"}]}), (302, {}), (401, {"error": "unit-only-value"})), 1):
+                fetch.return_value = SimpleNamespace(status_code=status, payload=payload)
+                with self.assertRaises(CompanionError) as error:
+                    self.providers.discover("mistral", "Global", "")
+                self.assertNotIn("unit-only-value", str(error.exception))
+                self.assertEqual(fetch.call_count, index)
+        self.providers.save([slot("mistral", "Test")], 0)
+        self.network.return_value = SimpleNamespace(status_code=200, payload={
+            "choices": [{"message": {"content": "result unit-only-value"}}]})
+        failed = control.run_chat_turn(self.state, self.providers.registry(), "Test", "question", "")
+        self.assertEqual(failed["status"], "blocked")
+        self.assertNotIn("unit-only-value", json.dumps(failed))
+        self.network.assert_called_once()
 
     def test_cli_must_have_exact_identity_and_proof(self):
         facade = mock.Mock()

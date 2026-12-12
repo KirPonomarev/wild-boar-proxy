@@ -28,6 +28,7 @@ from .runtime import build_command_payload
 from .web_ingress import origin_header_is_allowed
 from .web_rate_limit import WebPostRateLimiter
 from .web_token import WebTokenState, verify_web_token, web_post_csrf_valid
+from .workflow_companion import MAX_EXTERNAL_ACTORS
 
 WEB_WORKFLOW_CONTROL_SCHEMA_VERSION = 2
 
@@ -585,7 +586,7 @@ def chat_actors(document: Mapping[str, Any]) -> list[dict[str, Any]]:
             "provider": actor["provider_id"], "role": assignments.get(binding["slot_id"], {}).get("role_label"),
             **({"transport": "cli"} if cli else {}),
         })
-    if sum(not a["primary"] for a in roster) > 2:
+    if sum(not a["primary"] for a in roster) > MAX_EXTERNAL_ACTORS:
         return []
     return sorted(roster, key=lambda a: not a["primary"])
 

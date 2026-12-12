@@ -21,12 +21,13 @@ from .custom_agent_bindings import default_agent_bindings, _has_mixed_confusable
 from .custom_local import check_text, directory, read_record, write_record
 from .deepseek_route_profile import build_deepseek_route_definition
 from .external_models import credentials, routes
+from .external_models.contracts import ROUTE_SCHEMA_VERSION
 from .external_models.http_client import request_json
 from .external_models.paths import ExternalModelsPaths
 from .external_models.validate import _provider_headers
 from .kimi_glm_provider_slices import build_glm_route_definition, build_kimi_route_definition
 from .qwen_provider_slice import build_qwen_route_definition
-from .workflow_companion import CompanionError, _blocked
+from .workflow_companion import MAX_EXTERNAL_ACTORS, CompanionError, _blocked
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,25 @@ class Provider:
     models: tuple[str, ...]
     regions: dict[str, str]
     listing: str = "/models"
+    supports_thinking: bool = True
+
+
+def _compatible(key: str, label: str, base: str, example: str) -> Provider:
+    """Fixed OpenAI-compatible endpoints, each with a separate broker reference."""
+    def build(*, route_id: str = f"wbp-{key}-primary", upstream_model: str = example, enabled: bool = False):
+        return {
+            "schema_version": ROUTE_SCHEMA_VERSION,
+            "route_id": route_id, "display_name": label, "provider": key,
+            "base_url": base, "endpoint_path": "/chat/completions",
+            "upstream_model": upstream_model, "compatibility": "openai_chat_completions",
+            "auth": {"type": "bearer", "secret_ref": credentials.native_credential_ref(key)},
+            "cost_class": "paid_direct", "lane_role": f"{key}_api_lane",
+            "fallback_eligible": False, "enabled": enabled,
+            "transform_profile": "openai_chat_passthrough",
+            "response_profile": "openai_chat_choices_message", "check_max_tokens": 4096,
+        }
+
+    return Provider(label, build, (example,), {"Global": base}, supports_thinking=False)
 
 
 PROVIDERS = {
@@ -48,8 +68,12 @@ PROVIDERS = {
     "qwen": Provider("Qwen", build_qwen_route_definition, ("qwen-plus", "qwen-max", "qwen3-max"),
                      {"Singapore": "https://dashscope-intl.aliyuncs.com", "Beijing": "https://dashscope.aliyuncs.com"},
                      "/api/v1/models"),
-    "openrouter": Provider("OpenRouter", build_glm_route_definition, ("deepseek/deepseek-chat",),
-                           {"Global": "https://openrouter.ai/api/v1"}),
+    "openrouter": _compatible("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "deepseek/deepseek-chat"),
+    "mistral": _compatible("mistral", "Mistral", "https://api.mistral.ai/v1", "mistral-small-latest"),
+    "groq": _compatible("groq", "Groq", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b"),
+    "cerebras": _compatible("cerebras", "Cerebras", "https://api.cerebras.ai/v1", "gpt-oss-120b"),
+    "gemini": _compatible("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai",
+                          "gemini-2.5-flash"),
 }
 CLI = ("kimi", "qwen")
 _MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,143}")
@@ -58,7 +82,8 @@ _FACADE_TOOLS = {"kimi": "kimi-cli", "qwen": "qwen-cli"}
 
 
 def _base(provider: str, region: str, workspace: str) -> str:
-    if provider not in PROVIDERS or region not in PROVIDERS[provider].regions:
+    if (not all(isinstance(value, str) for value in (provider, region, workspace))
+            or provider not in PROVIDERS or region not in PROVIDERS[provider].regions):
         raise ValueError("Invalid provider or region")
     if workspace:
         if provider != "qwen" or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,58}", workspace):
@@ -68,13 +93,17 @@ def _base(provider: str, region: str, workspace: str) -> str:
     return PROVIDERS[provider].regions[region]
 
 
+def _valid_model(model: Any) -> bool:
+    return isinstance(model, str) and bool(_MODEL_ID.fullmatch(model)) and ".." not in model and "://" not in model
+
+
 def _route(slot: dict, index: int) -> dict:
     key, model = slot["provider"], slot["model"]
     provider = PROVIDERS[key]
     base = _base(key, slot["region"], slot["workspace"])
-    if (not _MODEL_ID.fullmatch(model) or ".." in model or "://" in model or
+    if (not _valid_model(model) or
             slot["thinking"] not in ("off", "high", "max") or
-            (slot["thinking"] != "off" and (key == "openrouter"
+            (slot["thinking"] != "off" and (not provider.supports_thinking
                 or (key == "kimi" and not model.startswith(("kimi-k3", "kimi-k2.6")))
                 or (key == "qwen" and model != "qwen3-max")))):
         raise CompanionError("WBP_CUSTOM_MODEL", "Проверьте название модели и режим рассуждения.")
@@ -83,9 +112,6 @@ def _route(slot: dict, index: int) -> dict:
     digest = hashlib.sha256(identity.encode()).hexdigest()[:12]
     record = provider.builder(route_id=f"wbp-custom-{index}-{key}-{digest}", upstream_model=model, enabled=True)
     record.update(provider=key, base_url=base, display_name=provider.label, lane_role=f"{key}_api_lane")
-    if key == "openrouter":
-        record["auth"] = {"type": "bearer", "secret_ref": "OPENROUTER_API_KEY"}
-        record.pop("thinking", None)
     if slot["thinking"] != "off":
         record["thinking"] = {"type": "enabled", "reasoning_effort": slot["thinking"]}
     routes.validate_route_schema(record)
@@ -93,7 +119,7 @@ def _route(slot: dict, index: int) -> dict:
 
 
 def _configuration(slots: list, revision: int, timestamp: str) -> tuple[dict, list[dict]]:
-    if (not isinstance(slots, list) or not 1 <= len(slots) <= 2 or type(revision) is not int
+    if (not isinstance(slots, list) or not 1 <= len(slots) <= MAX_EXTERNAL_ACTORS or type(revision) is not int
             or revision < 1 or not isinstance(timestamp, str) or not timestamp):
         raise ValueError("Invalid desktop roster")
     records, bindings = [], []
@@ -120,7 +146,9 @@ def _configuration(slots: list, revision: int, timestamp: str) -> tuple[dict, li
             records.append(record)
         bindings.append({"display_name": alias, "aliases": [alias, f"Agent {index + 1}", str(index + 1)],
                          "route_id": record["route_id"]})
-    raw = default_agent_bindings(primary_model_id="gpt-6-luna", api_route_id=bindings[0]["route_id"],
+    # This overlay owns external bindings only. The profile-bound thread
+    # selects the primary model after the account has been verified.
+    raw = default_agent_bindings(primary_model_id="", api_route_id=bindings[0]["route_id"],
                                  additional_api_routes=bindings[1:])
     raw[1].update(bindings[0])
     document = registry.build_actor_registry_document(raw, route_records=records)
@@ -142,12 +170,12 @@ def _initial_route(route: dict) -> dict:
     provider = route["provider"]
     spec = PROVIDERS[provider]
     expected = spec.builder()
-    reference = "OPENROUTER_API_KEY" if provider == "openrouter" else expected["auth"]["secret_ref"]
     routes.validate_route_schema(route)
     if (route.get("base_url") not in spec.regions.values() or route["endpoint_path"] != expected["endpoint_path"]
-            or route["auth"] != {"type": "bearer", "secret_ref": reference} or route.get("fallback_eligible")
-            or not _MODEL_ID.fullmatch(route["upstream_model"])):
+            or route["auth"] != expected["auth"] or route.get("fallback_eligible") is not False
+            or not _valid_model(route["upstream_model"])):
         raise ValueError("Unapproved desktop route")
+    check_text(route["upstream_model"], 144)
     return route
 
 
@@ -202,10 +230,14 @@ class DesktopProviders(ApiTransportAdapter):
 
     def _defaults(self) -> tuple[dict, list[dict], list[dict]]:
         doc, records, slots = self.initial_registry(), [], []
-        for binding in doc.get("slot_bindings", []):
-            if binding.get("slot_id") == registry.PRIMARY_SLOT_ID or not binding.get("enabled"):
-                continue
-            record = _initial_route(super()._load_routes()[binding["route_id"]])
+        bindings = [b for b in doc.get("slot_bindings", [])
+                    if b.get("slot_id") != registry.PRIMARY_SLOT_ID and b.get("enabled")]
+        if len(bindings) > MAX_EXTERNAL_ACTORS:
+            raise ValueError("Invalid desktop roster")
+        # All slots in this snapshot must refer to the same route-file read.
+        available = super()._load_routes() if bindings else {}
+        for binding in bindings:
+            record = _initial_route(available[binding["route_id"]])
             records.append(record)
             spec = PROVIDERS[record["provider"]]
             region = next(name for name, base in spec.regions.items() if base == record["base_url"])
@@ -219,7 +251,7 @@ class DesktopProviders(ApiTransportAdapter):
             return {}
         try:
             doc, records, slots = self._defaults()
-            if not 1 <= len(slots) <= 2 or not registry.validate_actor_registry_document(doc).get("valid"):
+            if not slots or not registry.validate_actor_registry_document(doc).get("valid"):
                 return {}
             # The panel may change between display and confirmation.
             stamp = json.dumps([slots, [r["enabled"] for r in records]],
@@ -242,6 +274,12 @@ class DesktopProviders(ApiTransportAdapter):
 
     def _load_routes(self) -> dict[str, dict]:
         return {r["route_id"]: r for r in self.snapshot()[1]}
+
+    @staticmethod
+    def _admitted_provider(provider_id: str) -> bool:
+        # Desktop routes are rebuilt from pinned presets or checked by
+        # _initial_route. Do not expand the general transport admission list.
+        return provider_id in PROVIDERS
 
     def _credential_presence(self, provider_id, route):
         # This deployment has no ambient Keychain or environment fallback.
@@ -300,28 +338,34 @@ class DesktopProviders(ApiTransportAdapter):
                               for key, spec in PROVIDERS.items()]}
 
     def discover(self, provider: str, region: str, workspace: str) -> list[str]:
+        base = _base(provider, region, workspace)
         if not self.has_key(provider):
             raise CompanionError("WBP_CUSTOM_KEY", "Сначала добавьте ключ этого провайдера.")
-        base = _base(provider, region, workspace)
         spec = PROVIDERS[provider]
-        record = _route({"provider": provider, "region": region, "workspace": workspace,
-                         "model": spec.models[0], "thinking": "off"}, 1)
         try:
-            response = request_json(url=base + spec.listing, method="GET", headers=_provider_headers(record, self.paths),
+            headers = _provider_headers(spec.builder(), self.paths)
+            bearer = headers["Authorization"].removeprefix("Bearer ")
+            response = request_json(url=base + spec.listing, method="GET", headers=headers,
                                     timeout_seconds=18, max_body_bytes=8_000_000)
         except Exception:
             raise CompanionError("WBP_CUSTOM_NETWORK", "Каталог недоступен. Проверьте сеть и регион.") from None
+        if type(response.status_code) is not int or not 100 <= response.status_code <= 599:
+            raise CompanionError("WBP_CUSTOM_CATALOG", "Некорректный ответ каталога провайдера.")
         if response.status_code != 200:
             raise CompanionError("WBP_CUSTOM_CATALOG", f"Каталог недоступен (HTTP {response.status_code}). Проверьте ключ и регион.")
-        data = response.payload.get("data") or response.payload.get("output") or response.payload.get("models")
+        payload = response.payload if isinstance(response.payload, dict) else {}
+        data = payload.get("data") or payload.get("output") or payload.get("models")
         if isinstance(data, dict):
             data = data.get("models") or data.get("model_list")
         names = set()
-        for row in data or ():
+        for row in data if isinstance(data, list) else ():
             if isinstance(row, dict):
                 name = row.get("id") or row.get("model") or row.get("model_name")
-                if isinstance(name, str) and _MODEL_ID.fullmatch(name) and not self._contains_secret_shaped_value(name):
-                    names.add(name)
+                if _valid_model(name) and bearer not in name:
+                    try:
+                        names.add(check_text(name, 144))
+                    except CompanionError:
+                        continue
         if not names:
             raise CompanionError("WBP_CUSTOM_CATALOG", "Провайдер не вернул список моделей. Проверьте ID вручную.")
         return sorted(names)[:1500]

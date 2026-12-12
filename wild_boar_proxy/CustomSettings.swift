@@ -2,8 +2,41 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import AppKit
 
-final class Slot: Surface {
-    let second: Bool
+// Discovery can request only the enrolled provider and its selected region.
+// No URL, model, key, conversation or paid turn is included.
+struct CatalogEndpoint: Equatable {
+    let provider: String
+    let region: String
+    let workspace: String
+
+    var request: Packet {
+        ["action": "discover", "provider": provider, "region": region, "workspace": workspace]
+    }
+
+    func models(_ result: Packet, current: CatalogEndpoint) -> [String]? {
+        guard self == current, result.s("action") == "discover", result.s("status") == "ok",
+              provider == result.s("provider"), region == result.s("region"),
+              workspace == result["workspace"] as? String, !result.strings("available").isEmpty else { return nil }
+        return result.strings("available")
+    }
+}
+
+private extension NSComboBox {
+    func manualValue(chosen: Bool) -> String {
+        // A typed ID can still be in the field editor when the user requests a refresh.
+        chosen || stringValue != (objectValues.first as? String) ? stringValue : ""
+    }
+
+    func displayModels(_ names: [String], keeping value: String = "") {
+        removeAllItems()
+        addItems(withObjectValues: names)
+        stringValue = value.isEmpty ? names.first ?? "" : value
+    }
+}
+
+final class Slot: Surface, NSTextFieldDelegate {
+    let position: Int
+    var changed: (() -> Void)?
     var providers = [Packet]()
     let heading: NSTextField
     let alias = entry("", "Имя в чате")
@@ -24,10 +57,17 @@ final class Slot: Surface {
         return providers.indices.contains(i) ? providers[i] : [:]
     }
     var isCLI: Bool { transport.indexOfSelectedItem == 1 }
-    var active: Bool { !second || enabled.state == .on }
+    var active: Bool { position == 0 || enabled.state == .on }
+    var endpoint: CatalogEndpoint {
+        CatalogEndpoint(provider: selected.s("id"), region: region.titleOfSelectedItem ?? "",
+                        workspace: workspace.isHidden ? "" : workspace.stringValue.clean)
+    }
+    private var chosenModel = false
+    private var discoveredAt: CatalogEndpoint?
+    private var workspaceChanged = false
     var on = true
     init(_ index: Int) {
-        second = index == 1
+        position = index
         heading = label("Агент \(index + 2)", 17, .semibold, .labelColor)
         super.init(frame: .zero)
         add(heading, aliasLabel, alias, provider, transport, regionLabel, region, workspace, modelLabel,
@@ -36,18 +76,19 @@ final class Slot: Surface {
             view.identify("slot\(index)-" + ["alias", "provider", "transport", "region", "workspace",
                                            "model", "thinking", "enabled", "hint"][i])
         }
-        enabled.isHidden = !second
-        enabled.target = self
-        enabled.action = #selector(update)
+        enabled.isHidden = position == 0
+        for control in [enabled, transport, region] as [NSControl] {
+            control.target = self
+            control.action = #selector(endpointChanged)
+        }
+        workspace.delegate = self
         provider.target = self
-        provider.action = #selector(pickProvider)
-        transport.target = self
-        transport.action = #selector(update)
+        provider.action = #selector(providerChanged)
         model.placeholderString = "Выберите или введите ID модели"
         model.completes = true
         model.numberOfVisibleItems = 8
         model.target = self
-        model.action = #selector(update)
+        model.action = #selector(chooseModel)
         model.setAccessibilityLabel("Модель API")
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -55,10 +96,10 @@ final class Slot: Surface {
         super.layout()
         let w = bounds.width
         fill(sidebarColor, radius: 13)
-        heading.rect(20, 17, w - 178, 26)
-        enabled.rect(w - 147, 18, 131, 25)
-        provider.rect(14, 53, w - 157, 31)
-        transport.rect(w - 139, 53, 124, 31)
+        heading.rect(20, 17, w - 160, 26)
+        enabled.rect(w - 140, 18, 129, 25)
+        provider.rect(14, 53, w - 119, 31)
+        transport.rect(w - 101, 53, 86, 31)
         aliasLabel.rect(20, 94, w - 45, 17)
         alias.rect(19, 113, w - 38, 27)
         modelLabel.rect(20, 150, w - 45, 17)
@@ -71,13 +112,14 @@ final class Slot: Surface {
         hint.rect(20, workspace.isHidden ? 268 : 300, w - 40, workspace.isHidden ? 79 : 56)
     }
     func configure(_ specs: [Packet], _ slot: Packet, keep: Bool) {
+        let sameProviders = providers.map { $0.s("id") } == specs.map { $0.s("id") }
         providers = specs
-        if !keep || provider.numberOfItems == 0 {
+        if !keep || !sameProviders || provider.numberOfItems == 0 {
             provider.options(specs.map { $0.s("label") })
             if !specs.isEmpty {
-                provider.selectItem(at: specs.firstIndex { $0.s("id") == slot.s("provider") } ?? (second ? 1 : 0))
+                provider.selectItem(at: specs.firstIndex { $0.s("id") == slot.s("provider") } ?? min(position, specs.count - 1))
             }
-            enabled.state = second && slot.isEmpty ? .off : .on
+            enabled.state = position > 0 && slot.isEmpty ? .off : .on
             pickProvider()
             if !slot.isEmpty {
                 alias.stringValue = slot.s("alias")
@@ -85,6 +127,7 @@ final class Slot: Surface {
                 region.options(selected.strings("regions"), value: slot.s("region"))
                 workspace.stringValue = slot.s("workspace")
                 model.stringValue = slot.s("model")
+                chosenModel = !model.stringValue.isEmpty
                 update()
                 let i = ["off", "high", "max"].firstIndex(of: slot.s("thinking")) ?? 0
                 if i < thinking.numberOfItems { thinking.selectItem(at: i) }
@@ -92,24 +135,48 @@ final class Slot: Surface {
         }
         update()
     }
-    @objc func pickProvider() {
+    @objc func providerChanged() {
+        pickProvider()
+        changed?()
+    }
+    func pickProvider() {
         if selected.isEmpty { return }
         let spec = selected
         alias.stringValue = spec.s("id") == "deepseek" ? "DIP" : spec.s("label")
         transport.options(spec.b("cli") ? ["API", "CLI"] : ["API"], value: "API")
         region.options(spec.strings("regions"))
         workspace.stringValue = ""
-        setModels(spec.strings("models"))
+        chosenModel = false
+        discoveredAt = nil
+        model.displayModels(spec.strings("models"))
         update()
     }
-    func setModels(_ names: [String]) {
-        let previous = model.stringValue
-        model.removeAllItems()
-        model.addItems(withObjectValues: names)
-        model.stringValue = names.contains(previous) ? previous : names.first ?? ""
+    @objc func chooseModel() {
+        chosenModel = true
+        update()
+    }
+    func controlTextDidChange(_ notification: Notification) { workspaceChanged = true }
+    func controlTextDidEndEditing(_ notification: Notification) {
+        defer { workspaceChanged = false }
+        if workspaceChanged, endpoint != discoveredAt { endpointChanged() }
+    }
+    @objc func endpointChanged() {
+        update()
+        if discoveredAt != endpoint { resetCatalog() }
+        changed?()
+    }
+    func resetCatalog() {
+        discoveredAt = nil
+        model.displayModels(selected.strings("models"), keeping: model.manualValue(chosen: chosenModel))
+        update()
+    }
+    func setModels(_ names: [String], discovered: Bool, choice: String? = nil) {
+        discoveredAt = discovered ? endpoint : nil
+        model.displayModels(names, keeping: choice ?? model.manualValue(chosen: chosenModel))
+        if choice != nil { chosenModel = true }
+        update()
     }
     @objc func update() {
-        enabled.isEnabled = on
         provider.isEnabled = active && on
         alias.isEnabled = active && on
         transport.isEnabled = active && on && selected.b("cli")
@@ -130,7 +197,9 @@ final class Slot: Surface {
                 "CLI недоступен. Нужны проверенная установка и отдельный вход через WBP."
             if !selected.b("cliReady") { hint.textColor = .systemOrange }
         } else if selected.b("key") {
-            hint.stringValue = "Ключ сохранён. Провайдер получит запросы только при выборе этого участника."
+            hint.stringValue = discoveredAt == endpoint ?
+                "Каталог загружен. Доступ к модели подтвердит ответ." :
+                "Ключ сохранён. Выберите модель или введите её ID."
         } else {
             hint.stringValue = "Нет ключа. Добавьте его на вкладке «Провайдеры»."
             hint.textColor = .systemOrange
@@ -146,13 +215,22 @@ final class Slot: Surface {
     }
 }
 
-final class Settings: Surface {
+final class Settings: Surface, NSTextFieldDelegate {
     unowned let app: Application
     var data: Packet
     var index = 0
     var loaded = false
     var providers: [Packet] { data.rows("providers") }
     var profiles: [Packet] { data.rows("profiles") }
+    private var pending: (endpoint: CatalogEndpoint, slot: Int?)?
+    private var lastProbe: CatalogEndpoint?
+    private var catalogFor: CatalogEndpoint?
+    private var chosenModel = false
+    private var workspaceChanged = false
+    private var endpoint: CatalogEndpoint {
+        CatalogEndpoint(provider: spec.s("id"), region: region.titleOfSelectedItem ?? "",
+                        workspace: workspace.isHidden ? "" : workspace.stringValue.clean)
+    }
     var spec: Packet {
         let i = provider.indexOfSelectedItem
         return providers.indices.contains(i) ? providers[i] : [:]
@@ -162,8 +240,8 @@ final class Settings: Surface {
     let links = [Click("Участники", "participants", flat: true), Click("Провайдеры", "providers", flat: true),
                  Click("Аккаунты", "accounts", flat: true)]
     let panes = [Surface(), Surface(), Surface()]
-    let teamIntro = wrap("Выберите до двух исполнителей для работы с Codex. Имя участника можно использовать в начале сообщения.")
-    let slots = [Slot(0), Slot(1)]
+    let teamIntro = wrap("Выберите до трёх исполнителей. Для прямого запроса укажите имя в начале сообщения.")
+    let slots = [Slot(0), Slot(1), Slot(2)]
     let apply = Click("Сохранить участников", "saveSlots", primary: true)
     let restore = Click("Вернуть команду WBP", "resetSlots", symbol: "arrow.uturn.backward")
     let provider = popup("provider", "Провайдер")
@@ -178,8 +256,8 @@ final class Settings: Surface {
     let discover = Click("Загрузить модели", "discover", symbol: "arrow.clockwise")
     let list = NSComboBox()
     let catalogInfo = wrap("Загружаются модели, доступные с вашим ключом. До проверки в списке показаны примеры ID.")
-    let use1 = Click("Выбрать для агента 2", "useFirst")
-    let use2 = Click("Выбрать для агента 3", "useSecond")
+    let use = [Click("Выбрать для агента 2", "useFirst"), Click("Выбрать для агента 3", "useSecond"),
+               Click("Выбрать для агента 4", "useThird")]
     let accountHeading = label("Активный профиль", 17, .semibold, .labelColor)
     let chosen = popup("accountsList", "Профиль")
     let current = label("", 13, .medium, accent)
@@ -203,10 +281,10 @@ final class Settings: Surface {
             button.font = .systemFont(ofSize: 14, weight: .medium)
             button.bind { [weak self] in self?.show(i) }
         }
-        panes[0].add(teamIntro, slots[0], slots[1], apply, restore)
+        panes[0].add(teamIntro, apply, restore)
         panes[1].add(column, right)
         column.add(credentialHeading, provider, region, workspace, secret, keyStatus, providerIntro, saveKey)
-        right.add(catalogHeading, list, discover, catalogInfo, use1, use2)
+        right.add(catalogHeading, list, discover, catalogInfo)
         panes[2].add(accountHeading, chosen, current, activate, addTitle, loginName, login, notice, deviceText)
         back.bind { [weak self] in self?.app.showChat() }
         status.identify("preferencesStatus")
@@ -216,11 +294,14 @@ final class Settings: Surface {
         list.completes = true
         list.numberOfVisibleItems = 12
         list.setAccessibilityLabel("Модели провайдера")
+        list.target = self
+        list.action = #selector(chooseModel)
         deviceText.identify("deviceLogin")
         provider.target = self
         provider.action = #selector(changeProvider)
         region.target = self
-        region.action = #selector(resetCatalog)
+        region.action = #selector(changeEndpoint)
+        workspace.delegate = self
         chosen.target = self
         chosen.action = #selector(changeSelection)
         apply.bind { [weak self] in self?.saveSlots() }
@@ -229,8 +310,15 @@ final class Settings: Surface {
         activate.bind { [weak self] in self?.switchAccount() }
         saveKey.bind { [weak self] in self?.storeKey() }
         discover.bind { [weak self] in self?.loadModels() }
-        use1.bind { [weak self] in self?.assign(0) }
-        use2.bind { [weak self] in self?.assign(1) }
+        for (i, slot) in slots.enumerated() {
+            panes[0].add(slot)
+            right.add(use[i])
+            use[i].bind { [weak self] in self?.assign(i) }
+            slot.changed = { [weak self] in
+                self?.refresh()
+                self?.loadModels(slot: i)
+            }
+        }
         if !providers.isEmpty { populate(false) }
         show(0)
     }
@@ -252,8 +340,9 @@ final class Settings: Surface {
         teamIntro.rect(0, 0, w, 38)
         let half = (w - 20) / 2
         let slotHeight = min(h - 263, 397)
+        let slotWidth = (w + 14) / CGFloat(slots.count)
         for (i, slot) in slots.enumerated() {
-            slot.rect(CGFloat(i) * (half + 20), 39, half, slotHeight)
+            slot.rect(CGFloat(i) * slotWidth, 39, slotWidth - 14, slotHeight)
         }
         apply.rect(w - 229, slotHeight + 54, 236, 35)
         restore.rect(w - 443, slotHeight + 54, 210, 35)
@@ -274,9 +363,8 @@ final class Settings: Surface {
         catalogHeading.rect(21, y, half - 44, 26)
         list.rect(20, 68, half - 40, 30)
         discover.rect(15, 108, 210, 35)
-        catalogInfo.rect(22, 162, half - 44, 98)
-        use1.rect(15, 270, 218, 34)
-        use2.rect(15, 321, 218, 34)
+        catalogInfo.rect(22, 158, half - 44, 75)
+        for (i, button) in use.enumerated() { button.rect(15, 238 + CGFloat(i) * 44, 218, 34) }
         accountHeading.rect(0, 13, w, 27)
         chosen.rect(-5, 54, half, 35)
         activate.rect(half + 8, 54, 202, 35)
@@ -293,6 +381,7 @@ final class Settings: Surface {
         index = i
         for (j, pane) in panes.enumerated() { pane.isHidden = i != j }
         refresh()
+        if i == 1 && lastProbe != endpoint { loadModels() }
     }
     func populate(_ keep: Bool) {
         let list = data.rows("slots")
@@ -301,7 +390,7 @@ final class Settings: Surface {
         }
         let prev = spec.s("id")
         provider.options(providers.map { $0.s("label") })
-        if !loaded || spec.s("id") != prev { changeProvider() }
+        if !keep || !loaded || spec.s("id") != prev { configureProvider() }
         chosen.options(profiles.map { $0.s("label") + "  ·  " + $0.s("plan").capitalized })
         if let position = profiles.firstIndex(where: { $0.b("selected") }) {
             chosen.selectItem(at: position)
@@ -313,14 +402,25 @@ final class Settings: Surface {
     }
     func refresh() {
         let ready = !app.busyNow && loaded
-        slots.forEach { $0.on = ready; $0.update() }
+        for (i, slot) in slots.enumerated() {
+            slot.on = ready
+            slot.update()
+            // External positions are contiguous. Never renumber a later participant silently.
+            let previous = i == 0 || slots[i - 1].active
+            let next = i + 1 < slots.count && slots[i + 1].active
+            slot.enabled.isEnabled = ready && previous && !next
+            slot.enabled.toolTip = !previous ? "Сначала подключите предыдущего участника." :
+                next ? "Сначала отключите следующего участника." : nil
+            use[i].isEnabled = ready && previous
+            use[i].toolTip = previous ? nil : "Сначала подключите предыдущего участника."
+        }
         back.isEnabled = !app.busyNow
         restore.isEnabled = ready
         restore.isHidden = data.p("defaults").s("id").isEmpty
         apply.emphasize("Сохранить участников")
         for button in links { button.isEnabled = ready }
         for v in [provider, region, workspace, list, secret, saveKey, apply, chosen,
-                  loginName, activate, use1, use2, discover] as [NSControl] { v.isEnabled = ready }
+                  loginName, activate, discover] as [NSControl] { v.isEnabled = ready }
         region.isEnabled = ready && region.numberOfItems > 1
         discover.isEnabled = ready && spec.b("key")
         keyStatus.stringValue = spec.b("key") ? "Есть локальный ключ" : "Ключ не добавлен"
@@ -331,46 +431,95 @@ final class Settings: Surface {
         login.emphasize(app.busy == "enroll" ? "Отменить вход" : "Получить код")
         login.isEnabled = ready || app.busy == "enroll"
         if app.busyNow {
-            status.stringValue = app.busy == "enroll" ? "Ожидаю подтверждение отдельного входа…" : "Проверяю…"
+            status.stringValue = app.busy == "enroll" ? "Ожидаю подтверждение отдельного входа…" :
+                app.busy == "discover" ? "Загружаю список моделей…" : "Проверяю…"
             status.textColor = .secondaryLabelColor
         }
         needsLayout = true
     }
     @objc func changeSelection() { refresh() }
     @objc func changeProvider() {
+        configureProvider()
+        refresh()
+        loadModels()
+    }
+    @objc func chooseModel() { chosenModel = true }
+    private func configureProvider() {
         secret.stringValue = ""
         workspace.stringValue = ""
         workspace.isHidden = spec.s("id") != "qwen"
         region.options(spec.strings("regions"))
+        chosenModel = false
+        list.stringValue = ""
+        lastProbe = nil
         resetCatalog()
-        refresh()
     }
-    @objc func resetCatalog() {
-        list.removeAllItems()
-        list.addItems(withObjectValues: spec.strings("models"))
-        list.stringValue = spec.strings("models").first ?? ""
+    private func resetCatalog() {
+        catalogFor = nil
+        list.displayModels(spec.strings("models"), keeping: list.manualValue(chosen: chosenModel))
         catalogInfo.stringValue = "В списке примеры ID. Загрузите каталог провайдера или введите ID вручную."
+    }
+    @objc func changeEndpoint() {
+        resetCatalog()
+        loadModels()
+    }
+    func controlTextDidChange(_ notification: Notification) { workspaceChanged = true }
+    func controlTextDidEndEditing(_ notification: Notification) {
+        defer { workspaceChanged = false }
+        if workspaceChanged, lastProbe != endpoint { changeEndpoint() }
     }
     func assign(_ position: Int) {
         let target = slots[position]
-        guard provider.indexOfSelectedItem >= 0, !list.stringValue.clean.isEmpty else { return }
+        guard use[position].isEnabled, provider.indexOfSelectedItem >= 0, !list.stringValue.clean.isEmpty else { return }
+        let alias = target.selected.s("id") == spec.s("id") ? target.alias.stringValue : ""
         target.provider.selectItem(at: provider.indexOfSelectedItem)
         target.enabled.state = .on
         target.pickProvider()
+        if !alias.isEmpty { target.alias.stringValue = alias }
         target.region.selectItem(at: max(0, region.indexOfSelectedItem))
         target.workspace.stringValue = workspace.stringValue
-        target.setModels(list.objectValues.compactMap { $0 as? String })
-        target.model.stringValue = list.stringValue.clean
-        target.update()
+        target.setModels(list.objectValues.compactMap { $0 as? String }, discovered: catalogFor == target.endpoint,
+                         choice: list.stringValue.clean)
         status.textColor = .secondaryLabelColor
         status.stringValue = "Проверьте имя и модель, затем сохраните участников."
         show(0)
     }
-    func loadModels() {
-        app.request(["action": "discover", "provider": spec.s("id"), "region": region.titleOfSelectedItem ?? "",
-                     "workspace": workspace.isHidden ? "" : workspace.stringValue.clean])
+    func loadModels(slot: Int? = nil) {
+        guard loaded, !app.busyNow, app.settings === self, app.page === self else { return }
+        let requested: CatalogEndpoint
+        if let slot {
+            let target = slots[slot]
+            guard target.active, !target.isCLI, target.selected.b("key") else { return }
+            requested = target.endpoint
+        } else {
+            guard spec.b("key") else { return }
+            requested = endpoint
+            lastProbe = requested
+        }
+        pending = (requested, slot)
+        app.request(requested.request)
+    }
+    private func receiveCatalog(_ reply: Packet) {
+        defer { pending = nil }
+        guard let pending, reply.s("status") == "ok" else { return }
+        let current = pending.slot.map { slots[$0].endpoint } ?? endpoint
+        guard let names = pending.endpoint.models(reply, current: current) else {
+            status.textColor = .systemRed
+            status.stringValue = "Каталог не соответствует выбранному подключению. Загрузите модели заново."
+            return
+        }
+        if let i = pending.slot {
+            let target = slots[i]
+            guard target.active, !target.isCLI else { return }
+            target.setModels(names, discovered: true)
+        } else {
+            list.displayModels(names, keeping: list.manualValue(chosen: chosenModel))
+            catalogFor = current
+            catalogInfo.stringValue = "Список получен от \(spec.s("label")). Доступ к модели проверяется первым ответом."
+        }
     }
     func storeKey() {
+        guard !app.busyNow, app.settings === self, app.page === self, saveKey.isEnabled else { return }
         let bytes = Data(secret.stringValue.clean.utf8)
         secret.stringValue = ""
         guard bytes.count >= 8, bytes.count <= 2048, CommandLine.arguments.count == 2,
@@ -427,15 +576,13 @@ final class Settings: Surface {
             data = reply
             populate(loaded && !["saveSlots", "resetSlots", "activate"].contains(reply.s("action")))
         }
-        if let names = reply["available"] as? [String], !names.isEmpty {
-            let previous = list.stringValue
-            list.removeAllItems()
-            list.addItems(withObjectValues: names)
-            list.stringValue = names.contains(previous) ? previous : names.first ?? ""
-            catalogInfo.stringValue = "Список получен от \(spec.s("label")). Доступ к модели проверяется первым ответом."
-        }
         status.textColor = reply.s("status") == "ok" ? accent : .systemRed
         status.stringValue = reply.s("status") == "ok" ? reply.s("message") : reply.s("human_message")
+        if reply.s("action") == "discover" { receiveCatalog(reply) }
         refresh()
+        if reply.s("action") == "storeKey", reply.s("status") == "ok" {
+            for slot in slots where slot.selected.s("id") == spec.s("id") { slot.resetCatalog() }
+            changeEndpoint()
+        }
     }
 }

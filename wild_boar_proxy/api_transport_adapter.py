@@ -112,10 +112,6 @@ def canonical_payload_digest(payload: object) -> str:
     ).hexdigest()
 
 
-def _admitted_provider(provider_id: str) -> bool:
-    return provider_id in RELEASE_PROVIDERS or provider_id in COMPATIBILITY_PROVIDERS
-
-
 class ApiTransportAdapter:
     def __init__(
         self,
@@ -135,6 +131,10 @@ class ApiTransportAdapter:
         self._sessions: dict[str, str] = {}  # binding_id -> transport_session_id
 
     # -- route admission ---------------------------------------------------
+
+    @staticmethod
+    def _admitted_provider(provider_id: str) -> bool:
+        return provider_id in RELEASE_PROVIDERS or provider_id in COMPATIBILITY_PROVIDERS
 
     def _load_routes(self) -> dict[str, dict[str, Any]]:
         try:
@@ -162,7 +162,7 @@ class ApiTransportAdapter:
         provider_id = str(dispatch_plan.get("provider_id") or "")
         route_id = str(dispatch_plan.get("route_id") or "")
         model_id = str((dispatch_plan.get("model_policy") or {}).get("model_id") or "")
-        if not _admitted_provider(provider_id):
+        if not self._admitted_provider(provider_id):
             return self._admission_packet(
                 "blocked", "PROVIDER_NOT_ADMITTED", dispatch_plan,
                 reason=f"provider {provider_id} not in release/compatibility set",
@@ -697,6 +697,10 @@ class ApiTransportAdapter:
             response_text, _ = external_transforms.extract_check_response(
                 kwargs["route"], response.payload
             )
+            # A provider may echo an opaque credential with no familiar prefix.
+            bearer = headers.get("Authorization", "").removeprefix("Bearer ")
+            if bearer and bearer in response_text:
+                raise ValueError("Invalid upstream content")
         except Exception:  # noqa: BLE001 - raw provider body is never emitted
             return self._dispatch_failure_packet(
                 dispatch_plan=kwargs["dispatch_plan"],

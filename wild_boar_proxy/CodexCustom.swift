@@ -270,13 +270,25 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case "result":
             chat?.endProgress()
             busy = ""
-            if data.b("reset") {
-                window.undoManager?.removeAllActions()
+            let stale = data.s("machine_error_code") == "WBP_CUSTOM_PROFILE_CHANGED"
+            if stale || data.b("reset") {
                 window.makeFirstResponder(nil)
+                window.undoManager?.removeAllActions()
                 setup = ["settingsOnly": true]
                 chat = nil
                 sequences = nil
                 files = nil
+                if stale {
+                    settings = nil
+                    window.contentView = nil
+                    let alert = NSAlert()
+                    alert.messageText = "Профиль изменился"
+                    alert.informativeText = "Проверьте выбранный аккаунт в WBP и откройте Codex Custom заново."
+                    alert.addButton(withTitle: "Закрыть")
+                    alert.runModal()
+                    window.performClose(nil)
+                    return
+                }
             } else if let updated = data["setup"] as? Packet {
                 window.makeFirstResponder(nil)
                 window.undoManager?.removeAllActions()
@@ -361,6 +373,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if busyNow {
+            if busy == "discover" || busy == "settings" { return true }
             if ["apply", "undo", "saveSlots", "resetSlots", "storeKey", "activate"].contains(busy) { return false }
             return confirm("Остановить текущую задачу?", "Уже отправленный запрос может быть оплачен.", "Остановить и закрыть")
         }
@@ -380,7 +393,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 }
 
+#if !CUSTOM_UNIT_TESTS
 @main
+#endif
 struct CustomApp {
     static func main() {
         guard let first = readLine(),

@@ -78,6 +78,18 @@ class WebWorkflowUiTests(unittest.TestCase):
           check("chatgpt_only", [false, true], false, false);
           chatProfile.launch_revision = "";
           check("chatgpt_only", [false, true], false, true);
+          chatProfile.launch_revision = "four";
+          chatApiReady = true;
+          for (const [alias, provider] of [["Kimi", "kimi"], ["Check", "groq"]]) {
+            actors.push({alias, provider});
+            rows.push({dataset: {alias}});
+            chatProfile.connections.push({alias, provider, ready: true});
+          }
+          check("chatgpt_plus_api", [false, false, false, false], true, false);
+          check("api_only", [true, false, false, false], true, false);
+          chatProfile.connections[2].ready = false;
+          check("chatgpt_plus_api", [false, false, false, false], false, true);
+          check("chatgpt_only", [false, true, true, true], false, false);
         """
         subprocess.run([node, "-e", program], check=True)
 

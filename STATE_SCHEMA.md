@@ -343,6 +343,14 @@ attempt rather than treating a stale artifact as authoritative truth.
 `custom-agent-bindings.json` is the canonical multi-actor registry truth
 (schema v2, `AGENT_BINDINGS_SCHEMA_VERSION = 2`).
 
+The local desktop overlay in `custom-desktop/actors.json` stores a revision,
+timestamp and one to three ordered external slots. It projects these into
+the registry as Agent 2 through Agent 4. Agent 1 is the native participant.
+The overlay leaves the primary model unset. The verified profile supplies
+the model catalogue, default and reasoning efforts at launch. A role does
+not confer any account access or grant permission to run a provider.
+The original registry remains available when the overlay is reset.
+
 The canonical entity separation is non-negotiable:
 
 - actor definition != slot binding != role assignment != permission grant
