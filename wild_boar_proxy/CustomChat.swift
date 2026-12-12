@@ -75,6 +75,26 @@ struct ChatAddress {
         "deepseek": ["deep", "дипсик", "дипсика", "дипсику", "дип", "дипа", "дипу"],
         "kimi": ["кими"], "qwen": ["квен", "квена", "квену"], "glm": ["глм"]
     ]
+    // Grammatical forms are only enabled for an explicitly assigned name.
+    // They never establish a binding of their own.
+    static let forms = ["скаут": ["скаута", "скауту"], "ким": ["кима", "киму"]]
+    static let reserved = Set(native + ["dip", "primary", "scout", "скаут"] + Array(providerNames.keys))
+        .union(provider.values.flatMap { $0 }).union(forms.values.flatMap { $0 })
+    static let requests: Set<String> = [
+        "ответь", "скажи", "расскажи", "объясни", "подскажи", "подготовь", "сделай",
+        "пиши", "напиши", "проверь", "оцени", "сравни", "найди", "покажи", "посмотри",
+        "исправь", "помоги", "дай", "реши", "посчитай", "вычисли", "разбери", "составь",
+        "предложи", "проанализируй", "рассчитай", "продолжай", "продолжи", "собери",
+        "поищи", "придумай", "переведи", "уточни", "добавь", "поправь", "сформулируй",
+        "забрифуй", "спроси", "попроси", "передай", "поручи", "делегируй",
+        "ты", "привет", "сколько", "можешь", "пожалуйста",
+        "ask", "brief", "delegate", "please", "review", "write", "check", "explain", "reply", "answer", "calculate"
+    ]
+
+    static func protected(_ name: String) -> Bool {
+        reserved.contains(name) || name.hasPrefix("gpt-") || name.hasPrefix("agent_") ||
+            name.hasPrefix("agent ") || name.hasPrefix("агент ")
+    }
 
     static func names(_ actor: Packet, _ model: NativeModel) -> [String] {
         let key = actor.s("provider")
@@ -95,6 +115,7 @@ struct ChatAddress {
             if slot == "primary" { result.append(slot) }
         } else {
             result += [key] + (provider[key] ?? [])
+            result += actual.flatMap { forms[$0] ?? [] }
             if slot.range(of: #"^agent_[1-9][0-9]*$"#, options: .regularExpression) != nil { result.append(slot) }
         }
         return result.filter { !$0.isEmpty }
@@ -147,7 +168,7 @@ struct ChatAddress {
 
     // Only the leading address is routing syntax. A reference later in the
     // message, a quoted line or an answer from a provider never switches tabs.
-    static func prefix(_ value: String) -> (name: String, task: String, strict: Bool)? {
+    static func prefix(_ value: String, names: Set<String>) -> (name: String, task: String, strict: Bool)? {
         if value.hasPrefix("@") {
             let raw = String(value.dropFirst())
             guard let match = raw.range(of: #"^(?:(?:agent|агент)\s+\d+|[\w.-]+)(?=\s|[:,]|$)"#,
@@ -156,6 +177,25 @@ struct ChatAddress {
             let tail = String(raw[match.upperBound...]).clean
             let task = tail.hasPrefix(":") || tail.hasPrefix(",") ? String(tail.dropFirst()).clean : tail
             return (name, task, true)
+        }
+        // A spoken address needs a clear request. "GPT дай совет" must not
+        // charge another selected participant. "Codex CLI fails" is prose.
+        if let match = value.range(of: #"^(?:(?:agent|агент)[ \t]+\d+|\p{L}[\w.-]*)(?=[ \t+&/])"#,
+                                   options: [.regularExpression, .caseInsensitive]) {
+            let first = normalized(value[match])
+            let task = String(value[match.upperBound...]).clean
+            let known = names.contains(first) || protected(first)
+            if known && multiple(value) { return ("", "", true) }
+            let verb = task.prefix { $0.isLetter }.lowercased()
+            let request = requests.contains(verb) || task.range(of: #"^(?:can|could) you\b"#,
+                                                                options: [.regularExpression, .caseInsensitive]) != nil
+            if request && (known || possibleTypo(first, names.union(reserved))) {
+                return (first, task, true)
+            }
+            // A second label after a name needs explicit punctuation.
+            if known && !verb.isEmpty && task.dropFirst(verb.count).first == ":" {
+                return ("", "", true)
+            }
         }
         guard let separator = value.firstIndex(where: { $0 == ":" || $0 == "," }) else { return nil }
         let name = normalized(value[..<separator])
@@ -166,10 +206,7 @@ struct ChatAddress {
             if tail.first?.isNumber == true { return ("", "", true) }
         }
         let task = String(tail).clean
-        let reserved = native.contains(name) || name.hasPrefix("gpt-") || name.hasPrefix("agent_") ||
-            name.hasPrefix("agent ") || name.hasPrefix("агент ") || providerNames[name] != nil ||
-            provider.values.contains { $0.contains(name) } || ["scout", "скаут", "dip", "primary"].contains(name)
-        return (name, task, reserved || (value[separator] == ":" && looksAddressed(name)))
+        return (name, task, protected(name) || (value[separator] == ":" && looksAddressed(name)))
     }
 }
 
@@ -191,8 +228,9 @@ struct ChatRoute {
         func names(_ actor: Packet) -> [String] {
             ChatAddress.names(actor, model)
         }
-        if let addressed = ChatAddress.prefix(body) {
-            let roster = actors.map(names)
+        let roster = actors.map(names)
+        let knownNames = Set(roster.flatMap { $0 })
+        if let addressed = ChatAddress.prefix(body, names: knownNames) {
             let matches = roster.indices.filter { roster[$0].contains(addressed.name) }
             let multiple = "Указано два адресата. Выберите одного или поручите задачу команде."
             if ChatAddress.multiple(addressed.name) || (body.hasPrefix("@") && ChatAddress.multiple(body)) {
@@ -200,10 +238,15 @@ struct ChatRoute {
                 return
             }
             if matches.count == 1 {
-                if let second = ChatAddress.prefix(addressed.task),
-                   second.strict || ChatAddress.multiple(second.name) || roster.contains(where: { $0.contains(second.name) }) {
-                    warning = multiple
-                    return
+                if let second = ChatAddress.prefix(addressed.task, names: knownNames) {
+                    // "Дип ответь: ..." has one addressee. A registered
+                    // participant named like a verb still wins over this rule.
+                    let verb = !addressed.task.hasPrefix("@") && ChatAddress.requests.contains(second.name)
+                        && second.name.range(of: #"^\p{Cyrillic}+$"#, options: .regularExpression) != nil
+                    if (second.strict && !verb) || ChatAddress.multiple(second.name) || knownNames.contains(second.name) {
+                        warning = multiple
+                        return
+                    }
                 }
                 active = matches[0]
                 body = addressed.task
@@ -214,7 +257,7 @@ struct ChatRoute {
                 return
             }
         }
-        let directive = #"^(?:забрифуй|поручи|спроси|попроси|передай|делегируй|ask|brief|delegate)\s+(?:у\s+)?"#
+        let directive = #"^(?:забрифуй|поручи|спроси|попроси|передай|делегируй|ask|brief|delegate)\s+(?:(?:у|задачу)\s+)?"#
         var instruction = body.lowercased()
         if let greeting = instruction.range(of: #"^(?:луна|luna|сол|sol|codex|кодекс|gpt|гпт)(?=[,\s])"#, options: .regularExpression) {
             // A plain mention such as "Codex CLI fails" belongs to the selected tab.
@@ -224,7 +267,8 @@ struct ChatRoute {
             active = 0
             instruction = rest.hasPrefix(",") ? String(rest.dropFirst()).clean : rest
         }
-        guard let match = instruction.range(of: directive, options: .regularExpression) else { return }
+        let say = instruction.hasPrefix("скажи ")
+        guard let match = instruction.range(of: say ? #"^скажи\s+"# : directive, options: .regularExpression) else { return }
         var rest = ChatAddress.normalized(instruction[match.upperBound...])
         func refers(_ alias: String) -> Bool {
             guard rest.hasPrefix(alias) else { return false }
@@ -233,6 +277,11 @@ struct ChatRoute {
         }
         let both = ["обоих", "обоим", "both"].contains(where: refers)
         let all = both || ["команде", "команду", "всем", "всех", "team"].contains(where: refers)
+        // "Скажи сколько будет..." is a direct question, not a workflow.
+        if say && !all && !rest.hasPrefix("@") && (rest.first?.isNumber == true ||
+            !knownNames.union(ChatAddress.reserved).contains(where: refers)) {
+            return
+        }
         let permitted = primary && delegate && (active >= actors.count || (active == 0 && orchestrator))
         if all {
             guard permitted, !external.isEmpty, !both || external.count == 2,
@@ -242,7 +291,12 @@ struct ChatRoute {
         }
         var order = [Int]()
         while true {
-            if rest.hasPrefix("@") { rest = String(rest.dropFirst()) }
+            if rest.hasPrefix("@") {
+                rest = String(rest.dropFirst())
+            } else if rest.first?.isNumber == true {
+                warning = "Для обращения по номеру используйте @2 или «Агент 2»."
+                return
+            }
             let matches = external.indices.filter { names(external[$0]).contains(where: refers) }
             guard matches.count == 1, let i = matches.first, !order.contains(i), permitted,
                   let alias = names(external[i]).filter(refers).max(by: { $0.count < $1.count }) else {
@@ -252,7 +306,17 @@ struct ChatRoute {
             order.append(i)
             rest = String(rest.dropFirst(alias.count))
             let separator = #"^(?:\s*,\s*(?:(?:и|and)\s+)?|\s+(?:и|and)\s+|\s*[&+]\s*)"#
-            guard let join = rest.range(of: separator, options: .regularExpression) else { break }
+            guard let join = rest.range(of: separator, options: .regularExpression) else {
+                // Never drop a second requested participant or treat a choice
+                // as permission to contact more than one paid provider.
+                rest = rest.clean
+                if rest.hasPrefix("/") || rest.hasPrefix("@") || rest.hasPrefix(";") ||
+                    ["или", "or"].contains(where: refers) || knownNames.contains(where: refers) {
+                    warning = "Перечислите исполнителей через «и». Перед заданием поставьте двоеточие."
+                    return
+                }
+                break
+            }
             let comma = String(rest[join]).clean == ","
             rest = String(rest[join.upperBound...])
             // A plain comma can also introduce a task. Prefer a configured actor

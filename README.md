@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-build is **0.6.0**. Its [desktop instructions](#local-desktop-build-and-rollback)
+build is **0.6.1**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-The macOS workflow release 0.6.0 opens the Wild Boar Proxy panel from
+The macOS workflow release 0.6.1 opens the Wild Boar Proxy panel from
 Applications. **Открыть Codex Custom** launches the separate native workspace
 with the profile and participants shown on **Старт**. The regular ChatGPT
 desktop stays untouched. Keep the existing private deployment for this local
@@ -227,6 +227,15 @@ the recipient under the composer before pressing Enter.
 | `Agent 1: …`, `Агент 2: …`, `3: …`, `4: …` | Numbered names recorded in the roster. By default 1 is Codex and 2–4 are the external participants |
 | `agent_1: …`, `agent_2: …`, `agent_3: …` | The corresponding external slot, including in API-only mode |
 | `GPT, попроси Deep и Кими проверить расчёт` | A handoff through the primary orchestrator in the specified order |
+| `GPT дай совет`, `Дип ответь кратко` | A recognized request immediately after a known name |
+
+Use **@** or a colon for free-form text. Custom recognizes common spoken
+requests at the beginning of a message. Other prose such as “Codex CLI
+fails” stays on the selected tab. Check the recipient below the input.
+When asking Codex to delegate, join participants with “и” or “and” and
+put a colon before the task if needed. A slash between names blocks
+the send. For a numbered recipient in a handoff, write `@2` or `Agent 2`.
+“Луна скажи 2 плюс 2” stays with the selected Luna model.
 
 Use **Настройки → Участники** to enter a display name and up to three
 additional names separated by commas, for example `DIP, Scout, Скаут`.
@@ -337,6 +346,11 @@ Copy `WildBoarProxy.app` to Applications and open it. Opening it again reuses
 the running panel for the same deployment. For package smoke
 verification, the executable accepts `--smoke-web-shell-json` and uses an
 isolated temporary deployment.
+
+To roll back 0.6.1, finish active work, close Custom and stop the WBP
+panel. Restore the saved 0.6.0 application and reload the panel. Both
+versions use the same local profiles, history and participant names.
+Use explicit addresses such as `@Codex` and `DIP:` in 0.6.0.
 
 To roll back 0.6.0, finish active work, close Custom and stop the WBP
 panel. Restore the saved 0.5.1 application in Applications. Reopen WBP

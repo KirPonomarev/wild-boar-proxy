@@ -85,7 +85,7 @@ class NativeControlTests(TestCase):
                               "discover", "run", "runSequence", "fork", "archive",
                               "command-fork", "command-diff"}, set(report["controls"]))
         roles = {a["alias"]: set() for a in data["actors"]}
-        self.assertEqual(len(report["turns"]), len(roles) * (len(ROLES) + 1) + 32)
+        self.assertEqual(len(report["turns"]), len(roles) * (len(ROLES) + 1) + 40)
         for turn in report["turns"]:
             self.assertEqual(custom_workspace._require(turn), "send")
             self.assertEqual(turn["targets"], [])

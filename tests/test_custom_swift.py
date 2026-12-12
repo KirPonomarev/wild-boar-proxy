@@ -111,6 +111,34 @@ import Foundation
         }
         precondition(route("ГПТ, спроси @Скаут и @Кими о плане", roster: renamed).namedOrder == ["DIP", "Kim"])
         precondition(!route("поручи Scout и DIP проверить", roster: renamed).warning.isEmpty)
+        // Clear requests in informal speech should not leak to a previously selected tab.
+        for (text, index, task) in [("GPT дай совет",0,"дай совет"), ("Кодекс сколько будет 2+2",0,"сколько будет 2+2"),
+            ("Луна Сравни код",0,"Сравни код"), ("Скаут ответь ровно 7",1,"ответь ровно 7"),
+            ("Кими рассчитай: 5+7",2,"рассчитай: 5+7"), ("Дип ответь: да или нет",1,"ответь: да или нет"),
+            ("Deep please review this",1,"please review this"), ("Кими можешь помочь?",2,"можешь помочь?"),
+            ("Агент 4 найди файлы",3,"найди файлы"), ("agent_3 can you help?",3,"can you help?")] {
+            let r = route(text, tab: (index + 1) % 4, roster: renamed, model: luna)
+            precondition(r.warning.isEmpty && r.active == index && r.body == task && r.namedOrder.isEmpty, text)
+        }
+        for text in ["Луна скажи Дипу проверить отчёт", "GPT спроси у Скаута что вышло",
+                     "Кодекс, передай задачу Скауту по коду", "Codex: ask @2 to review"] {
+            let r = route(text, tab: 1, roster: renamed, model: luna)
+            precondition(r.warning.isEmpty && r.namedOrder == ["DIP"], text)
+        }
+        for text in ["Луна скажи 2 плюс 2", "GPT, скажи 2,5 + 2,5", "Кодекс скажи сколько будет два плюс два"] {
+            let r = route(text, tab: 1, roster: renamed, model: luna)
+            precondition(r.warning.isEmpty && r.active == 0 && r.namedOrder.isEmpty, text)
+        }
+        for text in ["ГПТ и Кими помогите", "Дипп ответь", "Sol напиши код", "Кодекс, спроси DIP / Кими про тест",
+                     "Codex, brief DIP/Kim", "Луна спроси Дипа Кими о тесте", "Луна спроси Дипа @Кими о тесте",
+                     "Codex ask 2 about it", "GPT скажи @Ghost проверить", "GPT попроси DIP или Кими ответить"] {
+            precondition(!route(text, tab: 1, roster: renamed, model: luna).warning.isEmpty, text)
+        }
+        precondition(!route("GPT спроси у Скаута о коде", tab: 1).warning.isEmpty)
+        precondition(!route("Кими рассчитай: 5+7", tab: 1, roster: Array(actors.prefix(2))).warning.isEmpty)
+        precondition(!route("Кодекс: @ответь: проверь", tab: 3).warning.isEmpty)
+        precondition(!route("Луна дай совет", tab: 1, model: sol).warning.isEmpty)
+        precondition(!route("GPT ответь кратко", tab: 1, roster: external, delegate: false).warning.isEmpty)
         precondition(route("4: hi", roster: external, delegate: false).active == 2)
         // Old installations may only store the full numbered names.
         var old = Array(actors.prefix(2))
@@ -135,7 +163,7 @@ import Foundation
         precondition(route("Codex: hello", tab: 3).active == 0)
         precondition(route("Кодекс, привет", tab: 4).active == 0)
         // A product name used as a subject is not a request to change tabs.
-        for text in ["Codex CLI fails on startup", "Codex.config", "Luna model limits", "Sol не отвечает"] {
+        for text in ["Codex CLI fails on startup", "Codex.config", "Luna model limits", "Sol не отвечает", "GPT новый интерфейс"] {
             let subject = route(text, tab: 2, model: luna)
             precondition(subject.active == 2 && subject.warning.isEmpty && subject.body == text)
             let externalOnly = route(text, tab: 1, roster: external, delegate: false)

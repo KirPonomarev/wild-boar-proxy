@@ -1139,7 +1139,8 @@ async function openWorkflowCompanion() {
     const { preset, custom } = chatRole(actor);
     if (preset === "custom" && !custom.trim()) {
       notice("Заполните свою инструкцию на экране «Старт».");
-      document.querySelector("#chatAssignments [data-alias]:not([hidden]) textarea:not([hidden])")?.focus();
+      const inputs = document.querySelectorAll("#chatAssignments [data-alias]:not([hidden]) textarea:not([hidden])");
+      Array.from(inputs).find(input => !input.value.trim())?.focus();
       return;
     }
     roles[actor.alias] = preset === "custom" ? { custom: custom.trim() } : preset;

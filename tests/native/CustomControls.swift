@@ -215,7 +215,17 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
                 finish()
             }
         }
-        for text in ["Ghost: hi","Дипп: hi","@unknown hi","/typo","/test extra","DIP: Kimi: text"] {
+        for (name, alias) in [("GPT","Codex"),("Луна","Codex"),("Deep","DIP"),("Скаут","DIP"),
+                              ("Агент 3","Kim"),("Кими","Kim"),("Qwen","Check"),("agent_3","Check")] {
+            type(name + " ответь кратко")
+            click(chat.send)
+            let packet = expect("send")
+            check(packet.s("alias") == alias && packet.s("text") == "ответь кратко" && packet.strings("targets").isEmpty)
+            ControlFixture.turns.append(packet)
+            finish()
+        }
+        for text in ["Ghost: hi","Дипп: hi","@unknown hi","/typo","/test extra","DIP: Kimi: text",
+                     "Луна спроси Дипа / Кими о тесте","ГПТ и Кими помогите","Дипп ответь кратко"] {
             type(text)
             check(!chat.send.isEnabled && !chat.warning.isEmpty && ControlFixture.packets.isEmpty, text)
         }

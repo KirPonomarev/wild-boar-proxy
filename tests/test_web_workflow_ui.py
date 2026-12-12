@@ -186,6 +186,99 @@ class WebWorkflowUiTests(unittest.TestCase):
             with self.subTest(case=case):
                 subprocess.run([node, "-e", program, case], check=True, timeout=10)
 
+    def test_launch_roles_and_first_empty_instruction_across_all_team_sizes(self):
+        """Exercise the actual launcher handlers with in-memory rows and no external I/O."""
+        node = os.environ.get("WBP_NODE_BIN") or shutil.which("node")
+        if not node:
+            self.skipTest("node runtime unavailable for role selection probe")
+
+        def part(start, end):
+            return self.js[self.js.index(start):self.js.index(end, self.js.index(start))]
+
+        program = """
+          const assert = require("node:assert/strict");
+          const fields = {}, posts = [];
+          let focused;
+          class Row {
+            constructor() { this.children = []; this.dataset = {}; this.hidden = false; }
+            append(...items) { this.children.push(...items); }
+            replaceChildren(...items) { this.children = items; }
+            focus() { focused = this; }
+            setAttribute(key, value) { this[key] = value; }
+          }
+          const get = id => fields[id] ??= new Row();
+          const text = (id, value) => get(id).textContent = value;
+          const document = {getElementById: get, createElement: () => new Row(),
+            querySelectorAll: selector => {
+              const rows = get("chatAssignments").children;
+              if (selector === "#chatAssignments [data-alias]") return rows;
+              assert.equal(selector, "#chatAssignments [data-alias]:not([hidden]) textarea:not([hidden])");
+              return rows.filter(r => !r.hidden && !r.children[1].hidden).map(r => r.children[1]);
+            }};
+          function Option(text, value) { this.text = text; this.value = value; }
+          const savedRolePreset = () => null, saveRolePreset = () => {};
+          const workflowDesktopRelease = () => true, webPostHeaders = x => x;
+          const fetch = async (path, args) => {
+            assert.equal(path, "api/action");
+            posts.push(JSON.parse(args.body));
+            return {ok: true, json: async () => ({status: "ok", window: 10})};
+          };
+        """ + part("const WORKFLOW_ROLE_PRESETS =", "let workflowActorSlots") + part(
+            "let openingCustom =", "function workflowFixtureBundle("
+        ) + """
+          (async () => {
+            const mode = get("chatMode");
+            mode.options = [{}, {}, {}];
+            mode.value = "chatgpt_plus_api";
+            let blocked = 0;
+            for (const n of [1,2,3]) {
+              const actors = ["Codex","DIP","Kim","Check"].slice(0,n+1).map((alias,i) => ({
+                alias, aliases:[alias], primary: !i, slot: i ? "agent_"+i : "primary",
+                provider: ["chatgpt","deepseek","kimi","qwen"][i]}));
+              configureChat({actors, label:"example", launch_revision:"selection-"+n, live_admitted:true,
+                desktop_settings:true, connections:actors.slice(1).map(a => ({...a, ready:true}))});
+              for (const key of ["chatgpt_plus_api","chatgpt_only","api_only"]) {
+                mode.value = key;
+                mode.onchange();
+                const visible = get("chatAssignments").children.filter(r => !r.hidden);
+                const expected = actors.filter(a => a.primary ? key !== "api_only" : key !== "chatgpt_only");
+                assert.deepEqual(visible.map(r => r.dataset.alias), expected.map(a => a.alias));
+                for (const row of visible) {
+                  const alias = row.dataset.alias, select = row.children[0].children[1], field = row.children[1];
+                  for (const {value} of select.children) {
+                    select.value = value;
+                    select.onchange();
+                    const count = posts.length;
+                    assert.equal(field.hidden, value !== "custom");
+                    if (value === "custom") {
+                      field.value = "   ";
+                      field.oninput();
+                      focused = null;
+                      await openWorkflowCompanion();
+                      assert.equal(posts.length, count);
+                      assert.equal(focused, field);
+                      blocked++;
+                      field.value = "  instruction " + alias + "  ";
+                      field.oninput();
+                    }
+                    await Promise.all([openWorkflowCompanion(), openWorkflowCompanion()]);
+                    assert.equal(posts.length, count + 1);
+                    const post = posts.at(-1);
+                    assert.equal(post.mode, key);
+                    assert.equal(post.launch_revision, "selection-"+n);
+                    assert.deepEqual(Object.keys(post.roles), expected.map(a => a.alias));
+                    const chosen = value === "custom" ? {custom:"instruction " + alias} : value;
+                    assert.deepEqual(post.roles[alias], chosen);
+                  }
+                }
+              }
+            }
+            assert.equal(blocked, 18);
+            assert.equal(posts.length, blocked * (WORKFLOW_ROLE_PRESETS.size + 2));
+          })().catch(error => {console.error(error); process.exitCode = 1;});
+        """
+        subprocess.run([node, "-e", program], check=True, timeout=15)
+
     def test_native_roster_shows_settings_without_credentials(self):
         js = (UI / "scripts" / "overview.js").read_text(encoding="utf-8")
         for field in ("customRoster", "customRosterRows", "customRosterStatus", "manageCustomRoster"):
