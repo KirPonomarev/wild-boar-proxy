@@ -165,14 +165,84 @@ final class ControllerPipe {
     }
 }
 
+// AppKit unregisters KVO on the observed object. Keep it alive until both
+// registrations are explicitly removed, including when a window is replaced.
+final class TrackedDesktop {
+    let application: NSRunningApplication
+    private var observations = [NSKeyValueObservation]()
+
+    init(_ app: NSRunningApplication, change: @escaping () -> Void) {
+        application = app
+        let notify: (NSRunningApplication, NSKeyValueObservedChange<Bool>) -> Void = { [weak self] _, _ in
+            DispatchQueue.main.async { [weak self] in
+                guard self != nil else { return }
+                change()
+            }
+        }
+        observations = [
+            app.observe(\.isActive, options: [.new], changeHandler: notify),
+            app.observe(\.isTerminated, options: [.new], changeHandler: notify),
+        ]
+    }
+
+    deinit {
+        withExtendedLifetime(application) {
+            for observation in observations { observation.invalidate() }
+        }
+    }
+}
+
+// An updater can replace the app after the original process has exited.
+// A metadata change is only a reason to request status from the controller.
+// It cannot approve a build, start a process or attach to a relaunched one.
+final class ExitReview {
+    enum Step { case wait, status, finish }
+    private let deadline: DispatchTime
+    private var first = true
+    private var previous: String?
+    private var candidate: String?
+    private var settled = false
+    private var cleanupChecks = 0
+
+    init(now: DispatchTime = .now()) { deadline = now + .seconds(30) }
+
+    static func image() -> String? {
+        var info = stat()
+        guard lstat("/Applications/ChatGPT.app/Contents/Info.plist", &info) == 0,
+              info.st_mode & S_IFMT == S_IFREG else { return nil }
+        return "\(info.st_dev)/\(info.st_ino)/\(info.st_size)/\(info.st_mtimespec.tv_sec)/\(info.st_mtimespec.tv_nsec)"
+    }
+
+    func step(_ area: BoarPanel, now: DispatchTime = .now(),
+              read: () -> String? = ExitReview.image) -> Step {
+        guard now < deadline, area.snapshot.b("official"), area.selectedMode != "api_only",
+              !area.verifyingUpdate else { return .finish }
+        guard area.waiting.isEmpty, !area.editingInstruction else { return .wait }
+        if first || area.opened {
+            // An in-flight tool can delay the controller's cleanup on exit.
+            guard cleanupChecks < 4 else { return .finish }
+            first = false
+            cleanupChecks += 1
+            previous = read()
+            return .status
+        }
+        guard !settled else { return .finish }
+        guard let current = read(), current != previous else { candidate = nil; return .wait }
+        // Never treat a briefly absent or half-replaced file as the new build.
+        guard current == candidate else { candidate = current; return .wait }
+        settled = true
+        return .status
+    }
+}
+
 final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let area = BoarPanel(frame: NSRect(x: 0, y: 0, width: 528, height: 374))
     let channel: ControllerPipe
     let window: NSWindow
-    private var desktop: NSRunningApplication?
-    private var observations = [NSKeyValueObservation]()
+    private var tracked: TrackedDesktop?
+    private var desktop: NSRunningApplication? { tracked?.application }
     private var indicator: NSStatusItem?
-    private var checkingExit = false
+    private var exitReview: ExitReview?
     init(_ executable: URL) {
         channel = ControllerPipe(executable)
         window = NSWindow(contentRect: area.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -212,6 +282,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
             DeploymentPicker.choose(in: self.window, completion: reply)
         }
         area.deliver = { [weak self] request in
+            if request.s("action") != "status" { self?.exitReview = nil }
             if request.s("action") == "status" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
                     self?.area.explainWait()
@@ -223,9 +294,12 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
                 guard let self else { return }
                 self.area.receive(packet)
                 self.fitTeam()
-                if self.checkingExit && request.s("action") == "status" && !self.area.opened {
-                    self.checkingExit = false
-                    if self.area.verifyingUpdate { self.front() }
+                if self.exitReview != nil && request.s("action") == "status" {
+                    if packet.s("status") != "ok" { self.exitReview = nil }
+                    if self.area.verifyingUpdate {
+                        self.exitReview = nil
+                        self.front()
+                    }
                 }
                 if packet.s("status") == "ok", packet.s("desktopState") == "running",
                    ["open", "focus"].contains(request.s("action")),
@@ -235,6 +309,8 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
                    app.executableURL?.path == "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT" {
                     // Only the child that holds the verified private window lock.
                     self.track(app)
+                    // Yield only to this verified process, never to its shared bundle ID.
+                    if #available(macOS 14.0, *), NSApp.isActive { NSApp.yieldActivation(to: app) }
                     app.activate(options: [])
                 }
                 self.updateIndicator()
@@ -247,24 +323,15 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
     // Both clients have the same Dock icon. Follow only the process obtained
     // from a successful private launch. Never adopt a system relaunch.
     private func track(_ app: NSRunningApplication) {
-        checkingExit = false
-        desktop = app
-        observations = [
-            app.observe(\.isActive, options: [.new]) { [weak self] _, _ in
-                DispatchQueue.main.async { self?.updateIndicator() }
-            },
-            app.observe(\.isTerminated, options: [.new]) { [weak self] _, _ in
-                DispatchQueue.main.async { self?.updateIndicator() }
-            },
-        ]
+        exitReview = nil
+        if let current = desktop, !current.isTerminated,
+           current.processIdentifier == app.processIdentifier { return }
+        tracked = TrackedDesktop(app) { [weak self] in self?.updateIndicator() }
     }
 
     private func updateIndicator() {
-        let gone = desktop?.isTerminated == true
-        if gone || !area.opened {
-            desktop = nil
-            observations.removeAll()
-        }
+        let gone = desktop != nil && (desktop?.isTerminated == true || !area.opened)
+        if gone { tracked = nil }
         let name = area.indicatorName(active: desktop?.isActive == true)
         if name.isEmpty {
             if let item = indicator { NSStatusBar.system.removeStatusItem(item) }
@@ -277,13 +344,22 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
             indicator?.button?.action = #selector(showPanel)
         }
         if gone {
-            checkingExit = true
-            // After a vendor update, refresh state only. Never activate an
-            // app by name, apply an approval, or reopen a workspace here.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-                guard let self, self.desktop == nil, self.area.opened else { return }
-                self.area.check()
+            if area.verifyingUpdate { front(); return }
+            let review = ExitReview()
+            exitReview = review
+            observeExit(review)
+        }
+    }
+
+    private func observeExit(_ review: ExitReview) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self, weak review] in
+            guard let self, let review, self.exitReview === review, self.desktop == nil else { return }
+            switch review.step(self.area) {
+            case .finish: self.exitReview = nil; return
+            case .wait: break
+            case .status: self.area.check()
             }
+            self.observeExit(review)
         }
     }
     @objc func showPanel() { front(); area.check() }

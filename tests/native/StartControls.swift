@@ -99,14 +99,111 @@ struct StartChecks {
         require(pinned?.matches(folder) == false, "changed binding allowed")
     }
 
+    // The test executable can act as a second headless process so AppKit
+    // exercises the real NSRunningApplication lifetime on exit.
+    static func observedChild() {
+        DispatchQueue.main.async {
+            FileHandle.standardOutput.write(Data([1]))
+            DispatchQueue.global().async {
+                _ = readLine()
+                DispatchQueue.main.async { NSApp.terminate(nil) }
+            }
+        }
+        NSApp.run()
+    }
+
+    static func observerTest() throws {
+        for _ in 0..<3 {
+            let child = Process(), input = Pipe(), signal = Pipe()
+            child.executableURL = Bundle.main.executableURL!
+            child.arguments = ["--exit-observer-target"]
+            child.standardInput = input
+            child.standardOutput = signal
+            child.standardError = FileHandle.nullDevice
+            try child.run()
+            require(trySignal(signal), "fixture did not start")
+            var tracked: TrackedDesktop?
+            var changed = false
+            autoreleasepool {
+                guard let target = NSRunningApplication(processIdentifier: child.processIdentifier) else {
+                    require(false, "AppKit did not register the test process")
+                    return
+                }
+                require(!target.isTerminated)
+                tracked = TrackedDesktop(target) { changed = true }
+            }
+            try input.fileHandleForWriting.close()
+            let deadline = Date().addingTimeInterval(6)
+            while (!changed || tracked?.application.isTerminated != true) && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            require(changed && tracked?.application.isTerminated == true, "missing exit observation")
+            child.waitUntilExit()
+            require(child.terminationStatus == 0)
+            let released = { [weak tracked] in tracked == nil }
+            tracked = nil
+            require(released(), "released observer still retained")
+        }
+    }
+
+    static func trySignal(_ signal: Pipe) -> Bool {
+        let handle = signal.fileHandleForReading
+        var item = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        return poll(&item, 1, 6000) == 1 && (try? handle.read(upToCount: 1)) == Data([1])
+    }
+
+    static func reviewTest(_ config: Packet) {
+        let view = BoarPanel(frame: NSRect(x: 0, y: 0, width: 528, height: 374))
+        var sent = [String]()
+        view.deliver = { sent.append($0.s("action")) }
+        var packet = config
+        packet["official"] = true
+        func render(_ state: String) {
+            view.check()
+            packet["desktopState"] = state
+            packet["opened"] = state == "running"
+            view.receive(packet)
+        }
+        let now = DispatchTime.now()
+        let review = ExitReview(now: now)
+        render("running")
+        require(review.step(view, read: { "old" }) == .status)
+        view.check()
+        require(review.step(view, read: { "other" }) == .wait, "in-flight checks cannot overlap")
+        packet["desktopState"] = "ready"
+        packet["opened"] = false
+        view.receive(packet)
+        require(review.step(view, read: { "old" }) == .wait)
+        require(review.step(view, read: { "transient" }) == .wait)
+        require(review.step(view, read: { nil }) == .wait)
+        require(review.step(view, read: { "new" }) == .wait)
+        require(review.step(view, read: { "new" }) == .status, "late update was missed")
+        require(review.step(view, read: { "new" }) == .finish)
+        let expired = ExitReview(now: now)
+        require(expired.step(view, now: now + .seconds(30), read: { "new" }) == .finish)
+        render("update")
+        require(ExitReview().step(view, read: { "new" }) == .finish, "update needs explicit verification")
+        render("running")
+        let busy = ExitReview()
+        for _ in 0..<4 { require(busy.step(view, read: { "old" }) == .status) }
+        require(busy.step(view, read: { "old" }) == .finish, "cleanup checks must be bounded")
+        render("ready")
+        view.mode.selectedSegment = 2
+        require(ExitReview().step(view, read: { "old" }) == .finish)
+        require(sent.allSatisfy { $0 == "status" })
+    }
+
     static func main() throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let args = CommandLine.arguments
+        if args.count == 2 && args[1] == "--exit-observer-target" { observedChild(); return }
         if args.count == 7 {
+            try observerTest()
             streamTest(args[1], args[2], args[3], args[4])
             try folderTest(args[5], args[6])
         }
         let config = try JSONSerialization.jsonObject(with: Data(readLine()!.utf8)) as! Packet
+        reviewTest(config)
         let host = StartApplication(URL(fileURLWithPath: "/unused"))
         let view = host.area
         let window = host.window
@@ -288,6 +385,7 @@ struct StartChecks {
         choose(dip.roleMenu, dip.ids.count)
         typeDraft(dip, "До проверки версии")
         require(view.editingInstruction)
+        require(ExitReview().step(view, read: { "old" }) == .finish)
         host.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
         require(packets.isEmpty && view.editingInstruction, "activation interrupted a draft")
         click(view.start)
@@ -314,8 +412,10 @@ struct StartChecks {
         require(packets.isEmpty && !view.opened && view.ready && view.info.stringValue.contains("проверена"))
         require(view.start.attributedTitle.string == "Открыть Codex")
         require(dip.instruction.stringValue == "Новая роль при обновлении", "active draft lost on update")
+        typeDraft(dip, "Активная роль при запуске")
+        require(ExitReview().step(view, read: { "old" }) == .wait, "exit check interrupted typing")
         click(view.start)
-        require(expect("open").p("roles").p("DIP").s("custom") == "Новая роль при обновлении")
+        require(expect("open").p("roles").p("DIP").s("custom") == "Активная роль при запуске")
         upgrade["desktopState"] = "running"
         upgrade["opened"] = true
         view.receive(upgrade)
