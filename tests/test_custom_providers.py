@@ -26,6 +26,49 @@ def command(provider, alias):
 
 
 class ProviderTests(TestCase):
+    def test_scoped_short_names_round_trip_and_keep_legacy_slot_storage_readable(self):
+        self.allow("deepseek")
+        self.allow("kimi")
+        team = [slot(nicknames=["Scout", "Скаут"]), slot("kimi", "Moon", nicknames=["Ким"])]
+        self.providers.save(team, 0)
+        persisted = json.loads(self.providers.path.read_text())
+        self.assertEqual(persisted["slots"], [slot(), slot("kimi", "Moon")])
+        self.assertEqual(self.providers.catalogue()["slots"], team)
+        doc = self.providers.registry()
+        for alias, index in (("DIP", 1), ("SCOUT", 1), ("Скаут", 1), ("Ким", 2), ("Agent 3", 2)):
+            self.assertEqual(providers.registry.resolve_binding_reference(doc, alias=alias)["slot_id"], f"agent_{index}")
+        for names in (["DIP"], ["sCout", "scout"], ["Scout", "Ким"], ["Qwen"], ["Agent_1"],
+                      ["ГПТ"], ["Сodex"], ["hi there"], ["DIP:"], ["@User"], ["a", "b", "c", "d"]):
+            with self.subTest(names=names), self.assertRaises(CompanionError) as failure:
+                self.providers.save([slot(nicknames=names), team[1]], 1)
+            self.assertEqual(failure.exception.code, "WBP_CUSTOM_ALIAS")
+            self.assertEqual(doc, self.providers.registry())
+        self.providers.save([slot()], 1)
+        self.assertNotIn("Scout", json.dumps(self.providers.registry()))
+        self.network.assert_not_called()
+
+    def test_reserved_addresses_cannot_be_reassigned_to_a_different_provider(self):
+        for alias in ("GPT", "гпт", "Primary", "Agent_1", "agent_2", "agent_3", "Deep", "дипсику", "глм", "gpt-x"):
+            with self.subTest(alias=alias), self.assertRaises(CompanionError) as failure:
+                self.providers.save([slot("kimi", alias)], 0)
+            self.assertEqual(failure.exception.code, "WBP_CUSTOM_ALIAS")
+            self.assertFalse(self.providers.path.exists())
+
+    def test_editing_a_default_team_retains_its_independent_actor_names(self):
+        self.allow("deepseek")
+        initial = [slot(nicknames=["Scout", "Скаут"])]
+        doc, records = providers._configuration(initial, 5, "2026-12-12T00:00:00Z")
+        self.providers.initial_registry = lambda: doc
+        routes.write_routes_file(self.providers.paths.routes_file, {"schema_version": 1, "routes": records})
+        slots = self.providers.catalogue()["slots"]
+        self.assertEqual(slots, initial)
+        slots[0]["model"] = "deepseek-pro"
+        self.providers.save(slots, 5)
+        for name in ("DIP", "Скаут", "SCOUT", "Agent 2", "2"):
+            binding = providers.registry.resolve_binding_reference(self.providers.registry(), alias=name)
+            self.assertEqual(binding["slot_id"], "agent_1")
+        self.network.assert_not_called()
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

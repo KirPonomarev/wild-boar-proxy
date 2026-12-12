@@ -15335,7 +15335,11 @@ class WebDesignRouteEffectRegistryTests(unittest.TestCase):
         self.assertEqual(prefix_packet["changed_files"], [])
 
     def test_get_dispatch_table_preserves_representative_outputs(self) -> None:
-        server = ThreadingHTTPServer(("127.0.0.1", free_port()), build_handler(runner=MappingRunner(live_payloads())))
+        # The operator endpoint has its own status source, independent of
+        # MappingRunner. Exercise a known response without a host deployment.
+        operator = FakeOperatorSurfaceSession()
+        with mock.patch.object(live_server, "OperatorSurfaceSession", return_value=operator):
+            server = ThreadingHTTPServer(("127.0.0.1", free_port()), build_handler(runner=MappingRunner(live_payloads())))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         base = f"http://127.0.0.1:{server.server_port}"
@@ -15363,10 +15367,8 @@ class WebDesignRouteEffectRegistryTests(unittest.TestCase):
             server.server_close()
 
         self.assertEqual(live_readonly["status"], "ok")
-        self.assertIn(
-            operator_status["status"]["machine_error_code"],
-            {"OK", "CUSTOM_CODEX_OPERATOR_STATUS_TIMEOUT_API_CATALOG_ONLY"},
-        )
+        self.assertGreaterEqual(operator.status_payload_calls, 1)
+        self.assertEqual(operator_status["status"]["machine_error_code"], "OK")
         self.assertTrue(operator_status["models"]["server_issued"])
         self.assertIn(custom_status["status"], {"ok", "degraded"})
         self.assertEqual(sessions["status"], "ok")

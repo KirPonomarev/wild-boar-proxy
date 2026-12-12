@@ -21,7 +21,7 @@ struct NativeModel {
         // Only a confirmed model ID can grant a model-specific address.
         let family = String(id.lowercased().split(separator: "-").last ?? "")
         let nicknames = ["luna": ["luna", "луна"], "sol": ["sol", "сол"]]
-        names = ["codex", "кодекс"] + (nicknames[family] ?? [])
+        names = ["codex", "кодекс", "gpt", "гпт"] + (nicknames[family] ?? [])
     }
 
     var labels: [String] {
@@ -67,6 +67,112 @@ struct ComposerDraft {
     }
 }
 
+// Numbered legacy aliases and V1 slot identifiers are distinct. Never
+// reconstruct either from the order of tabs (e.g. in an API-only window).
+struct ChatAddress {
+    static let native = ["луна", "luna", "сол", "sol", "codex", "кодекс", "gpt", "гпт"]
+    static let provider: [String: [String]] = [
+        "deepseek": ["deep", "дипсик", "дипсика", "дипсику", "дип", "дипа", "дипу"],
+        "kimi": ["кими"], "qwen": ["квен", "квена", "квену"], "glm": ["глм"]
+    ]
+
+    static func names(_ actor: Packet, _ model: NativeModel) -> [String] {
+        let key = actor.s("provider")
+        let slot = actor.s("slot")
+        let primary = actor.b("primary")
+        let actual = (actor.strings("aliases") + [actor.s("alias")]).map { $0.clean.lowercased() }
+        var result = actual.filter { alias in
+            !native.contains(alias) && !alias.hasPrefix("gpt-") && alias != "primary" &&
+            alias.range(of: #"^agent_[0-9]+$"#, options: .regularExpression) == nil &&
+            !provider.contains(where: { $0.key != key && $0.value.contains(alias) })
+        }
+        for alias in actual where alias.range(of: #"^(?:agent|агент)[ \t]+[1-4]$"#, options: .regularExpression) != nil {
+            let number = String(alias.suffix(1))
+            result += ["agent " + number, "агент " + number, number]
+        }
+        if primary {
+            result += model.names + [model.id.lowercased()]
+            if slot == "primary" { result.append(slot) }
+        } else {
+            result += [key] + (provider[key] ?? [])
+            if slot.range(of: #"^agent_[1-9][0-9]*$"#, options: .regularExpression) != nil { result.append(slot) }
+        }
+        return result.filter { !$0.isEmpty }
+    }
+
+    // Both discovery surfaces show precisely the names that select a
+    // single participant. A slot stays unique on same-provider teams.
+    static func labels(_ actors: [Packet], _ model: NativeModel) -> [[String]] {
+        let all = actors.map { names($0, model) }
+        return actors.enumerated().map { index, actor in
+            let direct = actor.strings("aliases") + [actor.s("alias"), actor.s("slot"), "GPT", "Deep"]
+            var seen = Set<String>()
+            return (direct + all[index]).filter { name in
+                let normalized = name.lowercased()
+                return all[index].contains(normalized) && seen.insert(normalized).inserted &&
+                    all.filter { $0.contains(normalized) }.count == 1
+            }
+        }
+    }
+
+    static func looksAddressed(_ prefix: String) -> Bool {
+        prefix.range(of: #"^(?:\p{L}[\w.-]*|(?:agent|агент)\s+\d+|\d+)$"#, options: .regularExpression) != nil
+    }
+
+    static func normalized(_ raw: Substring) -> String {
+        String(raw).clean.lowercased().replacingOccurrences(of: #"[ \t]+"#, with: " ", options: .regularExpression)
+    }
+
+    static func multiple(_ prefix: String) -> Bool {
+        let token = #"@?(?:(?:agent|агент)\s+\d+|[\w.-]+)"#
+        let join = #"(?:\s+(?:и|and)\s+|\s*[+&/]\s*)"#
+        return prefix.range(of: "^" + token + join + token + "(?=\\s|$)",
+                            options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    // A close spelling can only stop a send. It never picks an actor.
+    static func possibleTypo(_ word: String, _ candidates: Set<String>) -> Bool {
+        guard (3...32).contains(word.count), looksAddressed(word) else { return false }
+        return candidates.contains { candidate in
+            guard candidate.count >= 3, abs(word.count - candidate.count) <= 1 else { return false }
+            let common = zip(word, candidate).prefix(while: { $0 == $1 }).count
+            let a = word.dropFirst(common), b = candidate.dropFirst(common)
+            if a.count == b.count {
+                return a.dropFirst() == b.dropFirst() ||
+                    (a.prefix(2).elementsEqual(b.prefix(2).reversed()) && a.dropFirst(2) == b.dropFirst(2))
+            }
+            return a.count > b.count ? a.dropFirst() == b : b.dropFirst() == a
+        }
+    }
+
+    // Only the leading address is routing syntax. A reference later in the
+    // message, a quoted line or an answer from a provider never switches tabs.
+    static func prefix(_ value: String) -> (name: String, task: String, strict: Bool)? {
+        if value.hasPrefix("@") {
+            let raw = String(value.dropFirst())
+            guard let match = raw.range(of: #"^(?:(?:agent|агент)\s+\d+|[\w.-]+)(?=\s|[:,]|$)"#,
+                                        options: [.regularExpression, .caseInsensitive]) else { return ("", "", true) }
+            let name = normalized(raw[match])
+            let tail = String(raw[match.upperBound...]).clean
+            let task = tail.hasPrefix(":") || tail.hasPrefix(",") ? String(tail.dropFirst()).clean : tail
+            return (name, task, true)
+        }
+        guard let separator = value.firstIndex(where: { $0 == ":" || $0 == "," }) else { return nil }
+        let name = normalized(value[..<separator])
+        let tail = value[value.index(after: separator)...]
+        if !name.isEmpty && name.allSatisfy({ $0.isNumber }) {
+            // A decimal comma, ratio or clock time must not select a paid actor.
+            if value[separator] == "," { return nil }
+            if tail.first?.isNumber == true { return ("", "", true) }
+        }
+        let task = String(tail).clean
+        let reserved = native.contains(name) || name.hasPrefix("gpt-") || name.hasPrefix("agent_") ||
+            name.hasPrefix("agent ") || name.hasPrefix("агент ") || providerNames[name] != nil ||
+            provider.values.contains { $0.contains(name) } || ["scout", "скаут", "dip", "primary"].contains(name)
+        return (name, task, reserved || (value[separator] == ":" && looksAddressed(name)))
+    }
+}
+
 // Resolve the preview and submission with the same roster, selected model and tab.
 // A rejected name must never fall back to the currently selected paid participant.
 struct ChatRoute {
@@ -80,34 +186,37 @@ struct ChatRoute {
         active = selected
         let primary = actors.first?.b("primary") == true
         let external = actors.filter { !$0.b("primary") }
-        let nativeNames = ["луна", "luna", "сол", "sol", "codex", "кодекс"]
         let unavailable = "Этот адресат не выбран. Проверьте профиль и модель."
         let invalid = "Нет однозначного исполнителя. Проверьте имена и порядок участников."
-        let pronunciations = ["deepseek": ["дипсик", "дипсика", "дипсику", "дип", "дипа", "дипу"],
-                              "kimi": ["кими"], "qwen": ["квен", "квена", "квену"]]
         func names(_ actor: Packet) -> [String] {
-            let key = actor.s("provider")
-            let extra = actor.b("primary") ? model.names + [model.id.lowercased()] : [key] + (pronunciations[key] ?? [])
-            let actual = (actor.strings("aliases") + [actor.s("alias")]).map { $0.lowercased() }
-            return (actual.filter { !nativeNames.contains($0) } + extra).filter { !$0.isEmpty }
+            ChatAddress.names(actor, model)
         }
-        let parts = body.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-        if parts.count == 2 {
-            let prefix = String(parts[0]).clean.lowercased()
-            let matches = actors.indices.filter { names(actors[$0]).contains(prefix) }
+        if let addressed = ChatAddress.prefix(body) {
+            let roster = actors.map(names)
+            let matches = roster.indices.filter { roster[$0].contains(addressed.name) }
+            let multiple = "Указано два адресата. Выберите одного или поручите задачу команде."
+            if ChatAddress.multiple(addressed.name) || (body.hasPrefix("@") && ChatAddress.multiple(body)) {
+                warning = multiple
+                return
+            }
             if matches.count == 1 {
+                if let second = ChatAddress.prefix(addressed.task),
+                   second.strict || ChatAddress.multiple(second.name) || roster.contains(where: { $0.contains(second.name) }) {
+                    warning = multiple
+                    return
+                }
                 active = matches[0]
-                body = String(parts[1]).clean
+                body = addressed.task
                 if !actors[active].b("primary") { return }
-            } else if !matches.isEmpty || nativeNames.contains(prefix) || prefix.hasPrefix("gpt-") ||
-                        prefix.range(of: #"^(?:[a-z][\w-]*|agent +\d+|\d+|дип(?:сик)?|кими|квен)$"#, options: .regularExpression) != nil {
+            } else if !matches.isEmpty || addressed.strict ||
+                ChatAddress.possibleTypo(addressed.name, Set(roster.flatMap { $0 } + ChatAddress.native + ["dip", "scout", "скаут"])) {
                 warning = "Имя в сообщении не совпадает с адресатом. Запрос не отправлен."
                 return
             }
         }
         let directive = #"^(?:забрифуй|поручи|спроси|попроси|передай|делегируй|ask|brief|delegate)\s+(?:у\s+)?"#
         var instruction = body.lowercased()
-        if let greeting = instruction.range(of: #"^(?:луна|luna|сол|sol|codex|кодекс)(?=[,\s])"#, options: .regularExpression) {
+        if let greeting = instruction.range(of: #"^(?:луна|luna|сол|sol|codex|кодекс|gpt|гпт)(?=[,\s])"#, options: .regularExpression) {
             // A plain mention such as "Codex CLI fails" belongs to the selected tab.
             let rest = String(instruction[greeting.upperBound...]).clean
             guard rest.hasPrefix(",") || rest.range(of: directive, options: .regularExpression) != nil else { return }
@@ -116,7 +225,7 @@ struct ChatRoute {
             instruction = rest.hasPrefix(",") ? String(rest.dropFirst()).clean : rest
         }
         guard let match = instruction.range(of: directive, options: .regularExpression) else { return }
-        var rest = String(instruction[match.upperBound...])
+        var rest = ChatAddress.normalized(instruction[match.upperBound...])
         func refers(_ alias: String) -> Bool {
             guard rest.hasPrefix(alias) else { return false }
             guard let next = rest.dropFirst(alias.count).first else { return true }
@@ -133,6 +242,7 @@ struct ChatRoute {
         }
         var order = [Int]()
         while true {
+            if rest.hasPrefix("@") { rest = String(rest.dropFirst()) }
             let matches = external.indices.filter { names(external[$0]).contains(where: refers) }
             guard matches.count == 1, let i = matches.first, !order.contains(i), permitted,
                   let alias = names(external[i]).filter(refers).max(by: { $0.count < $1.count }) else {
@@ -147,7 +257,7 @@ struct ChatRoute {
             rest = String(rest[join.upperBound...])
             // A plain comma can also introduce a task. Prefer a configured actor
             // over a verb, and reject unclear names instead of dropping a target.
-            if comma && !external.contains(where: { names($0).contains(where: refers) }) {
+            if comma && !rest.hasPrefix("@") && !external.contains(where: { names($0).contains(where: refers) }) {
                 let task = #"^(?:[«"“'\x60…]|\.{3}|(?:чтобы|пусть|как|что|проверь|проверить|напиши|написать|ответь|ответить|сделай|сделать|подготовь|подготовить|найди|найти|объясни|сравни|please|review|check|write|test|explain)\b)"#
                 guard rest.range(of: task, options: .regularExpression) != nil else {
                     warning = "Проверьте имя после запятой. Перед текстом задания можно поставить двоеточие."
@@ -168,6 +278,8 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
     let create = Click("Новый чат", "new", symbol: "square.and.pencil", flat: true)
     let folder = Click("Выбрать проект", "chooseProject", symbol: "folder", flat: true)
     let flow = Click("Цепочки", "sequences", symbol: "arrow.triangle.branch", flat: true)
+    let commands = Click("Команды", "commands", symbol: "command", flat: true)
+    let commandKey = label("⌘K", 12, .medium)
     let details = Click("Детали ответов", "receipts", symbol: "list.bullet.rectangle", flat: true)
     let plain = Click("Исходный текст", "rawText", symbol: "chevron.left.forwardslash.chevron.right", flat: true)
     var receiptsVisible = false
@@ -198,7 +310,8 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
     let empty = label("Что будем создавать?", 28, .medium, .labelColor)
     let intro = label("", 14)
     let hint = label("", 12)
-    let placeholder = label("Напишите сообщение…", 16)
+    let placeholder = label("Сообщение, @ для выбора адресата или / для команд…", 16)
+    let mentions = RecipientMenu()
     let quote = Click("Вставить ответ", "quote", symbol: "text.quote")
     let files = Click("Файлы", "files", symbol: "paperclip")
     let code = NSButton(checkboxWithTitle: "Правки", target: nil, action: nil)
@@ -244,11 +357,11 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
     }
     var primaryName: String { selectedModel.title }
     var hasModel: Bool { !primary || !selectedModel.id.isEmpty }
-    func actorTitle(_ actor: Packet) -> String {
+    func actorTitle(_ actor: Packet, omitAlias: Bool = false) -> String {
         if actor.b("primary") { return primaryName }
         let alias = actor.s("alias")
         let name = providerNames[actor.s("provider")] ?? alias
-        return (name.lowercased() == alias.lowercased() ? name : "\(name) · \(alias)") +
+        return (omitAlias || name.lowercased() == alias.lowercased() ? name : "\(name) · \(alias)") +
                 (actor.s("transport") == "cli" ? " · CLI" : "")
     }
     var groups: [[String]] {
@@ -282,17 +395,21 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         threadList.documentView = threadItems
         threadList.hasVerticalScroller = true
         threadList.drawsBackground = false
-        sidebar.add(logo, create, folder, flow, details, plain, prefs, profile, protection, search, recent, archived, threadList, noThreads)
+        sidebar.add(logo, create, folder, commands, commandKey, flow, details, plain, prefs, profile, protection,
+                    search, recent, archived, threadList, noThreads)
         add(sidebar, title, rename, archive, fork, model, effort, roles, roleLabel, line, transcript, empty, intro, hint,
             composer, destination, status, reconnect, custom)
         composer.add(editor, placeholder, files, code, policy, quote, send)
-        profile.stringValue = config.s("label") + (config.s("plan").isEmpty ? "" : "  ·  " + config.s("plan").capitalized)
+        let plan = config.s("plan").clean
+        let account = config.s("label").clean
+        let namedPlan = account.split(separator: " ").last?.lowercased() == plan.lowercased()
+        profile.stringValue = account + (plan.isEmpty || namedPlan ? "" : "  ·  " + plan.capitalized)
         profile.identify("profile")
         profile.toolTip = profile.stringValue
         for v in [empty, intro, hint] { v.alignment = .center }
         intro.stringValue = app.setup.b("delegate") ? "Можно спросить участника напрямую или поручить задачу через Codex." :
             "Укажите роль и напишите задачу. Проект можно подключить отдельно."
-        hint.stringValue = "Enter отправляет сообщение. Shift + Enter добавляет строку."
+        hint.stringValue = "⌘K открывает команды и роли. Shift + Enter добавляет строку."
         destination.identify("destination")
         status.identify("status")
         archived.alignment = .right
@@ -323,7 +440,10 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         code.action = #selector(toggleCode)
         code.toolTip = "Получить и проверить предложение по коду до применения"
         input.delegate = self
-        input.submit = { [weak self] in self?.submit() }
+        input.submit = { [weak self] in
+            guard let self, !self.app.busyNow else { return }
+            if self.mentions.isHidden { self.submit() } else { self.mentions.accept() }
+        }
         send.bind { [weak self] in self?.submit() }
         create.bind { [weak self] in self?.openThread("") }
         folder.bind { [weak self] in self?.chooseFolder() }
@@ -331,6 +451,8 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         quote.bind { [weak self] in self?.insertReply() }
         files.bind { [weak self] in self?.openFiles() }
         flow.bind { [weak self] in self?.app.workflows() }
+        commands.bind { [weak self] in self?.showCommands() }
+        commands.toolTip = "Участники, роли, модели и готовые цепочки (⌘K)"
         details.toolTip = "Показать для каждого ответа модель, роль, шаг, контекст и время обработки"
         details.bind { [weak self] in
             guard let self, !self.app.busyNow else { return }
@@ -370,6 +492,15 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
                 teamRoles.append(item)
                 addSubview(item)
             }
+        }
+        addSubview(mentions)
+        mentions.insert = { [weak self] index, name, prefix in
+            guard let self, !self.app.busyNow, self.app.page === self,
+                  self.input.string == prefix, !self.input.hasMarkedText() else { return }
+            let current = ChatAddress.labels(self.actors, self.selectedModel)
+            guard current.indices.contains(index), current[index].contains(name) else { return }
+            self.input.insertText("@\(name): ", replacementRange: NSRange(location: 0, length: (prefix as NSString).length))
+            self.choose(index)
         }
         refresh()
         restartTranscript()
@@ -411,14 +542,16 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         logo.rect(21, 21, sw - 36, 24)
         create.rect(19, 62, sw - 32, 28)
         folder.rect(19, 97, sw - 32, 28)
-        flow.rect(19, 132, sw - 32, 28)
-        details.rect(19, 167, sw - 32, 28)
-        plain.rect(19, 202, sw - 32, 28)
-        search.rect(14, 249, sw - 28, 27)
-        recent.rect(19, 290, sw - 98, 21)
-        archived.rect(sw - 80, 287, 61, 24)
-        threadList.rect(8, 315, sw - 16, h - 434)
-        noThreads.rect(19, 322, sw - 38, 60)
+        commands.rect(19, 132, sw - 66, 28)
+        commandKey.rect(sw - 46, 137, 32, 19)
+        flow.rect(19, 167, sw - 32, 28)
+        details.rect(19, 202, sw - 32, 28)
+        plain.rect(19, 237, sw - 32, 28)
+        search.rect(14, 284, sw - 28, 27)
+        recent.rect(19, 325, sw - 98, 21)
+        archived.rect(sw - 80, 322, 61, 24)
+        threadList.rect(8, 350, sw - 16, h - 469)
+        noThreads.rect(19, 357, sw - 38, 60)
         layoutThreads()
         profile.rect(19, h - 102, sw - 36, 19)
         protection.rect(19, h - 79, sw - 36, 17)
@@ -473,6 +606,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         quote.rect(384, 80, 153, 33)
         send.rect(width - 160, 80, 150, 33)
         destination.rect(x + 5, h - 38, width - 10, 23)
+        mentions.rect(x, h - 211 - mentions.height, min(width, 628), mentions.height)
     }
 
     func layoutThreads() {
@@ -539,6 +673,9 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         app.request(["action": "archive", "id": row.s("id"), "archived": !row.b("archived")])
     }
     func renameChat() {
+#if CUSTOM_CONTROL_TESTS
+        let value = ControlFixture.rename
+#else
         let dialog = NSAlert()
         dialog.messageText = "Название чата"
         let field = entry("threadName", "До 76 символов")
@@ -549,10 +686,15 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         dialog.addButton(withTitle: "Сохранить")
         dialog.addButton(withTitle: "Отмена")
         guard dialog.runModal() == .alertFirstButtonReturn, !field.stringValue.clean.isEmpty else { return }
-        app.request(["action": "rename", "id": data.s("thread"), "title": field.stringValue.clean])
+        let value = field.stringValue.clean
+#endif
+        if !value.isEmpty { app.request(["action": "rename", "id": data.s("thread"), "title": value]) }
     }
     func chooseFolder() {
         guard !app.busyNow else { return }
+#if CUSTOM_CONTROL_TESTS
+        if !ControlFixture.folder.isEmpty { app.request(["action": "project", "path": ControlFixture.folder]) }
+#else
         let panel = NSOpenPanel()
         panel.title = "Проект Codex Custom"
         panel.message = "Выберите папку. Какие файлы передать модели, вы решите отдельно."
@@ -566,6 +708,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
             guard let self, response == .OK, let url = panel.url else { return }
             self.app.request(["action": "project", "path": url.standardizedFileURL.path])
         }
+#endif
     }
     func openFiles() {
         if project.isEmpty { chooseFolder() }
@@ -595,7 +738,22 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
             if !custom.isHidden { window?.makeFirstResponder(custom) }
         }
     }
-    func textDidChange(_ notification: Notification) { refresh() }
+    func textDidChange(_ notification: Notification) {
+        if input.string.clean.isEmpty { needsRecipient = false }
+        mentions.resume()
+        refresh()
+    }
+    func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard textView === input, !input.hasMarkedText(), !app.busyNow, !mentions.isHidden else { return false }
+        switch selector {
+        case #selector(NSResponder.moveDown(_:)): mentions.move(1)
+        case #selector(NSResponder.moveUp(_:)): mentions.move(-1)
+        case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertNewline(_:)): mentions.accept()
+        case #selector(NSResponder.cancelOperation(_:)): mentions.dismiss(); refresh()
+        default: return false
+        }
+        return true
+    }
     func controlTextDidChange(_ notification: Notification) {
         if notification.object as? NSTextField === custom {
             customText[visibleRole] = custom.stringValue
@@ -603,12 +761,19 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         } else { updateThreads() }
     }
     func choose(_ index: Int) {
-        guard !app.busyNow else { return }
+        guard !app.busyNow, tabs.indices.contains(index) else { return }
         if selected != index && policy.indexOfSelectedItem == 2 { policy.selectItem(at: 0) }
-        needsRecipient = false
+        let route = resolve(selection: index)
+        // A tab click acknowledges a restored draft only if the displayed
+        // address actually resolves to that tab. Never rewrite the draft.
+        needsRecipient = route.active != index || !route.warning.isEmpty
         selected = index
         refresh()
         window?.makeFirstResponder(input)
+    }
+    private func resolve(selection: Int) -> ChatRoute {
+        ChatRoute(input.string, selected: selection, actors: actors, model: selectedModel,
+                  delegate: app.setup.b("delegate"), orchestrator: choices[actors.first?.s("alias") ?? ""] == "orchestrator")
     }
     func refresh() {
         guard !actors.isEmpty else { return }
@@ -620,13 +785,15 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
             effort.options(selection.labels)
             effort.selectItem(at: efforts.firstIndex(of: selection.preferred) ?? 0)
         }
-        let route = ChatRoute(input.string, selected: selected, actors: actors, model: selection,
-                              delegate: app.setup.b("delegate"), orchestrator: choices[actors[0].s("alias")] == "orchestrator")
+        let route = resolve(selection: selected)
         active = route.active
         namedOrder = route.namedOrder
         body = route.body
         warning = hasModel ? route.warning : "Выберите подтверждённую модель для этого профиля."
-        if needsRecipient && warning.isEmpty { warning = "Команда изменилась. Выберите вкладку получателя для черновика." }
+        if needsRecipient && warning.isEmpty {
+            warning = active != selected ? "Обращение и вкладка не совпадают. Выберите вкладку адресата." :
+                "Подтвердите адресата черновика. Нажмите на его вкладку."
+        }
         let order = targets.isEmpty ? [] : [current.s("alias")] + targets
         if order != roleOrder {
             roleOrder = order
@@ -647,6 +814,8 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
             policy.selectItem(at: 0)
         }
         let busy = app.busyNow
+        mentions.refresh(self)
+        for v in [empty, intro, hint] { v.isHidden = !mentions.isHidden || !activeRows.isEmpty }
         details.isEnabled = !busy && data.rows("messages").contains { !$0.p("delivery").isEmpty }
         plain.isEnabled = !busy && data.rows("messages").contains { !$0.b("user") && !$0.b("notice") }
         placeholder.isHidden = !input.string.isEmpty
@@ -684,13 +853,15 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         folder.title = project.isEmpty ? "Выбрать проект" : project.s("project")
         folder.toolTip = project.isEmpty ? "Открыть папку" : "Сменить проект · " + project.s("project")
         let canStop = ["send", "sequence", "check"].contains(app.busy)
-        let ready = !body.isEmpty && warning.isEmpty
+        let command = localCommand
+        if let command { warning = command.problem }
+        let ready = (!body.isEmpty || command != nil) && warning.isEmpty
         send.isEnabled = busy ? canStop && !stopping : ready
         send.emphasize(busy ? (stopping ? "Останавливаю…" : canStop ? "Остановить" : "Ожидаю…") :
-            multi ? (targets.count == 1 ? "Поручить \(targets[0])" : "Запустить") :
+            command != nil ? "Открыть" : multi ? (targets.count == 1 ? "Поручить \(targets[0])" : "Запустить") :
             code.state == .on ? "Предложить" : "Отправить")
         input.isEditable = !busy
-        for control in [create, folder, flow, prefs, rename, archive, fork, roles, custom, files, model,
+        for control in [create, folder, flow, commands, prefs, rename, archive, fork, roles, custom, files, model,
                         effort, quote, policy, reconnect] as [NSControl] { control.isEnabled = !busy }
         quote.isHidden = lastReply.isEmpty
         let target = actorTitle(current)
@@ -707,9 +878,11 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
             destination.stringValue = (current.b("primary") ? "" : "1 платный запрос   ·   ") + target + "   ·   " + privacy +
                 (attached.isEmpty ? "" : "   ·   файлов \(attached.count)")
         }
+        if let command { destination.stringValue = "Локально   ·   " + command.title }
         destination.toolTip = destination.stringValue
         destination.textColor = multi ? accent : .secondaryLabelColor
         if busy { progressStatus() }
+        else if !mentions.isHidden { setStatus("↑ ↓  Выбор      Enter  Подставить имя      Esc  Закрыть") }
         else if !warning.isEmpty { setStatus(warning, error: true) }
         else if !reconnect.isHidden && status.textColor == .systemRed { }
         else if !project.s("change").isEmpty { setStatus("Правки готовы к просмотру. Исходные файлы ещё не изменены.") }
@@ -789,7 +962,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         plain.setAccessibilityLabel(plain.title)
         plain.contentTintColor = rawText ? accent : .labelColor
         plain.toolTip = rawText ? "Оформить заголовки и код" : "Показать ответ дословно, включая разметку"
-        for v in [empty, intro, hint] { v.isHidden = !rows.isEmpty }
+        for v in [empty, intro, hint] { v.isHidden = !mentions.isHidden || !rows.isEmpty }
         for row in rows { append(row, scroll: false) }
         updateThreads()
         history.scrollToEndOfDocument(nil)
@@ -875,9 +1048,21 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         if app.busyNow { app.stop(); return }
         refresh()
         guard send.isEnabled else { NSSound.beep(); return }
+        if let command = localCommand {
+            guard command.problem.isEmpty else { return }
+            input.string = ""
+            refresh()
+            perform(command)
+            return
+        }
         var values: Packet = [:]
         for actor in actors {
             let name = actor.s("alias")
+            if name != current.s("alias") && !targets.contains(name) && choices[name] == "custom"
+                && (customText[name] ?? "").clean.isEmpty {
+                values[name] = ""
+                continue
+            }
             if choices[name] == "custom", (customText[name] ?? "").clean.isEmpty {
                 setStatus("Заполните инструкцию для \(name) или выберите готовую роль.", error: true)
                 return

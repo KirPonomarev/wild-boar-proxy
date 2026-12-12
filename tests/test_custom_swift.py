@@ -18,11 +18,11 @@ import Foundation
 
 @main struct Check {
     static func main() {
-        let native: Packet = ["alias": "Codex", "aliases": ["Codex", "Agent 1", "1", "Luna"], "primary": true]
+        let native: Packet = ["alias": "Codex", "aliases": ["Codex", "Agent 1", "1", "Luna"], "primary": true, "slot": "primary"]
         let external: [Packet] = [
-            ["alias": "DIP", "aliases": ["DIP", "Agent 2", "2"], "provider": "deepseek"],
-            ["alias": "Kim", "aliases": ["Kim", "Agent 3", "3"], "provider": "kimi"],
-            ["alias": "Check", "aliases": ["Check", "Agent 4", "4"], "provider": "qwen"],
+            ["alias": "DIP", "aliases": ["DIP", "Agent 2", "2"], "provider": "deepseek", "slot": "agent_1"],
+            ["alias": "Kim", "aliases": ["Kim", "Agent 3", "3"], "provider": "kimi", "slot": "agent_2"],
+            ["alias": "Check", "aliases": ["Check", "Agent 4", "4"], "provider": "qwen", "slot": "agent_3"],
         ]
         let actors = [native] + external
         let actual = NativeModel(["id": "gpt-x", "title": "Account Default", "effort": "future",
@@ -66,7 +66,72 @@ import Foundation
         }
         let direct = route("Agent 4: hello")
         precondition(direct.active == 3 && direct.body == "hello" && direct.warning.isEmpty)
+        for (i, names) in [["GPT", "гпт", "Codex", "Кодекс", "Agent 1", "Агент 1", "1", "primary"],
+                           ["DIP", "Deep", "дипсик", "Agent 2", "Агент 2", "2", "agent_1"],
+                           ["KIM", "Kimi", "Кими", "Agent 3", "Агент 3", "3", "agent_2"],
+                           ["Check", "Qwen", "квен", "Agent 4", "Агент 4", "4", "agent_3"]].enumerated() {
+            for name in names {
+                let r = route("\(name):  keep THIS", tab: 4)
+                precondition(r.warning.isEmpty && r.active == i && r.body == "keep THIS" && r.namedOrder.isEmpty)
+                let apiOnly = route("\(name): task", roster: external, delegate: false)
+                precondition(i == 0 ? !apiOnly.warning.isEmpty : apiOnly.active == i - 1 && apiOnly.warning.isEmpty)
+            }
+        }
+        for name in ["Дипп", "Дипсикк", "Скаут", "Агент 7", "agent_0", "agent_4", "Agent 8", "DIPP", "un.known"] {
+            precondition(!route("\(name): task", tab: 1).warning.isEmpty)
+        }
+        precondition(route("GPT, спроси Deep как проверить").namedOrder == ["DIP"])
+        precondition(route("Кодекс, попроси agent_3 и agent_1 проверить").namedOrder == ["Check", "DIP"])
+        precondition(route("agent_2: ok", roster: [native, external[2], external[1]]).active == 2)
+        precondition(!route("agent_1: ok", roster: [native, external[2], external[1]]).warning.isEmpty)
+        precondition(!route("Deep: task", roster: [native, external[0], ["alias":"Second","provider":"deepseek"]]).warning.isEmpty)
+        precondition(!route("GPT: task", roster: [["alias":"GPT", "provider":"kimi"]]).warning.isEmpty)
+        var renamed = actors
+        renamed[1]["aliases"] = ["DIP", "Agent 2", "2", "Scout", "Скаут"]
+        for name in ["DIP", "Deep", "ДИП", "Агент 2", "Agent 2", "SCOUT", "Скаут", "agent_1"] {
+            for input in ["\(name): body", "\(name), body", "@\(name) body", "@\(name): body"] {
+                let r = route(input, tab: 3, roster: renamed)
+                precondition(r.warning.isEmpty && r.active == 1 && r.body == "body" && r.namedOrder.isEmpty, input)
+            }
+        }
+        for input in ["@Ghost text", "@Скат: вопрос", "Scout: task", "Скаут, task", "@DIP @Kimi question",
+                      "DIP, Kimi: task", "Agent 9, task", "DIP: Kimi: test", "Ghost: ask DIP",
+                      "DIP и Kim: task", "DIP + Кими, task", "GPT и DIP: task", "DIP/Kimi: task",
+                      "@DIP and @Kimi review", "DIP: @Kim task", "DIP: Agent 8: task",
+                      "DIPP, task", "Дипп, task", "DІP, task", "DIP: Kimi и Qwen: task"] {
+            precondition(!route(input, tab: 2).warning.isEmpty, input)
+        }
+        for input in ["Сравни DIP и Scout", "Упомяни @Scout в выводе", "Привет, как дела?"] {
+            let r = route(input, tab: 2, roster: renamed)
+            precondition(r.warning.isEmpty && r.active == 2 && r.body == input, input)
+        }
+        for input in ["Думаю, это Kimi", "Спасибо, DIP", "Сравни DIP и Кими: что лучше", "C++: explain"] {
+            let r = route(input, tab: 1, roster: renamed)
+            precondition(r.warning.isEmpty && r.active == 1 && r.body == input, input)
+        }
+        precondition(route("ГПТ, спроси @Скаут и @Кими о плане", roster: renamed).namedOrder == ["DIP", "Kim"])
+        precondition(!route("поручи Scout и DIP проверить", roster: renamed).warning.isEmpty)
         precondition(route("4: hi", roster: external, delegate: false).active == 2)
+        // Old installations may only store the full numbered names.
+        var old = Array(actors.prefix(2))
+        old[0]["aliases"] = ["Codex", "Agent 1"]
+        old[1]["aliases"] = ["DIP", "Agent 2"]
+        for input in ["2: проверка", "@2 проверка", "Агент  2: проверка", "@Agent   2 проверка"] {
+            let r = route(input, roster: old)
+            precondition(r.active == 1 && r.warning.isEmpty && r.body == "проверка", input)
+        }
+        precondition(route("1: hi", tab: 1, roster: old).active == 0)
+        precondition(!route("1: hi", roster: [old[1]]).warning.isEmpty)
+        precondition(route("2: hi", roster: [old[1]]).body == "hi")
+        for input in ["2,5 + 2,5", "2, 3, 5", "2:1 что это значит?", "2:30 PM"] {
+            let r = route(input, roster: actors)
+            precondition(r.active == 0 && r.body == input, input)
+            precondition(r.warning.isEmpty == input.hasPrefix("2,"), input)
+        }
+        var duplicate = old
+        duplicate[0]["aliases"] = ["Codex", "2"]
+        precondition(!route("2: test", roster: duplicate).warning.isEmpty)
+        precondition(!ChatAddress.labels(duplicate, actual).flatMap { $0 }.contains("2"))
         precondition(route("Codex: hello", tab: 3).active == 0)
         precondition(route("Кодекс, привет", tab: 4).active == 0)
         // A product name used as a subject is not a request to change tabs.

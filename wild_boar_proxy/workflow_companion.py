@@ -491,6 +491,10 @@ class WorkflowCompanion:
         elif sep and (re.fullmatch(r"[a-zA-Z][\w-]*|Agent +\d+|\d+", prefix.strip(), re.I)
                       or any(prefix.strip().casefold() == key.casefold() for a in self._roster for key in a["aliases"])):
             return _blocked("WBP_CHAT_ALIAS", "Имя в сообщении не совпадает с адресатом.")
+        if self.custom and actor["primary"]:
+            from .custom_local import addressed_task
+
+            text = addressed_task(actor["alias"], text)
         if delegation:
             if (not actor["primary"] or not self._rpc or delegation.sequence != self._delegate_sequence
                     or not self._delegate_sequence

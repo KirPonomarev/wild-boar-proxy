@@ -608,10 +608,14 @@ def run_chat_turn(
     state: WorkflowControlState, registry: Mapping[str, Any], alias: str, text: str, role: str,
 ) -> dict[str, Any]:
     """Exactly one explicit address. Never bridge the CLI through the browser API."""
-    actor = next((a for a in chat_actors(registry) if a["alias"] == alias), None)
-    if actor and actor.get("transport") == "cli":
-        from .custom_providers import DesktopProviders
+    from .custom_providers import DesktopProviders
 
+    actor = next((a for a in chat_actors(registry) if a["alias"] == alias), None)
+    if actor and isinstance(state.adapter, DesktopProviders):
+        from .custom_local import addressed_task
+
+        text = addressed_task(actor["alias"], text)
+    if actor and actor.get("transport") == "cli":
         if not isinstance(state.adapter, DesktopProviders):
             return {"status": "blocked", "machine_error_code": "WBP_CUSTOM_CLI",
                     "human_message": "Этот исполнитель CLI не подтверждён."}

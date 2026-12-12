@@ -2,6 +2,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import AppKit
 
+// Draw a non-interactive hint so the first click goes straight into the task.
+private final class StepInput: NSTextView {
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        if string.isEmpty {
+            let origin = NSPoint(x: textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0),
+                                 y: textContainerInset.height)
+            ("Опишите задачу шага…" as NSString).draw(at: origin, withAttributes: [
+                .font: font ?? NSFont.systemFont(ofSize: 14), .foregroundColor: NSColor.placeholderTextColor])
+        }
+    }
+    override func didChangeText() {
+        super.didChangeText()
+        needsDisplay = true
+    }
+}
+
 final class Step: Surface {
     static let checks = ["", "line", "json", "contains", "carry", "same"]
     static let labels = ["Без проверки", "Одна строка", "JSON", "Включает ответ", "Строка с ответом", "Точная копия"]
@@ -16,7 +33,7 @@ final class Step: Surface {
     let rule = popup("", "Проверка ответа")
     var ruleID: String { Self.checks[max(0, rule.indexOfSelectedItem)] }
     var missingInput: Bool { ["contains", "carry", "same"].contains(ruleID) && context.indexOfSelectedItem <= 0 }
-    let task = NSTextView()
+    let task: NSTextView = StepInput()
     lazy var input = textArea(task, true, "task")
     let instruction = entry("", "Своя инструкция для участника")
     let remove = Click("", "", symbol: "minus.circle", flat: true)
@@ -229,6 +246,28 @@ final class Sequences: Surface {
             "Подключение изменилось. Заново выберите участников в пустых полях." : ""
         note.textColor = .systemOrange
         refresh()
+        focusFirstStep()
+    }
+    func loadTemplate(_ rows: [Packet]) {
+        guard !rows.isEmpty, rows.count <= 8 else { return }
+        for view in steps { view.removeFromSuperview() }
+        steps.removeAll()
+        for row in rows { append(row) }
+        choose.selectItem(at: 0)
+        name.stringValue = ""
+        note.stringValue = "Допишите задачу в первом шаге. Проверьте получателей и роли перед запуском."
+        note.textColor = .secondaryLabelColor
+        focusFirstStep()
+    }
+    func focusFirstStep() {
+        if let first = steps.first {
+            // Appending selects the last row. Settle the clip view size before
+            // taking the user back to the first editable step of a template.
+            layoutSubtreeIfNeeded()
+            window?.makeFirstResponder(first.task)
+            first.task.setSelectedRange(NSRange(location: (first.task.string as NSString).length, length: 0))
+            document.scroll(.zero)
+        }
     }
     func validate() -> Bool {
         if let row = steps.first(where: { $0.missingInput }) {

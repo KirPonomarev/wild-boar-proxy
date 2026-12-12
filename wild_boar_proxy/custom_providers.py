@@ -118,25 +118,36 @@ def _route(slot: dict, index: int) -> dict:
     return record
 
 
-def _configuration(slots: list, revision: int, timestamp: str) -> tuple[dict, list[dict]]:
+def _configuration(slots: list, revision: int, timestamp: str, *, editing: bool = False) -> tuple[dict, list[dict]]:
     if (not isinstance(slots, list) or not 1 <= len(slots) <= MAX_EXTERNAL_ACTORS or type(revision) is not int
             or revision < 1 or not isinstance(timestamp, str) or not timestamp):
         raise ValueError("Invalid desktop roster")
     records, bindings = [], []
     names = {"codex", "кодекс", "luna", "луна", "sol", "сол", "agent 1", "1"}
-    reserved = {"дип": "deepseek", "дипсик": "deepseek", "кими": "kimi", "квен": "qwen"}
+    reserved = {"дип": "deepseek", "дипсик": "deepseek", "кими": "kimi", "квен": "qwen", "dip": "deepseek"}
+    shorthand = {"deep": "deepseek", "дипа": "deepseek", "дипу": "deepseek",
+                 "дипсика": "deepseek", "дипсику": "deepseek", "глм": "glm",
+                 "квена": "qwen", "квену": "qwen"}
     for index, slot in enumerate(slots, 1):
-        if (not isinstance(slot, dict) or set(slot) != _SLOT or not all(isinstance(v, str) for v in slot.values())
+        if (not isinstance(slot, dict) or set(slot) - {"nicknames"} != _SLOT
+                or not all(isinstance(slot[field], str) for field in _SLOT)
                 or slot["provider"] not in PROVIDERS or slot["transport"] not in ("api", "cli")):
             raise ValueError("Invalid desktop slot")
         key, alias = slot["provider"], slot["alias"]
-        if (not re.fullmatch(r"[^\W\d_][\w-]{0,29}", alias) or _has_mixed_confusable_alias_scripts(alias)
-                or alias.casefold() in names or (alias.casefold() == "dip" and key != "deepseek")
-                or reserved.get(alias.casefold(), key) != key
-                or any(alias.casefold() == other and key != other for other in PROVIDERS)):
-            raise CompanionError("WBP_CUSTOM_ALIAS", "Укажите разные короткие имена без пробелов. DIP закреплено за DeepSeek.")
-        check_text(alias, 30)
-        names.add(alias.casefold())
+        extra = slot.get("nicknames", [])
+        if not isinstance(extra, list) or len(extra) > 3 or not all(isinstance(v, str) for v in extra):
+            raise CompanionError("WBP_CUSTOM_ALIAS", "Можно добавить до трёх коротких имён для участника.")
+        for position, name in enumerate([alias, *extra]):
+            folded = name.casefold()
+            if (not re.fullmatch(r"[^\W\d_][\w-]{0,29}", name) or _has_mixed_confusable_alias_scripts(name)
+                    or folded in names or reserved.get(folded, key) != key or (folded in PROVIDERS and key != folded)):
+                raise CompanionError("WBP_CUSTOM_ALIAS", "Укажите разные имена без пробелов. DIP закреплено за DeepSeek.")
+            # Keep older rosters readable. New names cannot shadow a profile address or slot.
+            if (editing or position) and (folded in {"primary", "gpt", "гпт"} or folded.startswith("gpt-")
+                    or re.fullmatch(r"agent_\d+", folded) or shorthand.get(folded, key) != key):
+                raise CompanionError("WBP_CUSTOM_ALIAS", "Имя занято адресом участника. Выберите другое имя.")
+            check_text(name, 30)
+            names.add(folded)
         if slot["transport"] == "cli":
             if key not in CLI or any(slot[field] for field in ("region", "workspace", "model", "thinking")):
                 raise ValueError("Invalid desktop CLI slot")
@@ -144,7 +155,7 @@ def _configuration(slots: list, revision: int, timestamp: str) -> tuple[dict, li
         else:
             record = _route(slot, index)
             records.append(record)
-        bindings.append({"display_name": alias, "aliases": [alias, f"Agent {index + 1}", str(index + 1)],
+        bindings.append({"display_name": alias, "aliases": [alias, f"Agent {index + 1}", str(index + 1), *extra],
                          "route_id": record["route_id"]})
     # This overlay owns external bindings only. The profile-bound thread
     # selects the primary model after the account has been verified.
@@ -214,6 +225,15 @@ class DesktopProviders(ApiTransportAdapter):
     def snapshot(self) -> tuple[dict, list[dict], list[dict]]:
         if os.path.lexists(self.path):
             data = read_record(self.path)
+            if "nicknames" in data:
+                # The optional array shares the atomic revision of the roster.
+                # The old reader still understands every original slot on rollback.
+                groups = data["nicknames"]
+                if not isinstance(groups, list) or not all(isinstance(group, list) for group in groups):
+                    raise ValueError("Invalid saved names")
+                for slot, extra in zip(data["slots"], groups, strict=True):
+                    if extra:
+                        slot["nicknames"] = extra
             doc, records = _configuration(data["slots"], data["revision"], data["timestamp"])
             # Saving an alias, role or reasoning level must not re-enable a
             # target the operator disabled on the WBP API screen.
@@ -236,7 +256,7 @@ class DesktopProviders(ApiTransportAdapter):
             raise ValueError("Invalid desktop roster")
         # All slots in this snapshot must refer to the same route-file read.
         available = super()._load_routes() if bindings else {}
-        for binding in bindings:
+        for number, binding in enumerate(bindings, 2):
             record = _initial_route(available[binding["route_id"]])
             records.append(record)
             spec = PROVIDERS[record["provider"]]
@@ -244,6 +264,13 @@ class DesktopProviders(ApiTransportAdapter):
             slots.append({"provider": record["provider"], "alias": binding["aliases"][0], "transport": "api",
                           "model": record["upstream_model"], "workspace": "", "region": region,
                           "thinking": (record.get("thinking") or {}).get("reasoning_effort", "off")})
+            # Only the canonical numbered aliases are regenerated on save.
+            # Keep all other names visible, including on the first edit of a
+            # team that was configured before the desktop overlay existed.
+            extra = [name for name in binding["aliases"][1:]
+                     if name.casefold() not in {f"agent {number}", str(number)}]
+            if extra:
+                slots[-1]["nicknames"] = extra
         return doc, records, slots
 
     def _reset_choice(self) -> dict:
@@ -316,7 +343,10 @@ class DesktopProviders(ApiTransportAdapter):
         if type(revision) is not int or current != revision:
             raise CompanionError("WBP_CUSTOM_REVISION", "Настройки изменились. Обновите список перед сохранением.")
         data = {"slots": deepcopy(slots), "revision": current + 1, "timestamp": registry.utc_now()}
-        _configuration(data["slots"], data["revision"], data["timestamp"])
+        _configuration(data["slots"], data["revision"], data["timestamp"], editing=True)
+        nicknames = [slot.pop("nicknames", []) for slot in data["slots"]]
+        if any(nicknames):
+            data["nicknames"] = nicknames
         for slot in slots:
             if slot["transport"] == "cli" and not self.cli_ready(slot["provider"]):
                 raise CompanionError("WBP_CUSTOM_CLI", "Сначала подтвердите установку CLI и отдельный вход.")

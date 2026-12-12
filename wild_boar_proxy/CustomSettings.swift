@@ -46,7 +46,7 @@ final class Slot: Surface, NSTextFieldDelegate {
     let workspace = entry("", "ID пространства Qwen, если нужен")
     let model = NSComboBox()
     let thinking = popup("", "Рассуждение")
-    let aliasLabel = label("Имя участника", 12)
+    let aliasLabel = label("Имена в чате через запятую", 12)
     let modelLabel = label("Модель", 12)
     let thinkingLabel = label("Рассуждение", 12)
     let regionLabel = label("Регион", 12)
@@ -77,6 +77,8 @@ final class Slot: Surface, NSTextFieldDelegate {
                                            "model", "thinking", "enabled", "hint"][i])
         }
         enabled.isHidden = position == 0
+        alias.toolTip = "Основное имя и до трёх сокращений. Например, DIP, Scout, Скаут"
+        alias.setAccessibilityLabel("Имя и сокращения через запятую")
         for control in [enabled, transport, region] as [NSControl] {
             control.target = self
             control.action = #selector(endpointChanged)
@@ -122,7 +124,7 @@ final class Slot: Surface, NSTextFieldDelegate {
             enabled.state = position > 0 && slot.isEmpty ? .off : .on
             pickProvider()
             if !slot.isEmpty {
-                alias.stringValue = slot.s("alias")
+                alias.stringValue = ([slot.s("alias")] + slot.strings("nicknames")).joined(separator: ", ")
                 transport.selectItem(at: slot.s("transport") == "cli" && transport.numberOfItems > 1 ? 1 : 0)
                 region.options(selected.strings("regions"), value: slot.s("region"))
                 workspace.stringValue = slot.s("workspace")
@@ -208,10 +210,13 @@ final class Slot: Surface, NSTextFieldDelegate {
     }
     func payload() -> Packet {
         let effort = ["off", "high", "max"][max(0, thinking.indexOfSelectedItem)]
-        return ["provider": selected.s("id"), "alias": alias.stringValue.clean,
+        let names = alias.stringValue.components(separatedBy: ",").map { $0.clean }
+        var result: Packet = ["provider": selected.s("id"), "alias": names.first ?? "",
                 "transport": isCLI ? "cli" : "api", "model": isCLI ? "" : model.stringValue.clean,
                 "region": isCLI ? "" : region.titleOfSelectedItem ?? "", "workspace": workspace.isHidden ? "" : workspace.stringValue.clean,
                 "thinking": isCLI ? "" : effort]
+        if names.count > 1 { result["nicknames"] = Array(names.dropFirst()) }
+        return result
     }
 }
 
@@ -240,7 +245,7 @@ final class Settings: Surface, NSTextFieldDelegate {
     let links = [Click("Участники", "participants", flat: true), Click("Провайдеры", "providers", flat: true),
                  Click("Аккаунты", "accounts", flat: true)]
     let panes = [Surface(), Surface(), Surface()]
-    let teamIntro = wrap("Выберите до трёх исполнителей. Для прямого запроса укажите имя в начале сообщения.")
+    let teamIntro = wrap("Первое имя появится на вкладке. Можно добавить до трёх сокращений через запятую, например DIP, Scout, Скаут.")
     let slots = [Slot(0), Slot(1), Slot(2)]
     let apply = Click("Сохранить участников", "saveSlots", primary: true)
     let restore = Click("Вернуть команду WBP", "resetSlots", symbol: "arrow.uturn.backward")

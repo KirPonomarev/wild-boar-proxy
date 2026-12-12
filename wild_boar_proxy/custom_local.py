@@ -69,3 +69,11 @@ def check_text(value: Any, limit: int = 8000, *, empty: bool = False) -> str:
             or PRIVATE_CONTENT.search(value) or ApiTransportAdapter._contains_secret_shaped_value(value)):
         raise CompanionError("WBP_CUSTOM_PRIVATE", "Проверьте длину текста и уберите ключи или другие секреты.")
     return value
+
+
+def addressed_task(alias: str, task: str) -> str:
+    """Include just the resolved public name after validating the active roster."""
+    name = check_text(alias, 80)
+    if any(char in name for char in "\r\n«»"):
+        raise CompanionError("WBP_CUSTOM_ALIAS", "Проверьте имя участника.")
+    return f"Ваше имя в этом чате — «{name}». Сохраните запрошенный формат ответа без лишней подписи.\n\n{task}"

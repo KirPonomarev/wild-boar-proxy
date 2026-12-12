@@ -62,6 +62,10 @@ class Surface: NSView {
 final class Click: NSButton {
     var callback: () -> Void = {}
     var highlightedRow = false
+    private var usesAccent = false
+    override var isEnabled: Bool {
+        didSet { if usesAccent { alphaValue = isEnabled ? 1 : 0.62 } }
+    }
     init(_ title: String, _ id: String, symbol: String = "", flat: Bool = false, primary: Bool = false) {
         super.init(frame: .zero)
         self.title = title
@@ -78,7 +82,12 @@ final class Click: NSButton {
             contentTintColor = .labelColor
         }
         if primary {
-            bezelColor = onAccent
+            // A rounded AppKit bezel becomes grey in an inactive window
+            // even with a custom bezelColor. Keep white labels readable.
+            usesAccent = true
+            isBordered = false
+            bezelStyle = .regularSquare
+            fill(onAccent, radius: 9)
             contentTintColor = .white
             emphasize(title)
         }
@@ -170,9 +179,14 @@ final class Prompt: NSTextView {
 }
 
 func emit(_ packet: Packet) {
+#if CUSTOM_CONTROL_TESTS
+    // Test target only. No pipe, account, network or user window is involved.
+    ControlFixture.packets.append(packet)
+#else
     guard var data = try? JSONSerialization.data(withJSONObject: packet) else { exit(1) }
     data.append(10)
     FileHandle.standardOutput.write(data)
+#endif
 }
 
 final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
@@ -205,8 +219,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         focus()
     }
     func focus() {
+#if !CUSTOM_CONTROL_TESTS
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+#endif
         if let chat, page === chat { window.makeFirstResponder(chat.input) }
     }
     func showChat() {
@@ -230,18 +246,29 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         files = Files(self, chat.project, mode)
         display(files!)
     }
-    func workflows() {
+    func workflows(_ template: [Packet] = []) {
         guard !busyNow, chat != nil else { return }
         sequences = Sequences(self)
         display(sequences!)
+        if !template.isEmpty { sequences?.loadTemplate(template) }
+    }
+    @objc func showCommands() {
+        guard !busyNow, let chat else { return }
+        if page is CommandList { showChat() }
+        else if page === chat { chat.showCommands() }
     }
     func confirm(_ prompt: String, _ description: String, _ action: String) -> Bool {
+#if CUSTOM_CONTROL_TESTS
+        ControlFixture.confirmations.append(prompt)
+        return ControlFixture.accept
+#else
         let dialog = NSAlert()
         dialog.messageText = prompt
         dialog.informativeText = description
         dialog.addButton(withTitle: action)
         dialog.addButton(withTitle: "Отмена")
         return dialog.runModal() == .alertFirstButtonReturn
+#endif
     }
     func request(_ packet: Packet) {
         guard !busyNow else { NSSound.beep(); return }
@@ -328,7 +355,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         main.addItem(withTitle: "Завершить Codex Custom", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let nav = NSMenu(title: "Файл")
         menu.addItem(withTitle: "Файл", action: nil, keyEquivalent: "").submenu = nav
-        for (name, action, key) in [("Новый чат", #selector(newThread), "n"),
+        for (name, action, key) in [("Команды…", #selector(showCommands), "k"),
+                                    ("Новый чат", #selector(newThread), "n"),
                                     ("Выбрать проект…", #selector(openProject), "o"),
                                     ("Найти чат", #selector(search), "f"),
                                     ("К чату", #selector(back), "[")] {

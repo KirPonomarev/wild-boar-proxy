@@ -27,8 +27,9 @@ The project does not replace the proxy engine. It owns the control layer:
 
 ## Current status
 
-**Version 0.2.1** — multi-actor control, sequential workflows, and strict
-production evidence boundaries.
+The Python package is version **0.2.1**. The separate local macOS workflow
+build is **0.6.0**. Its [desktop instructions](#local-desktop-build-and-rollback)
+cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
 
@@ -37,7 +38,8 @@ This is an experimental project in active development. The codebase includes:
 - Baseline CI: make check + test-core + test-custom-stability + test-web-e2e
 - Canonical actor registry with actor, slot binding, dynamic role assignment,
   permission, and session revisions
-- Primary ChatGPT lane plus two external actor slots with strict alias routing
+- Primary ChatGPT lane and named external actors. The local Custom client
+  supports up to three external participants.
 - DeepSeek, Kimi, GLM, and Qwen API transport adapters with credential
   provenance, request identity, typed errors, and no silent fallback
 - Qwen and Kimi one-shot CLI production adapters with isolated homes,
@@ -110,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-The macOS workflow release 0.5.1 opens the Wild Boar Proxy panel from
+The macOS workflow release 0.6.0 opens the Wild Boar Proxy panel from
 Applications. **Открыть Codex Custom** launches the separate native workspace
 with the profile and participants shown on **Старт**. The regular ChatGPT
 desktop stays untouched. Keep the existing private deployment for this local
@@ -209,6 +211,45 @@ close Custom, check the selection in WBP and open Custom again.
   retaining credentials and conversations. **Только Codex** excludes all
   external participants for that session.
 
+### Who receives the message
+
+Start a message with **@** in Custom to see the available names, models
+and roles. Click a name or use ↑ and ↓ and press Enter or Tab to insert
+it. Esc cancels. Selecting a name sends nothing. Type the task and check
+the recipient under the composer before pressing Enter.
+
+| What you type | Where it goes |
+| --- | --- |
+| `GPT: …`, `Кодекс, …`, `@Codex …` | The current profile's selected primary model |
+| `Luna: …`, `Sol: …` | The matching family only while it is selected |
+| `Deep: …`, `Дипсик, …` | A unique DeepSeek connection |
+| `DIP: …`, `@Scout …` | The participant to whom that name was assigned |
+| `Agent 1: …`, `Агент 2: …`, `3: …`, `4: …` | Numbered names recorded in the roster. By default 1 is Codex and 2–4 are the external participants |
+| `agent_1: …`, `agent_2: …`, `agent_3: …` | The corresponding external slot, including in API-only mode |
+| `GPT, попроси Deep и Кими проверить расчёт` | A handoff through the primary orchestrator in the specified order |
+
+Use **Настройки → Участники** to enter a display name and up to three
+additional names separated by commas, for example `DIP, Scout, Скаут`.
+Names are matched without regard to case. If two people use the same
+provider, select a unique name. Custom rejects ambiguous names and never
+autocorrects a name to another participant. An address inside a quote or
+task does not change the recipient. Each participant receives its own
+public name. The user's profile label and the list of nicknames stay local.
+
+**Команды** (⌘K), `/` or `/help` opens the command list. Enter a shortcut
+alone. Commands do not send a chat message. Use `/status`, `/team`,
+`/model` or `/roles` to see the current options. The shortcuts `/plan`,
+`/code`, `/review`, `/test`, `/scan`, `/think`, `/research`, `/lead`,
+`/custom` and `/plain` select the role of the visible recipient.
+`/build`, `/audit` and `/handoff` open editable sequences. Enter the first
+task, check the selected participants and sources, then confirm the run.
+
+For a shared conversation, start with `Deep: Сколько будет 17 × 23?`.
+Next type `GPT: Проверь предыдущий ответ.` and select **Общий тред**
+for that submission. To ask DeepSeek about the review, type
+`Deep: Учти замечания и дай итог.` and allow **Общий тред** again.
+Changing recipients clears a one-use history grant.
+
 ### Context, roles and workflows
 
 The role menu offers **Оркестратор**, **Сканер**, **Глубокий анализ**,
@@ -296,6 +337,13 @@ Copy `WildBoarProxy.app` to Applications and open it. Opening it again reuses
 the running panel for the same deployment. For package smoke
 verification, the executable accepts `--smoke-web-shell-json` and uses an
 isolated temporary deployment.
+
+To roll back 0.6.0, finish active work, close Custom and stop the WBP
+panel. Restore the saved 0.5.1 application in Applications. Reopen WBP
+and reload any older panel tabs. Keep the existing deployment and
+profiles. Extra names are stored alongside the original slot records.
+0.5.1 ignores the extra names and will drop them if you resave the team
+there. The original slot configuration remains readable.
 
 To roll back 0.5.1, finish active work, close Custom and stop the WBP
 panel. Restore the saved 0.5.0 application in Applications and reopen WBP.

@@ -357,21 +357,25 @@ class CustomCodexAuthSessionReadinessTests(unittest.TestCase):
             self.assertEqual(packets.inspect_command_packet_semantics(packet), [])
 
     def test_command_default_uses_persistent_custom_profile_when_profile_env_absent(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
+        # Build the process sample and resolve the default against the same
+        # disposable HOME, even when pytest itself runs in an isolated HOME.
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            mock.patch.dict(os.environ, {"HOME": temp_dir}, clear=True),
+        ):
             root = Path(temp_dir)
             inventory_file = root / "inventory.json"
             inventory_file.write_text(
                 json.dumps(_persistent_custom_process_inventory()) + "\n",
                 encoding="utf-8",
             )
-            with mock.patch.dict(os.environ, {}, clear=True):
-                paths = RuntimePaths.from_env()
-                packet = readiness.run_custom_codex_auth_session_readiness_command(
-                    paths=paths,
-                    process_inventory_file=str(inventory_file),
-                    probe_hook_readiness=False,
-                    probe_account_app_server=False,
-                )
+            paths = RuntimePaths.from_env()
+            packet = readiness.run_custom_codex_auth_session_readiness_command(
+                paths=paths,
+                process_inventory_file=str(inventory_file),
+                probe_hook_readiness=False,
+                probe_account_app_server=False,
+            )
 
             self.assertTrue(packet["wbp_clean_app_process_observed"])
             self.assertTrue(packet["wbp_clean_app_server_process_observed"])
@@ -381,7 +385,10 @@ class CustomCodexAuthSessionReadinessTests(unittest.TestCase):
             self.assertEqual(packets.inspect_command_packet_semantics(packet), [])
 
     def test_command_default_preserves_explicit_profile_env_binding(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            mock.patch.dict(os.environ, {"HOME": temp_dir}, clear=True),
+        ):
             root = Path(temp_dir)
             explicit_profile = root / "explicit-profile"
             paths = RuntimePaths.from_roots(profile_dir=explicit_profile)
@@ -390,11 +397,7 @@ class CustomCodexAuthSessionReadinessTests(unittest.TestCase):
                 json.dumps(_persistent_custom_process_inventory()) + "\n",
                 encoding="utf-8",
             )
-            with mock.patch.dict(
-                os.environ,
-                {"WBP_PROFILE_DIR": str(explicit_profile)},
-                clear=True,
-            ):
+            with mock.patch.dict(os.environ, {"WBP_PROFILE_DIR": str(explicit_profile)}):
                 packet = readiness.run_custom_codex_auth_session_readiness_command(
                     paths=paths,
                     process_inventory_file=str(inventory_file),

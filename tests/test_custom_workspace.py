@@ -201,6 +201,19 @@ class WorkspaceTests(TestCase):
         self.assertNotIn("local role", json.dumps(replaced))
         self.network.assert_called_once()
 
+    def test_new_addresses_invalidate_the_old_recipient_preview_and_survive_reopen(self):
+        names = {**api_actor(), "nicknames": ["Scout", "Скаут"]}
+        for revision, slots in enumerate(([names], [names], [api_actor()]), 1):
+            change = {"action": "saveSlots", "slots": slots, "revision": revision}
+            after = self.workspace.handle(change, self.notify)["setup"]
+            if revision != 2:
+                self.assertNotEqual(after["teamRevision"], self.start["teamRevision"])
+            else:
+                self.assertEqual(after["teamRevision"], self.start["teamRevision"])
+            self.assertEqual("Scout" in after["actors"][0]["aliases"], revision < 3)
+            self.start = after
+        self.network.assert_not_called()
+
     def _switch_during_reply(self, code):
         alternate = self.alternate_profile()
 
@@ -558,6 +571,33 @@ class WorkspaceTests(TestCase):
         self.assertEqual(result["machine_error_code"], "WBP_CUSTOM_STEP_INPUT")
         self.assertEqual(len(result["chat"]["messages"]), 2)
 
+    def test_last_reply_is_labelled_and_current_task_follows_shared_data_on_both_lanes(self):
+        primary, intent = self._open_three_actor_team()
+        primary.side_effect = [{"dispatch_id": "codex-2", "output_text": "Codex 427"},
+                               {"dispatch_id": "codex-4", "output_text": "878"}]
+        for index, (recipient, prompt) in enumerate([("DIP", "first question"), ("Codex", "second question"),
+                                                    ("DIP", "add twelve"), ("Codex", "double it")]):
+            self.respond("DIP 61" if index == 0 else "439")
+            answer = self.submit(**dict(intent, alias=recipient, text=prompt, request=str(index) * 32,
+                                        policy="shared" if index else "fresh", targets=[]))
+            self.assertEqual(answer["status"], "ok", answer.get("machine_error_code"))
+            receipt = answer["chat"]["messages"][-1]["delivery"]
+            self.assertEqual(receipt["history"], index * 2)
+            sent = (primary.call_args.args[0] if recipient == "Codex" else
+                    self.network.call_args.kwargs["payload"]["messages"][0]["content"])
+            self.assertTrue(sent.endswith(prompt))
+            if not index:
+                self.assertNotIn("latest_reply", sent)
+                continue
+            rows = [json.loads(line) for line in sent.split("\n") if line.startswith('{"role"')]
+            self.assertEqual([r["role"] for r in rows], ["user", "assistant"] * index)
+            self.assertEqual([r["text"] for r in rows if r.get("latest_reply")],
+                             [["DIP 61"], ["Codex 427"], ["439"]][index-1])
+            self.assertEqual(rows[-1]["role"], "assistant")
+            self.assertNotIn("delivery", sent)
+        self.assertEqual((self.network.call_count, primary.call_count), (2, 2))
+        self.assertNotIn("latest_reply", json.dumps(self.workspace.conversations.data()))
+
     def test_receipt_survives_reload_and_fork_but_is_never_forwarded(self):
         response = self.submit()
         chat = response["chat"]
@@ -666,6 +706,12 @@ class WorkspaceTests(TestCase):
         self.assertEqual(result["status"], "ok", result.get("machine_error_code"))
         self.assertEqual(self.network.call_count, 3)
         self.assertEqual(turns.call_count, 4)
+        for alias, call in zip(intent["targets"], self.network.call_args_list, strict=True):
+            task = call.kwargs["payload"]["messages"][0]["content"]
+            self.assertIn(f"«{alias}»", task)
+            for other in set(intent["targets"]) - {alias}:
+                self.assertNotIn(f"«{other}»", task)
+        self.assertIn("«Codex»", turns.call_args_list[0].args[0])
         rows = result["chat"]["messages"][1:]
         self.assertEqual([row["delivery"]["step"] for row in rows], list(range(1, 8)))
         self.assertTrue(all(row["delivery"]["total"] == 7 for row in rows))
