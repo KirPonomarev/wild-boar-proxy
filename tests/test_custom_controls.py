@@ -5,6 +5,8 @@
 import json
 import os
 from pathlib import Path
+import select
+import socket
 import subprocess
 import sys
 import tempfile
@@ -95,12 +97,7 @@ class NativeControlTests(TestCase):
             self.assertEqual(assigned, set(ROLES) | {"custom"})
         self.verify_deliveries(data, report["turns"])
 
-    def verify_deliveries(self, data, turns):
-        """Replay the actual emitted send packets through WBP, offline.
-
-        Substitute the ephemeral thread ID and revision after each write.
-        No test packet can reach the system app, a real profile or a network.
-        """
+    def offline_team(self, data):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         root = Path(tmp).resolve()
         managed = root / "managed"
@@ -133,6 +130,16 @@ class NativeControlTests(TestCase):
         self.enterContext(mock.patch.object(bot, "_start_thread", side_effect=start))
         native = self.enterContext(mock.patch.object(bot, "_complete_turn"))
         network = self.enterContext(mock.patch.object(http_client, "request_json"))
+        return bot, state, native, network
+
+    def verify_deliveries(self, data, turns):
+        """Replay the actual emitted send packets through WBP, offline.
+
+        Substitute the ephemeral thread ID and revision after each write.
+        No test packet can reach the system app, a real profile or a network.
+        """
+        bot, state, native, network = self.offline_team(data)
+        slots = data["settings"]["slots"]
         workspace = custom_workspace.Workspace(bot, state, "chatgpt_plus_api", data["selected"])
         self.addCleanup(workspace.close)
         opened = workspace.open()
@@ -190,3 +197,140 @@ class NativeControlTests(TestCase):
             # A previously delivered request cannot result in another charge.
             self.assertEqual(workspace.handle(packet, events.append)["status"], "blocked")
             self.assertEqual(native.call_count + network.call_count, 1)
+
+    def test_native_launch_to_chat_reply_with_synthetic_transports(self):
+        """Carry the real launcher selections into Custom, out to WBP and back into the transcript."""
+        from tests.test_native_launcher import compile_start
+        from wild_boar_proxy import custom_client, native_launcher
+
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        start, chat = folder / "start-test", folder / "chat-test"
+        compile_start(start)
+        compile_suite(Path(custom_providers.__file__).parent, chat)
+        data = control_inputs()
+        bot, state, native, api = self.offline_team(data)
+        client = custom_client.NativeClient(bot, state)
+        launcher = native_launcher.Launcher(client)
+        snapshot = launcher.handle({"action": "status"})
+        self.assertEqual(snapshot["status"], "ok")
+        self.assertTrue(snapshot["primaryReady"] and snapshot["apiReady"])
+        native.assert_not_called()
+        api.assert_not_called()
+        self.assertNotIn("fixture-only", str(snapshot))
+        self.assertNotIn(bot.account_sha256, str(snapshot))
+        controls = json.loads(subprocess.check_output(
+            [start], input=json.dumps(snapshot).encode(), cwd=folder, timeout=90))
+        self.assertFalse(controls["visible"])
+        launches = [controls["defaultStart"], *controls["launches"]]
+        self.assertEqual(len(launches), 31)
+        self.assertEqual(launches[0]["roles"], {"Codex": "orchestrator", "DIP": "developer",
+                                                 "Kim": "developer", "Check": "developer"})
+        process = self.enterContext(subprocess.Popen(
+            [chat], cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+        # Never leave a unit child waiting for the next input after an assertion.
+        self.addCleanup(process.terminate)
+        self.enterContext(mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected process")))
+        self.enterContext(mock.patch.object(socket.socket, "connect", side_effect=AssertionError("network")))
+        self.enterContext(mock.patch.object(custom_client, "_packaged_helper", return_value=folder))
+        work = opened = None
+
+        def bridge(_bundle, mode, choices, expected):
+            # Replace only the process boundary. Neither app bundle is launched.
+            nonlocal work, opened
+            work = custom_workspace.Workspace(bot, state, mode, choices)
+            self.addCleanup(work.close)
+            opened = work.open(expected=expected)
+            return {"status": "ok", "machine_error_code": "OK", "window": 1}
+
+        self.enterContext(mock.patch.object(client, "_start_workspace", side_effect=bridge))
+
+        def exchange(frame):
+            wire = json.dumps(frame).encode()
+            self.assertNotIn(b"fixture-only", wire)
+            self.assertNotIn(bot.account_sha256.encode(), wire)
+            process.stdin.write(wire + b"\n")
+            process.stdin.flush()
+            self.assertTrue(select.select([process.stdout], [], [], 25)[0], "no reply from test controls")
+            line = process.stdout.readline()
+            self.assertTrue(line, "test controls closed before the reply")
+            return json.loads(line)
+
+        def reply(prompt, **kwargs):
+            if prompt.startswith("BRIEF "):
+                who = prompt.splitlines()[0].split()[-1].strip(".")
+                text = json.dumps({"action": "delegate", "task": "Check for " + who})
+            else:
+                text = "Primary " + uuid.uuid4().hex[:8]
+            return {"dispatch_id": uuid.uuid4().hex, "output_text": text}
+
+        native.side_effect = reply
+        api.side_effect = lambda *args, **kwargs: SimpleNamespace(
+            status_code=200, payload={"choices": [{"message": {"content": "External " + uuid.uuid4().hex[:8]}}]})
+        models = {s["alias"]: s["model"] for s in data["settings"]["slots"]}
+        seen = set()
+        sends = delegations = 0
+        for index, request in enumerate(launches):
+            result = launcher.handle(request)
+            self.assertTrue(result.get("opened"), result.get("machine_error_code"))
+            actors = {a["alias"]: a for a in opened["actors"]}
+            self.assertEqual(set(actors), set(request["roles"]))
+            self.assertEqual(opened["selected"], _options(opened["actors"], request["roles"]))
+            self.assertEqual(bool(opened["models"]), "Codex" in actors)
+            frame = {"start": opened, "index": index, "windows": len(launches)}
+            direct = []
+            while True:
+                turn = exchange(frame)
+                if turn.get("closed"):
+                    break
+                self.assertEqual(turn["choices"], request["roles"])
+                self.assertEqual(turn["action"], "send")
+                self.assertFalse(turn["attachments"])
+                self.assertEqual(turn["policy"], "fresh")
+                alias, targets = turn["alias"], turn["targets"]
+                native.reset_mock()
+                api.reset_mock()
+                events = []
+                result = work.handle(turn, events.append)
+                self.assertEqual(result["status"], "ok", (index, alias, result.get("machine_error_code")))
+                if index == 0:
+                    self.assertEqual((turn["model"], turn["effort"]), ("test-alt", "low"))
+                    self.assertEqual((bot._model, bot._effort), ("test-alt", "low"))
+                rows = [e["row"] for e in events[1:]]
+                recipients = [who for target in targets for who in ("Codex", target)] + [alias]
+                stages = [step for _ in targets for step in ("brief", "handoff")]
+                self.assertEqual([r["delivery"]["operation"] for r in rows],
+                                 stages + ["review" if targets else "direct"])
+                if targets:
+                    delegations += 1
+                    self.assertEqual(alias, "Codex")
+                    self.assertTrue(native.call_args.args[0].startswith("FINAL."))
+                    for call, name in zip(api.call_args_list, targets, strict=True):
+                        delivered = call.kwargs["payload"]["messages"][0]["content"]
+                        self.assertIn("Check for " + name, delivered)
+                        self.assertIn(custom_workspace._instruction(request["roles"][name]), delivered)
+                else:
+                    direct.append(alias)
+                    prompt = (native.call_args.args[0] if alias == "Codex" else
+                              api.call_args.kwargs["payload"]["messages"][0]["content"])
+                    self.assertIn(custom_workspace._instruction(request["roles"][alias]), prompt)
+                    self.assertIn(turn["text"], prompt)
+                    self.assertIn(f"«{alias}»", prompt)
+                    self.assertNotIn("Primary ", prompt)
+                    self.assertNotIn("External ", prompt)
+                for row, name in zip(rows, recipients, strict=True):
+                    d = row["delivery"]
+                    self.assertEqual(d["provider"], actors[name]["provider"])
+                    self.assertEqual(d["role"], opened["selected"][name])
+                    self.assertEqual(d["model"], turn["model"] if name == "Codex" else models[name])
+                    self.assertNotIn(d["dispatch"], seen)
+                    seen.add(d["dispatch"])
+                sends += 1
+                self.assertEqual(work.handle(turn, events.append)["status"], "blocked")
+                self.assertEqual(native.call_count, recipients.count("Codex"))
+                self.assertEqual(api.call_count, len(recipients) - recipients.count("Codex"))
+                self.assertEqual(len(events), len(rows) + 1)
+                frame = {"events": events, "result": result, "last": rows[-1]["text"]}
+            self.assertEqual(direct, list(actors))
+            work.close()
+        self.assertEqual(process.wait(timeout=10), 0)
+        self.assertEqual((sends, delegations, len(seen)), (86, 2, 94))

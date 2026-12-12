@@ -219,17 +219,21 @@ def native_start_fixture():
     }
 
 
+def compile_start(exe):
+    source = Path(panel.__file__).resolve().parent
+    case = Path(__file__).parent / "native/StartControls.swift"
+    subprocess.run(["/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-parse-as-library", "-D",
+                    "LAUNCHER_TESTS", str(source / "CustomWidgets.swift"),
+                    *map(str, sorted((source / "MacLauncher").glob("*.swift"))), str(case),
+                    "-o", str(exe)], timeout=150, check=True)
+
+
 @unittest.skipUnless(sys.platform == "darwin", "Native start controls require AppKit")
 class NativeMacTests(unittest.TestCase):
     def test_native_panel(self):
-        source = Path(panel.__file__).resolve().parent
-        case = Path(__file__).parent / "native/StartControls.swift"
         with tempfile.TemporaryDirectory() as folder:
             exe = Path(folder) / "start"
-            subprocess.run(["/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-parse-as-library", "-D",
-                            "LAUNCHER_TESTS", str(source / "CustomWidgets.swift"),
-                            *map(str, sorted((source / "MacLauncher").glob("*.swift"))), str(case),
-                            "-o", str(exe)], timeout=150, check=True)
+            compile_start(exe)
             # The synthetic child must receive neither the caller environment
             # nor a web address. It should stay alive for a second request.
             peer = Path(folder) / "controller with spaces"

@@ -36,6 +36,7 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         let local = NSApplication.shared
         _ = local.setActivationPolicy(.prohibited)
         let input = try JSONSerialization.jsonObject(with: Data(readLine()!.utf8)) as! Packet
+        if input.n("windows") > 0 { return try verifyLaunches(input) }
         let host = Application(input)
         let tests = NativeChecks(app: host, initial: input)
         tests.reset(input)
@@ -57,6 +58,68 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
                               "catalogues":ControlFixture.catalogues,
                               "visible":host.window.isVisible, "displays":ControlFixture.displays]
         FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: report))
+    }
+
+
+    // Exercise both halves of a launch against the offline WBP test controller.
+    // These controls only talk to the test process and never order a window front.
+    static func verifyLaunches(_ first: Packet) throws {
+        func read() throws -> Packet {
+            guard let line = readLine() else { throw CocoaError(.fileReadUnknown) }
+            return try JSONSerialization.jsonObject(with: Data(line.utf8)) as! Packet
+        }
+        func write(_ message: Packet) throws {
+            var data = try JSONSerialization.data(withJSONObject: message)
+            data.append(10)
+            FileHandle.standardOutput.write(data)
+        }
+        ControlFixture.accept = true
+        for n in 0..<first.n("windows") {
+            let frame = n == 0 ? first : try read()
+            check(frame.n("index") == n)
+            let input = frame.p("start")
+            let host = Application(input)
+            let test = NativeChecks(app: host, initial: input)
+            test.reset(input)
+            let chat = test.chat
+            let names = ["Codex":"ГПТ", "DIP":"Дип", "Kim":"Кими", "Check":"Квен"]
+            func submit(_ who: String, _ text: String, _ targets: [String] = []) throws {
+                test.type(text)
+                test.click(chat.send)
+                let packet = test.expect("send")
+                check(packet.s("alias") == who && packet.strings("targets") == targets)
+                try write(packet)
+                let answer = try read()
+                for event in answer.rows("events") { host.receive(event) }
+                test.finish(answer.p("result"))
+                test.layout()
+                check(!host.busyNow && host.page === chat && chat.input.string.isEmpty)
+                check(!answer.s("last").isEmpty && chat.history.string.contains(answer.s("last")))
+                check(chat.data.s("thread") == input.p("chat").s("thread"))
+                check(chat.data.n("revision") == answer.p("result").p("chat").n("revision"))
+            }
+            if n == 0 {
+                test.choose(chat.model, 1)
+                check(chat.selectedModel.id == "test-alt")
+            }
+            for (i, actor) in chat.actors.enumerated() {
+                let name = actor.s("alias")
+                test.click(chat.tabs[i])
+                let expected = input.p("selected").s(name)
+                check(chat.choices[name] == expected && chat.roles.indexOfSelectedItem >= 0)
+                check(chat.options[chat.roles.indexOfSelectedItem].s("id") == expected)
+                if expected == "custom" { check(chat.custom.stringValue == input.p("custom").s(name)) }
+                check(chat.model.isHidden == input.rows("models").isEmpty)
+                try submit(name, names[name]! + ". Проверь пример \(n) \(i)")
+            }
+            if n == 0 {
+                try submit("Codex", "ГПТ, попроси Дипа проверить расчёт", ["DIP"])
+            } else if input.b("delegate") && input.p("selected").s("Codex") == "orchestrator" {
+                try submit("Codex", "Луна — попроси Скаута, Кими и Квена проверить расчёт", ["DIP", "Kim", "Check"])
+            }
+            check(!host.window.isVisible && ControlFixture.packets.isEmpty)
+            try write(["closed":true])
+        }
     }
 
     func reset(_ input: Packet) {

@@ -93,6 +93,10 @@ struct StartChecks {
         refresh(config)
         require(view.rows.count == 4 && view.start.isEnabled && view.mode.selectedSegment == 0)
         require(!view.profile.stringValue.hasSuffix("Free · Free"))
+        click(view.start)
+        let defaultStart = expect("open")
+        view.receive(["status": "ok", "opened": true])
+        refresh(config)
         var launches = [Packet]()
         for (index, count) in [(0, 4), (1, 1), (2, 3)] {
             select(index)
@@ -164,7 +168,8 @@ struct StartChecks {
             for row in view.rows { hit(row.roleMenu) }
         }
         require(!window.isVisible && packets.isEmpty)
-        let evidence: Packet = ["targets": hits, "controls": ids.sorted(), "launches": launches, "visible": window.isVisible]
+        let evidence: Packet = ["targets": hits, "controls": ids.sorted(), "launches": launches,
+                                "defaultStart": defaultStart, "visible": window.isVisible]
         FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: evidence))
     }
 }
