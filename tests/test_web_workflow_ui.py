@@ -151,6 +151,9 @@ class WebWorkflowUiTests(unittest.TestCase):
         self.assertIn('actionPhase === "workflow_companion"', self.js)
         self.assertIn('chatRole(actor)', chat)
         self.assertIn('ui_action: "open_custom_codex", mode, roles', chat)
+        self.assertIn('launch_revision: chatProfile.launch_revision', chat)
+        self.assertIn('packet.machine_error_code === "WBP_CUSTOM_LAUNCH_CHANGED"', chat)
+        self.assertIn('chatProfile?.launch_revision !== profile?.launch_revision', self.js)
         for forbidden in ('window.open', 'showModal', 'workflowDraftSteps', 'step.prompt', 'innerHTML',
                           'message_workflow_chat', 'delegate_workflow_chat', 'session'):
             self.assertNotIn(forbidden, chat)

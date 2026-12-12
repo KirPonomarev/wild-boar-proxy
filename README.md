@@ -110,7 +110,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-The macOS workflow release 0.4.5 opens Wild Boar Proxy from Applications.
+The macOS workflow release 0.4.6 opens Wild Boar Proxy from Applications.
 WBP checks local configuration, manages connections and launches the separate
 native **Codex Custom** workspace. Keep the existing private deployment for
 this local build. Its account files and keys are excluded from the package.
@@ -164,6 +164,12 @@ own `codex-home` and `runtime`, separate from the user's default login.
 WBP verifies the binding and plan before use. If the file or account
 changes, opening a chat with that identity is blocked. After 15 idle
 minutes the engine closes. A new submission rechecks the profile.
+
+The launch button is bound to the displayed profile and participants.
+After a change the panel refreshes the selection and discards private role
+instructions. Confirm the new selection before launching again. A reconnect
+cannot change accounts. If the selected profile changed outside the window,
+close Custom, check the selection in WBP and open Custom again.
 
 - **Аккаунты** lets you name a new, dedicated profile, press
   **Получить код**, sign in manually in a private browser window, then
@@ -272,7 +278,7 @@ the running panel for the same deployment. For package smoke
 verification, the executable accepts `--smoke-web-shell-json` and uses an
 isolated temporary deployment.
 
-To roll back the local 0.4.5 build, finish any active work, close Custom,
+To roll back the local 0.4.6 build, finish any active work, close Custom,
 stop only the WBP panel and restore the saved WBP bundle from before the
 update in Applications. Reopen WBP. Leave the deployment, account bindings,
 API credentials, conversations and undo records in place. Older versions

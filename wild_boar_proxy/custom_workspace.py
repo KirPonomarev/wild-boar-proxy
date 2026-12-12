@@ -15,7 +15,7 @@ from typing import Callable
 
 from .custom_client import ROLES, _options
 from .custom_local import check_text, directory, public_text, read_record, write_record
-from .custom_profiles import Profiles
+from .custom_profiles import ProfileBinding, Profiles
 from .custom_project import Project
 from .custom_providers import DesktopProviders, PROVIDERS
 from .custom_threads import Conversations
@@ -206,6 +206,8 @@ class Workspace:
         self.external_models: dict[str, str] = {}
         self.recipients: dict[str, str] = {}
         self.owner = ""
+        self._profile: ProfileBinding | None = None
+        self._profile_menu: dict[str, ProfileBinding] = {}
         self.secure_fd = -1
         self.storage = None
 
@@ -219,18 +221,34 @@ class Workspace:
         if self.project and self.project.proposal:
             raise CompanionError("WBP_CUSTOM_REVIEW", "Примените или отклоните текущие правки перед переключением.")
 
-    def open(self, *, update=False) -> dict:
+    def require_profile(self) -> tuple[ProfileBinding, WorkflowCompanion]:
+        """Only explicit native activation can replace a live workspace's identity."""
+        try:
+            binding, engine = self.profiles.capture()
+            if self._profile is None or binding == self._profile:
+                return binding, engine
+        except (ValueError, KeyError, TypeError, OSError, CompanionError):
+            pass
+        raise CompanionError("WBP_CUSTOM_PROFILE_CHANGED",
+                             "Профиль изменился. Закройте Custom, проверьте аккаунт и откройте окно через WBP.")
+
+    def open(self, *, update=False, expected: tuple[ProfileBinding, dict] | None = None) -> dict:
         if self.mode == "settings":
             return {"event": "start", "settingsOnly": True, **self.settings(), "actors": [], "selected": {},
                     "label": "Настройки", "delegate": False, "roles": []}
         if self.mode not in ("api_only", "chatgpt_only", "chatgpt_plus_api"):
             raise ValueError("Invalid native mode")
+        binding, engine = self.require_profile()
+        registry = self.state.registry_document()
+        if expected is not None and (binding, registry) != expected:
+            raise CompanionError("WBP_CUSTOM_LAUNCH_CHANGED", "Настройки изменились. Проверьте профиль и участников в WBP.")
         if update:
             self.close()
-        self.owner = self.profiles.selected()
-        self.engine = self.profiles.get(self.owner)
+        self._profile = binding
+        self.owner = binding.profile
+        self.engine = engine
         self.engine.custom, self.engine.cancel = True, self.cancel
-        self.registry = self.state.registry_document()
+        self.registry = registry
         connections = []
         if self.mode != "chatgpt_only":
             connections = self.providers.connections()
@@ -239,6 +257,11 @@ class Workspace:
         opened = self.engine.open_chat(self.state, self.mode)
         _check(opened)
         self.opened = opened
+        try:
+            self.require_profile()
+        except CompanionError:
+            self.close()
+            raise
         if self.registry != self.state.registry_document():
             raise CompanionError("WBP_CHAT_REGISTRY_CHANGED", "Состав команды изменился.")
         if self.mode != "api_only" and (opened.get("profile_bound") is not True
@@ -274,7 +297,10 @@ class Workspace:
                 "project": self.project.status(), "sequences": self._saved()}
 
     def settings(self):
-        return {"profiles": self.profiles.items(), **self.providers.catalogue()}
+        offered = self.profiles.bindings()
+        settings = {"profiles": self.profiles.items(offered), **self.providers.catalogue()}
+        self._profile_menu = offered
+        return settings
 
     @contextmanager
     def _writer(self):
@@ -308,8 +334,13 @@ class Workspace:
         if action in ("activate", "saveSlots", "resetSlots"):
             self._no_draft()
             with self._writer():
+                if self.mode != "settings" and action != "activate":
+                    self.require_profile()
                 if action == "activate":
-                    self.profiles.activate(data["profile"])
+                    expected = self._profile_menu.get(data["profile"])
+                    if not expected:
+                        raise CompanionError("WBP_CUSTOM_PROFILE_CHANGED", "Выберите профиль в настройках.")
+                    self._profile = self.profiles.activate(data["profile"], expected=expected)
                 elif action == "resetSlots":
                     self.providers.reset(data["revision"], data["defaults"])
                 else:
@@ -330,7 +361,8 @@ class Workspace:
         return self.settings()
 
     def _verify(self, model: str, effort: str) -> None:
-        if (not self.engine or not self.opened or not self.registry or self.profiles.selected() != self.owner
+        self.require_profile()
+        if (not self.engine or not self.opened or not self.registry
                 or self.state.registry_document() != self.registry):
             raise CompanionError("WBP_CUSTOM_CHANGED", "Изменился профиль или команда. Переподключите окно.")
         if self.cancel.is_set():
@@ -560,7 +592,8 @@ class Workspace:
         if action == "reconnect":
             self._no_draft()
             return {"setup": self.open(update=True)}
-        if self.profiles.selected() != self.owner or not self.conversations or not self.engine:
+        self.require_profile()
+        if not self.conversations or not self.engine:
             raise CompanionError("WBP_CUSTOM_CHANGED", "Профиль изменился. Переподключите окно.")
         threads, project = self.conversations, self.project
         if action in ("send", "sequence"):
@@ -634,6 +667,9 @@ class Workspace:
         except Exception:
             # Paths, model responses, RPC failures and credential inputs must never enter a UI error.
             error = _blocked("WBP_CUSTOM_INPUT", "Проверьте выбранные параметры и доступность данных.")
+        if error.get("machine_error_code") == "WBP_CUSTOM_PROFILE_CHANGED":
+            # Never include the previous profile's conversation or files in a stale reply.
+            return {"event": "result", "action": action, **error}
         if action in ("send", "sequence") and self.conversations:
             try:
                 error["chat"] = self.conversations.data()

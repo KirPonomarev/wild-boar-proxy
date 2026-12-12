@@ -18745,10 +18745,10 @@ def build_handler(
                     "source": "ui_action_metadata",
                     "action_phase": "workflow_only" if workflow_companion is None else COMPANION_PHASE,
                     **({"workflow_companion": {
-                        "label": native_client.label(),
-                        **({"desktop_settings": True,
-                            "connections": desktop_providers.public_connections()} if desktop_providers else {}),
-                        "actors": web_workflow_control.chat_actors(handler_workflow_control_state.registry_document()),
+                        **(native_client.desktop_metadata() if desktop_providers else {
+                            "label": native_client.label(),
+                            "actors": web_workflow_control.chat_actors(handler_workflow_control_state.registry_document()),
+                        }),
                         "live_admitted": handler_workflow_control_state.live_dispatch_authorized,
                     }} if workflow_companion else {}),
                     **({"reopen_proof": proof} if proof else {}),
@@ -19499,7 +19499,10 @@ def build_handler(
                         from .custom_original import rehearse
                         self._send_json(rehearse())
                         return
-                if action == "open_custom_codex" and payload.keys() == {"ui_action", "mode", "roles"}:
+                keys = {"ui_action", "mode", "roles"}
+                if desktop_providers:
+                    keys.add("launch_revision")
+                if action == "open_custom_codex" and payload.keys() == keys:
                     if payload["mode"] not in ("api_only", "chatgpt_plus_api", "chatgpt_only"):
                         self._send_json({"status": "blocked", "machine_error_code": "WBP_CHAT_MODE",
                                          "human_message": "Выберите режим запуска."})
@@ -19514,7 +19517,8 @@ def build_handler(
                                 "human_message": "Проверьте подключения участников или выберите «Только Codex».",
                             })
                             return
-                    self._send_json(native_client.launch(payload["mode"], payload["roles"]))
+                    options = {"launch_revision": payload["launch_revision"]} if desktop_providers else {}
+                    self._send_json(native_client.launch(payload["mode"], payload["roles"], **options))
                     return
             if not isinstance(action, str) or action not in WORKFLOW_ONLY_UI_ACTIONS:
                 self._admit_workflow_only_route("POST", "/api/action")

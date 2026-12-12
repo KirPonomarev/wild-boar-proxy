@@ -12,7 +12,7 @@ import shutil
 import stat
 from threading import Event
 import time
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from .custom_local import check_text, directory, read_record, write_record
 from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
@@ -40,6 +40,21 @@ def _identity(result: dict) -> tuple[str, str]:
             or not isinstance(plan, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", plan)):
         raise CompanionError("WBP_CUSTOM_SIGN_IN", "Не удалось подтвердить отдельный вход через ChatGPT.")
     return hashlib.sha256(uid.encode()).hexdigest(), plan
+
+
+class ProfileBinding(NamedTuple):
+    """Local only. Compare the complete approved pin, including a reused directory."""
+
+    profile: str
+    label: str
+    plan: str
+    account: str
+    stamp: tuple[tuple[str, int], ...]
+
+    @classmethod
+    def of(cls, profile: str, candidate: WorkflowCompanion) -> ProfileBinding:
+        return cls(profile, candidate.label, candidate.plan, candidate.account_sha256,
+                   tuple(sorted(candidate.pin.items())))
 
 
 class Profiles:
@@ -80,20 +95,34 @@ class Profiles:
     def active(self) -> WorkflowCompanion:
         return self.get(self.selected())
 
-    def items(self) -> list[dict[str, Any]]:
-        chosen = self.selected()
-        rows = []
+    def capture(self) -> tuple[ProfileBinding, WorkflowCompanion]:
+        profile = self.selected()
+        candidate = self.get(profile)
+        return ProfileBinding.of(profile, candidate), candidate
+
+    def bindings(self) -> dict[str, ProfileBinding]:
+        bindings = {}
         for profile in [_FIRST, *sorted(p.name for p in self.root.iterdir() if _ACCOUNT.fullmatch(p.name))]:
             try:
                 entry = self.get(profile)
             except (OSError, ValueError, TypeError, CompanionError):
                 continue
-            rows.append({"id": profile, "label": entry.label, "plan": entry.plan,
-                         "selected": chosen == profile})
-        return rows
+            bindings[profile] = ProfileBinding.of(profile, entry)
+        return bindings
 
-    def activate(self, profile: str) -> None:
+    def items(self, bindings: dict[str, ProfileBinding] | None = None) -> list[dict[str, Any]]:
+        chosen = self.selected()
+        if bindings is None:
+            bindings = self.bindings()
+        return [{"id": key, "label": binding.label, "plan": binding.plan, "selected": chosen == key}
+                for key, binding in bindings.items()]
+
+    def activate(self, profile: str, *, expected: ProfileBinding | None = None) -> ProfileBinding:
+        previous = self.selected()
         candidate = self.get(profile)
+        binding = ProfileBinding.of(profile, candidate)
+        if expected is not None and binding != expected:
+            raise CompanionError("WBP_CUSTOM_PROFILE_CHANGED", "Профиль изменился. Откройте настройки заново.")
         # Verify the same model selection path the workspace will use before
         # replacing the selector. A successful account/read alone is insufficient.
         probe = WorkflowCompanion(candidate.root, candidate.label, candidate.account_sha256,
@@ -107,7 +136,10 @@ class Profiles:
             if (not result.get("model") or result.get("plan") != candidate.plan
                     or not any(m.get("id") == result["model"] for m in result.get("models", []))):
                 raise CompanionError("WBP_CUSTOM_MODEL", "Модель профиля недоступна. Активный аккаунт сохранён.")
+            if self.selected() != previous or ProfileBinding.of(profile, self.get(profile)) != binding:
+                raise CompanionError("WBP_CUSTOM_PROFILE_CHANGED", "Профиль изменился во время проверки. Вход не переключён.")
             write_record(self.selector, {"profile": profile})
+            return binding
         finally:
             probe.close()
 

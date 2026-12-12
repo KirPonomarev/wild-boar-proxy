@@ -10,7 +10,8 @@ from threading import Thread
 from types import SimpleNamespace
 from unittest import TestCase, mock
 
-from wild_boar_proxy import custom_workspace as native
+from wild_boar_proxy import custom_client, custom_workspace as native
+from wild_boar_proxy.custom_local import write_record
 from wild_boar_proxy import thread_context_ledger as ledger
 from wild_boar_proxy import web_workflow_control as control
 from wild_boar_proxy.external_models import credentials, http_client
@@ -49,6 +50,115 @@ class WorkspaceTests(TestCase):
 
     def respond(self, reply):
         self.network.return_value = SimpleNamespace(status_code=200, payload={"choices": [{"message": {"content": reply}}]})
+
+    def alternate_profile(self):
+        profile = "p-" + "a" * 32
+        home = self.workspace.profiles.root / profile
+        home.mkdir(mode=0o700)
+        binding = {"label": "Second", "account_sha256": "2" * 64, "plan": "team",
+                   "sign_in": {"st_ino": 123, "st_mtime_ns": 10, "st_size": 30}}
+        write_record(home / "binding.json", binding)
+        return profile
+
+    def test_out_of_band_selection_never_reuses_an_existing_window_or_private_instruction(self):
+        profile = self.alternate_profile()
+        self.assertEqual(self.submit(choices={"DIP": {"custom": "local instruction"}})["status"], "ok")
+        previous = self.workspace.storage
+        write_record(self.workspace.profiles.selector, {"profile": profile})
+        panel = custom_client.NativeClient(self.base, self.state)
+        panel.workspace = self.workspace
+        panel.process = mock.Mock()
+        panel.process.poll.return_value = None
+        panel.configuration = ("api_only", {"DIP": "developer"})
+        with (mock.patch.object(WorkflowCompanion, "open_chat") as launch,
+              mock.patch.object(panel, "_emit") as focus,
+              mock.patch.object(self.providers, "save") as save):
+            current = panel.desktop_metadata()["launch_revision"]
+            for result in (
+                self.submit(request="b"*32),
+                self.workspace.handle({"action": "reconnect"}, self.notify),
+                self.workspace.handle({"action": "saveSlots", "slots": [api_actor()], "revision": 1}, self.notify),
+                panel.launch("api_only", {"DIP": "developer"}, launch_revision=current),
+            ):
+                self.assertEqual(result["machine_error_code"], "WBP_CUSTOM_PROFILE_CHANGED")
+                self.assertNotIn("setup", result)
+                self.assertNotIn("chat", result)
+                self.assertNotIn("local instruction", json.dumps(result))
+            launch.assert_not_called()
+            focus.assert_not_called()
+            save.assert_not_called()
+        self.assertEqual(previous, self.workspace.storage)
+        self.network.assert_called_once()
+
+    def test_native_activation_starts_with_new_history_and_no_previous_file_or_role(self):
+        profile = self.alternate_profile()
+        original = self.workspace.owner
+        first = self.submit(choices={"DIP": {"custom": "local instruction"}})["chat"]
+        path = self.temp / "demo"
+        path.mkdir()
+        (path / "local.py").write_text("value = 1")
+        self.workspace.project.select(str(path))
+        self.workspace.project.attach(["local.py"])
+        request = {"action": "activate", "profile": profile}
+        with mock.patch.object(WorkflowCompanion, "open") as probe:
+            self.assertEqual(self.workspace.handle(request, self.notify)["status"], "blocked")
+            probe.assert_not_called()
+            menu = self.workspace.handle({"action": "settings"}, self.notify)
+            self.assertEqual(len(menu["profiles"]), 2)
+            self.assertNotIn("account_sha256", json.dumps(menu))
+            probe.return_value = {"status": "ok", "profile_bound": True, "plan": "team", "model": "x",
+                                  "models": [{"id": "x"}]}
+            result = self.workspace.handle(request, self.notify)
+            self.assertEqual(result["status"], "ok")
+            self.assertFalse(result["setup"]["custom"])
+            self.assertFalse(result["setup"]["project"])
+            self.assertFalse(result["setup"]["chat"]["threads"])
+            self.assertEqual(self.workspace.owner, profile)
+            probe.return_value["plan"] = "free"
+            self.assertEqual(self.workspace.handle({**request, "profile": original}, self.notify)["status"], "ok")
+        self.assertEqual(self.workspace.conversations.select(first["thread"]), first)
+        self.network.assert_called_once()
+
+    def test_panel_revision_is_private_and_bound_to_selection_and_registry(self):
+        panel = custom_client.NativeClient(self.base, self.state)
+        view = panel.desktop_metadata()
+        self.assertNotIn(self.base.account_sha256, json.dumps(view))
+        self.assertNotIn("sign_in", json.dumps(view))
+        allowed = view["launch_revision"]
+        self.assertRegex(allowed, r"^[a-f0-9]{64}$")
+        self.assertEqual(allowed, panel.desktop_metadata()["launch_revision"])
+        restarted = custom_client.NativeClient(self.base, self.state)
+        self.assertNotEqual(allowed, restarted.desktop_metadata()["launch_revision"])
+        with mock.patch.object(custom_client, "_packaged_helper") as helper:
+            for wrong in ("", None, {}, "неверно", "X" * 65):
+                result = panel.launch("api_only", {"DIP": "developer"}, launch_revision=wrong)
+                self.assertEqual(result["machine_error_code"], "WBP_CUSTOM_LAUNCH_CHANGED")
+            self.providers.save([api_actor("Reader")], 1)
+            self.assertEqual(panel.launch("api_only", {}, launch_revision=allowed)["machine_error_code"],
+                             "WBP_CUSTOM_LAUNCH_CHANGED")
+            latest = panel.desktop_metadata()["launch_revision"]
+            self.base.pin = {"st_size": 20}
+            self.assertEqual(panel.launch("api_only", {}, launch_revision=latest)["machine_error_code"],
+                             "WBP_CUSTOM_LAUNCH_CHANGED")
+            helper.assert_not_called()
+        self.network.assert_not_called()
+
+    def test_profile_drift_during_launch_closes_the_unconfirmed_session(self):
+        alternate = self.alternate_profile()
+        prior = self.workspace.profiles.selector
+        open_chat = self.base.open_chat
+
+        def change_during_open(*args, **kwargs):
+            result = open_chat(*args, **kwargs)
+            write_record(prior, {"profile": alternate})
+            return result
+
+        with mock.patch.object(self.base, "open_chat", side_effect=change_during_open):
+            packet = self.workspace.handle({"action": "reconnect"}, self.notify)
+        self.assertEqual(packet["machine_error_code"], "WBP_CUSTOM_PROFILE_CHANGED")
+        self.assertIsNone(self.workspace.engine)
+        self.assertFalse(self.base._session)
+        self.network.assert_not_called()
 
     def submit(self, **overrides):
         data = self.workspace.conversations.data()

@@ -42,6 +42,28 @@ class ProfileTests(TestCase):
               mock.patch.object(accounts, "_Channel", side_effect=channel)):
             return self.profiles.enroll(label, self.emit, Event())
 
+    def test_replaced_profile_cannot_be_activated_from_an_older_menu_or_during_a_probe(self):
+        profile = self.enroll()
+        offered = self.profiles.bindings()[profile]
+        path = self.profiles.root / profile / "binding.json"
+        record = json.loads(path.read_text())
+        record["account_sha256"] = "9" * 64
+        accounts.write_record(path, record)
+        with mock.patch.object(engine.WorkflowCompanion, "open") as probe:
+            with self.assertRaises(engine.CompanionError):
+                self.profiles.activate(profile, expected=offered)
+            probe.assert_not_called()
+
+        def drift():
+            record["sign_in"]["st_size"] += 1
+            accounts.write_record(path, record)
+            return {"status": "ok", "profile_bound": True, "plan": "plus", "model": "x", "models": [{"id": "x"}]}
+
+        with (mock.patch.object(engine.WorkflowCompanion, "open", side_effect=drift),
+              self.assertRaises(engine.CompanionError)):
+            self.profiles.activate(profile, expected=self.profiles.bindings()[profile])
+        self.assertIs(self.profiles.active(), self.base)
+
     def test_device_login_stays_separate_until_selected_and_verified(self):
         profile = self.enroll()
         self.rpc.close.assert_called_once()

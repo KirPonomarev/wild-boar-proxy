@@ -3,10 +3,12 @@
 """One native transcript per WBP panel. No browser chat or externally addressable RPC."""
 from __future__ import annotations
 
+import hmac
 import json
 import os
 from pathlib import Path
 import plistlib
+import secrets
 import select
 import subprocess
 import tempfile
@@ -140,6 +142,29 @@ class NativeClient:
         self.window = None
         self.output_lock = Lock()
         self.workspace = None
+        self._revision_key = secrets.token_bytes(32)
+
+    def _launch_snapshot(self):
+        from .custom_profiles import Profiles
+        binding, _ = Profiles(self.companion).capture()
+        registry = self.state.registry_document()
+        connections = self.state.adapter.public_connections()
+        # A page may outlive an account switch or a change behind a reused alias.
+        # Bind the displayed selection to this panel without publishing local ids.
+        data = json.dumps([binding, registry, connections], sort_keys=True).encode()
+        revision = hmac.new(self._revision_key, data, "sha256").hexdigest()
+        return binding, registry, connections, revision
+
+    def desktop_metadata(self) -> dict:
+        from .web_workflow_control import chat_actors
+
+        try:
+            binding, registry, connections, revision = self._launch_snapshot()
+            return {"label": binding.label, "actors": chat_actors(registry), "connections": connections,
+                    "desktop_settings": True, "launch_revision": revision}
+        except (ValueError, KeyError, TypeError, OSError, CompanionError):
+            return {"label": "Проверьте профиль", "actors": [], "connections": [],
+                    "desktop_settings": True, "launch_revision": ""}
 
     def label(self) -> str:
         if self.companion.custom is True:
@@ -154,11 +179,23 @@ class NativeClient:
         with self.output_lock:
             _send(child, data)
 
-    def launch(self, mode: str, choices: dict) -> dict:
+    def launch(self, mode: str, choices: dict, *, launch_revision: str = "") -> dict:
         if not self.lock.acquire(blocking=False):
             return _blocked("WBP_CUSTOM_BUSY", "Дождитесь открытия Codex Custom.")
         try:
+            expected = None
+            if self.companion.custom is True and mode != "settings":
+                binding, registry, _, revision = self._launch_snapshot()
+                if (not isinstance(launch_revision, str) or not launch_revision.isascii()
+                        or not secrets.compare_digest(launch_revision, revision)):
+                    return _blocked("WBP_CUSTOM_LAUNCH_CHANGED",
+                                    "Профиль или участники изменились. Проверьте роли и нажмите «Открыть» ещё раз.")
+                expected = binding, registry
             if self.process is not None:
+                if self.workspace is not None and self.workspace.mode != "settings":
+                    self.workspace.require_profile()
+                    if expected and self.workspace.registry != expected[1]:
+                        return _blocked("WBP_CUSTOM_OPEN", "Состав команды изменился. Закройте Custom и откройте заново.")
                 if mode == "settings" and self.workspace and self.process.poll() is None:
                     self._emit(self.process, {"event": "settings"})
                     return {**self.window, "reused": True}
@@ -168,7 +205,7 @@ class NativeClient:
                 return {**self.window, "reused": True}
             bundle = _packaged_helper()
             if self.companion.custom is True:
-                return self._start_workspace(bundle, mode, choices)
+                return self._start_workspace(bundle, mode, choices, expected)
             opened = self.companion.open_chat(self.state, mode)
             if opened["status"] != "ok":
                 return _blocked(opened["machine_error_code"], opened["human_message"])
@@ -209,13 +246,13 @@ class NativeClient:
         finally:
             self.lock.release()
 
-    def _start_workspace(self, bundle: Path, mode: str, choices: dict) -> dict:
+    def _start_workspace(self, bundle: Path, mode: str, choices: dict, expected) -> dict:
         from .custom_workspace import Workspace
 
         workspace = Workspace(self.companion, self.state, mode, choices)
         child = None
         try:
-            start = workspace.open()
+            start = workspace.open(expected=expected)
             workspace.secure_fd, key_writer = os.pipe()
             try:
                 child = subprocess.Popen(

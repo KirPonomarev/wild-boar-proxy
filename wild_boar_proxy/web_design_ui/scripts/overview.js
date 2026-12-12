@@ -945,7 +945,8 @@ function updateChatMode() {
   const api = mode !== "chatgpt_only";
   const ready = !chatProfile?.desktop_settings || actors.filter(a => !a.primary).every(actor =>
     chatProfile.connections?.some(item => item.alias === actor.alias && item.provider === actor.provider && item.ready));
-  const allowed = (!api || (ready && chatApiReady !== false && chatProfile?.live_admitted && actors.some(a => !a.primary)))
+  const allowed = (!chatProfile?.desktop_settings || !!chatProfile.launch_revision)
+    && (!api || (ready && chatApiReady !== false && chatProfile?.live_admitted && actors.some(a => !a.primary)))
     && (mode === "api_only" || actors.some(a => a.primary));
   for (const id of ["startChat", "workflowOpenCompanion"]) {
     const btn = document.getElementById(id);
@@ -967,7 +968,7 @@ function configureChat(profile) {
   const settings = document.getElementById("chatSettings");
   if (!settings) return;
   // Never reuse private instructions after another profile, region, model or participant takes the slot.
-  if (chatProfile?.label !== profile?.label ||
+  if (chatProfile?.launch_revision !== profile?.launch_revision || chatProfile?.label !== profile?.label ||
       JSON.stringify(chatProfile?.connections) !== JSON.stringify(profile?.connections) ||
       JSON.stringify(chatProfile?.actors) !== JSON.stringify(profile?.actors)) chatRoles.clear();
   chatProfile = profile;
@@ -1112,9 +1113,11 @@ async function openWorkflowCompanion() {
     const response = await fetch("api/action", {
       method: "POST", cache: "no-store",
       headers: webPostHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ ui_action: "open_custom_codex", mode, roles })
+      body: JSON.stringify({ ui_action: "open_custom_codex", mode, roles,
+        ...(chatProfile.desktop_settings ? { launch_revision: chatProfile.launch_revision } : {}) })
     });
     const packet = await response.json();
+    if (packet.machine_error_code === "WBP_CUSTOM_LAUNCH_CHANGED") await loadActionMetadata();
     message = response.ok && packet.status === "ok" && packet.window > 0
       ? "Открыт Codex Custom. Продолжайте в его окне."
       : packet.human_message || "Не удалось открыть Codex Custom.";
