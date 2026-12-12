@@ -57,8 +57,16 @@ class ProfileTests(TestCase):
             with self.assertRaises(engine.CompanionError):
                 self.profiles.activate(profile)
         self.assertIs(self.profiles.active(), self.base)
-        with mock.patch.object(engine.WorkflowCompanion, "open", return_value={"status": "ok", "profile_bound": True}):
+        bound = {"status": "ok", "profile_bound": True, "plan": "plus", "model": "gpt-x",
+                 "models": [{"id": "gpt-x"}]}
+        for invalid in ({**bound, "models": []}, {**bound, "plan": "free"}, {**bound, "model": "other"}):
+            with (mock.patch.object(engine.WorkflowCompanion, "open", return_value=invalid),
+                  self.assertRaises(engine.CompanionError)):
+                self.profiles.activate(profile)
+            self.assertIs(self.profiles.active(), self.base)
+        with mock.patch.object(engine.WorkflowCompanion, "open", autospec=True, return_value=bound) as probe:
             self.profiles.activate(profile)
+            self.assertTrue(probe.call_args.args[0].custom)
         self.assertEqual(accounts.Profiles(self.base).active().root, user.root)
         visible = json.dumps(self.profiles.items()) + self.profiles.selector.read_text()
         for value in (user.account_sha256, "fixture-user", "only-a-fixture", "CODE-1234"):

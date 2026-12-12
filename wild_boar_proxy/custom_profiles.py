@@ -94,14 +94,19 @@ class Profiles:
 
     def activate(self, profile: str) -> None:
         candidate = self.get(profile)
-        # Verification uses a new, ephemeral engine. Never mutate the running chat.
+        # Verify the same model selection path the workspace will use before
+        # replacing the selector. A successful account/read alone is insufficient.
         probe = WorkflowCompanion(candidate.root, candidate.label, candidate.account_sha256,
                                   dict(candidate.pin), candidate.plan, candidate.enrolled)
+        probe.custom = True
         try:
             result = probe.open()
             if result.get("status") != "ok" or result.get("profile_bound") is not True:
                 raise CompanionError(result.get("machine_error_code", "WBP_COMPANION_ACCOUNT"),
                                      result.get("human_message", "Проверка входа не пройдена."))
+            if (not result.get("model") or result.get("plan") != candidate.plan
+                    or not any(m.get("id") == result["model"] for m in result.get("models", []))):
+                raise CompanionError("WBP_CUSTOM_MODEL", "Модель профиля недоступна. Активный аккаунт сохранён.")
             write_record(self.selector, {"profile": profile})
         finally:
             probe.close()
