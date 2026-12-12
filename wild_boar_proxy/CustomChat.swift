@@ -159,7 +159,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         policy.options(["Только запрос", "Мой диалог", "Общий тред"])
         policy.target = self
         policy.action = #selector(choosePolicy)
-        policy.toolTip = "Только запрос, диалог с выбранным участником или видимая история всех участников."
+        policy.toolTip = "Без истории, диалог с участником или общая история. До 24 сообщений и 24 000 знаков, с учётом места для запроса и файлов."
         roles.options(options.map { $0.s("title") })
         roles.target = self
         roles.action = #selector(roleChanged)
@@ -397,7 +397,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
     @objc func choosePolicy() {
         historyRecipient = current.s("alias") + "/" + targets.joined(separator: "/")
         if policy.indexOfSelectedItem == 2 && !app.confirm("Передать общую историю?",
-            "Только для следующего запроса. До 24 последних сообщений, включая ответы других участников, будут доступны выбранному адресату.",
+            "Только для следующего запроса. Адресат получит до 24 последних сообщений, включая ответы других участников. Лимит истории — до 24 000 знаков.",
             "Разрешить") { policy.selectItem(at: 0) }
         refresh()
     }

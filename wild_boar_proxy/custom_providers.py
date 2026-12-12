@@ -3,6 +3,7 @@
 """Desktop-owned API/CLI slots. Endpoints, credentials and identities stay server-side."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
@@ -11,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+from threading import Event, local
 from typing import Any, Callable
 
 from . import actor_registry as registry
@@ -153,6 +155,7 @@ class DesktopProviders(ApiTransportAdapter):
     """Atomic slot overlay. The original owner registry and routes are left intact."""
 
     def __init__(self, root: Path, initial_registry: Callable[[], dict]):
+        self._turn = local()
         self.root = root
         self.initial_registry = initial_registry
         self.path = directory(root, "custom-desktop") / "actors.json"
@@ -161,6 +164,24 @@ class DesktopProviders(ApiTransportAdapter):
             raise ValueError("Invalid desktop store")
         super().__init__(routes_file=self.paths.routes_file, external_models_dir=self.paths.root_dir,
                          managed_dir=root / "managed")
+
+    @contextmanager
+    def native_turn(self, cancel: Event):
+        # Only the synchronous native worker sees this event. Panel probes,
+        # browser workflows and a later submission cannot inherit it.
+        if hasattr(self._turn, "cancel"):
+            raise RuntimeError("Nested native submission")
+        self._turn.cancel = cancel
+        try:
+            yield
+        finally:
+            del self._turn.cancel
+
+    def _completion_options(self) -> dict[str, Any]:
+        cancel = getattr(self._turn, "cancel", None)
+        if cancel is None:
+            return {}
+        return {"timeout_seconds": 120.0, "cancel_event": cancel}
 
     def snapshot(self) -> tuple[dict, list[dict], list[dict]]:
         if os.path.lexists(self.path):

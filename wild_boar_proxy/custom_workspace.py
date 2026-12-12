@@ -475,6 +475,9 @@ class Workspace:
         else:
             result = self.engine.message(self.state, self.opened["session"], alias,
                                          prompt + suffix + context, instructions[alias], coding=coding)
+        if self.cancel.is_set() and result.get("status") != "ok":
+            raise CompanionError("WBP_CUSTOM_CANCELLED",
+                                 "Ожидание остановлено. Провайдер мог получить запрос. Автоповтора нет.")
         _check(result)
         output = public_text(result["output_text"])
         if coding:
@@ -561,10 +564,11 @@ class Workspace:
             raise CompanionError("WBP_CUSTOM_CHANGED", "Профиль изменился. Переподключите окно.")
         threads, project = self.conversations, self.project
         if action in ("send", "sequence"):
-            if action == "send":
-                self._dispatch(data, emit)
-            else:
-                self._sequence(data, emit)
+            with self.providers.native_turn(self.cancel):
+                if action == "send":
+                    self._dispatch(data, emit)
+                else:
+                    self._sequence(data, emit)
             return {"chat": threads.data(), "project": project.status()}
         if action in ("openThread", "fork"):
             self._no_draft()

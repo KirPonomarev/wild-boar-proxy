@@ -583,6 +583,10 @@ class ApiTransportAdapter:
             model_id=model_id,
         )
 
+    def _completion_options(self) -> dict[str, Any]:
+        """Transport-owned wait policy. Never take options from the dispatch payload."""
+        return {}
+
     def _live_dispatch(self, **kwargs: Any) -> dict[str, Any]:
         """B07_LIVE seam: real provider HTTP dispatch (credential-gated).
 
@@ -634,6 +638,7 @@ class ApiTransportAdapter:
                 method="POST",
                 headers=headers,
                 payload=kwargs["payload"],
+                **self._completion_options(),
             )
         except Exception as exc:  # noqa: BLE001 - request may have been delivered
             return self._dispatch_failure_packet(
@@ -674,6 +679,19 @@ class ApiTransportAdapter:
                 live_provider_called=True,
                 provider_http_status=status_code,
                 upstream_error_code=error_code,
+            )
+        upstream = getattr(response, "payload", None)
+        choices = upstream.get("choices") if isinstance(upstream, dict) else None
+        if (isinstance(choices, list) and choices and isinstance(choices[0], dict)
+                and "finish_reason" in choices[0]
+                and choices[0]["finish_reason"] not in ("stop", "end_turn", "completed")):
+            # Even valid JSON or source code can be an unfinished prefix.
+            return self._dispatch_failure_packet(
+                dispatch_plan=kwargs["dispatch_plan"], request=kwargs["request"],
+                dispatch_id=kwargs["dispatch_id"], error_code=ERR_STREAM_INCOMPLETE,
+                controlled=False, dispatch_attempted=True, response_observed=True,
+                live_provider_called=True, provider_http_status=status_code,
+                upstream_error_code=ERR_STREAM_INCOMPLETE,
             )
         try:
             response_text, _ = external_transforms.extract_check_response(

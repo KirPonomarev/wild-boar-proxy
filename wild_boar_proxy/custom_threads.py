@@ -14,6 +14,7 @@ from typing import Any
 
 from . import thread_context_ledger as ledger
 from .custom_local import check_text, directory, public_text, read_record, write_record
+from .sequential_workflow_runner import MAX_CHAT_REPLY_BYTES
 from .workflow_companion import CompanionError, _private_directory, _private_file
 
 _THREAD = re.compile("[a-f0-9]{32}")
@@ -40,7 +41,7 @@ class Conversations:
             if os.path.lexists(home / name):
                 _private_file(home / name, 32_000_000)
         return ledger.ThreadContextLedger(self.root, thread_id=identity, max_entries=240,
-                                           max_entry_bytes=98_304, ttl_seconds=_TTL)
+                                           max_entry_bytes=MAX_CHAT_REPLY_BYTES, ttl_seconds=_TTL)
 
     def _snapshot(self, identity: str = "") -> dict:
         if not identity and not self._active:
@@ -117,7 +118,7 @@ class Conversations:
                 *, delivery: dict | None = None, expected_revision: int | None = None) -> dict:
         if not self._active:
             self._active = self._open(self.thread, create=True)
-        if len(content.encode()) > 98_304:
+        if len(content.encode()) > MAX_CHAT_REPLY_BYTES:
             raise CompanionError("WBP_CUSTOM_HISTORY_LIMIT", "Сообщение слишком большое для локальной истории.")
         packet = self._active.append(entry_id=entry_id, kind=kind, source=author, content=content,
                                      context_digest=self._snapshot()["context_digest"], actor_id=binding,
@@ -187,6 +188,14 @@ class Conversations:
                 if policy == "continue" and (row["actor_id"] != binding or row["binding_revision"] != binding_revision):
                     continue
                 item = json.dumps({"from": row["source"], "text": public_text(row["content"])}, ensure_ascii=False)
+                if not rows and len(item) > budget:
+                    # The latest matching answer is essential to "continue".
+                    # Never bill for an unnoticed switch to a fresh turn.
+                    raise CompanionError(
+                        "WBP_CUSTOM_CONTEXT_LIMIT",
+                        "Последний ответ не помещается в контекст. Выберите «Только запрос», "
+                        "выделите нужный фрагмент и нажмите «Вставить ответ».",
+                    )
                 if len(item) > budget or len(rows) == 24:
                     break
                 rows.append(item)

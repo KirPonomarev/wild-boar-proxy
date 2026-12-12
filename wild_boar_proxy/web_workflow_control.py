@@ -591,6 +591,8 @@ def chat_actors(document: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 _CHAT_FAILURES = {
+    wf.WF_OUTPUT_LIMIT: "Ответ слишком велик. Попросите разбить его на части.",
+    "stream_incomplete": "Провайдер прервал ответ. Попросите дать более короткий результат.",
     "invalid_credential": "Провайдер отклонил доступ. Проверьте ключ и регион в настройках.",
     "model_not_available": "Модель недоступна. Обновите список в разделе «Провайдеры».",
     "quota_exhausted": "Достигнут лимит запросов. Проверьте квоту и баланс провайдера.",
@@ -675,6 +677,7 @@ def _run_packet(
             live_dispatch_authorized=state.live_dispatch_authorized,
             lease_root=state.lease_root,
             workflow_run_id=uuid.uuid4().hex,
+            single_chat_turn=expected_registry is not None,
         )
         state.history.append(
             _history_entry(packet, execution_mode=execution_mode, steps=steps)

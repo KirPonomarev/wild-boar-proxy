@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from threading import Thread
 from types import SimpleNamespace
 from unittest import TestCase, mock
 
@@ -93,6 +94,99 @@ class WorkspaceTests(TestCase):
         self.assertTrue(self.providers.has_key("kimi"))
         self.assertNotIn(value.decode(), self.providers.path.read_text())
         self.network.assert_not_called()
+
+    def test_long_native_reply_is_complete_in_the_window_and_on_reopen(self):
+        answer = "фрагмент 中\n" * 3560 + "end-of-reply"
+        self.assertGreater(len(answer), 32_768)
+        self.respond(answer)
+        self.network.return_value.payload["choices"][0]["finish_reason"] = "stop"
+        result = self.submit()
+        self.assertEqual(result["status"], "ok", result.get("machine_error_code"))
+        chat = result["chat"]
+        self.assertTrue(chat["messages"][-1]["text"] == answer)
+        self.workspace.conversations.select("")
+        reopened = self.workspace.conversations.select(chat["thread"])
+        self.assertTrue(reopened["messages"][-1]["text"] == answer)
+        self.assertNotIn("end-of-reply", json.dumps(self.state.history.list()))
+        for policy in ("continue", "shared"):
+            refused = self.submit(request="b" * 32, policy=policy)
+            self.assertEqual(refused["machine_error_code"], "WBP_CUSTOM_CONTEXT_LIMIT")
+            self.assertIn("Вставить ответ", refused["human_message"])
+            self.assertEqual(refused["chat"]["revision"], chat["revision"])
+        self.network.assert_called_once()
+        self.respond("new reply")
+        self.assertEqual(self.submit(request="c" * 32, policy="fresh")["status"], "ok")
+        self.assertNotIn("end-of-reply", str(self.network.call_args.kwargs["payload"]))
+
+    def test_native_output_over_character_or_byte_limit_never_shows_a_partial_answer(self):
+        for i, body in enumerate(("x." * 32_769, "中" * 32_769)):
+            with self.subTest(length=len(body)):
+                self.respond("unfinished-reply " + body)
+                result = self.submit(request=str(i) * 32)
+                self.assertEqual(result["status"], "blocked")
+                self.assertEqual(result["machine_error_code"], "WORKFLOW_OUTPUT_LIMIT")
+                self.assertIn("слишком велик", result["human_message"])
+                self.assertNotIn("unfinished-reply", json.dumps(result))
+                self.assertFalse(any("delivery" in item for item in result["chat"]["messages"]))
+                self.assertEqual(self.network.call_count, i + 1)
+                self.assertEqual(self.state.writer_lock.status()["status"], "free")
+
+    def test_unfinished_provider_completion_stops_before_second_step(self):
+        self.respond("syntactically valid prefix")
+        self.network.return_value.payload["choices"][0]["finish_reason"] = "length"
+        steps = [{"text": "first", "role": "developer", "alias": "DIP", "from": 0},
+                 {"text": "second", "role": "reviewer", "alias": "DIP", "from": 1}]
+        packet = self.workspace.handle({"action": "sequence", "thread": self.start["chat"]["thread"],
+                                        "revision": 0, "request": "b"*32, "steps": steps,
+                                        "model": "", "effort": ""}, self.notify)
+        self.assertEqual(packet["machine_error_code"], "stream_incomplete")
+        self.assertIn("прервал ответ", packet["human_message"])
+        self.assertNotIn("syntactically valid prefix", json.dumps(packet))
+        self.assertFalse(any("delivery" in item for item in packet["chat"]["messages"]))
+        self.network.assert_called_once()
+        self.assertEqual(self.state.writer_lock.status()["status"], "free")
+
+    def test_longer_response_wait_is_bound_to_the_native_worker_only(self):
+        requests = []
+        outside = []
+
+        def finish(**kw):
+            requests.append(kw)
+            thread = Thread(target=lambda: outside.append(self.providers._completion_options()))
+            thread.start()
+            thread.join(2)
+            return SimpleNamespace(status_code=200, payload={"choices": [{"message": {"content": "ready"}}]})
+
+        self.network.side_effect = finish
+        self.assertEqual(self.submit()["status"], "ok")
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0]["timeout_seconds"], 120.0)
+        self.assertIs(requests[0]["cancel_event"], self.workspace.cancel)
+        self.assertEqual(outside, [{}])
+        self.assertEqual(self.providers._completion_options(), {})
+        self.assertEqual(http_client.DEFAULT_PROVIDER_TIMEOUT_SECONDS, 5)
+
+    def test_stop_during_provider_wait_releases_writer_and_does_not_run_later_steps(self):
+        def stop(**kw):
+            kw["cancel_event"].set()
+            raise InterruptedError
+
+        self.network.side_effect = stop
+        steps = [{"text": "first", "role": "developer", "alias": "DIP", "from": 0},
+                 {"text": "second", "role": "reviewer", "alias": "DIP", "from": 1}]
+        packet = self.workspace.handle({"action": "sequence", "thread": self.start["chat"]["thread"],
+                                        "revision": 0, "request": "b"*32, "steps": steps,
+                                        "model": "", "effort": ""}, self.notify)
+        self.assertEqual(packet["machine_error_code"], "WBP_CUSTOM_CANCELLED")
+        self.assertIn("мог получить", packet["human_message"])
+        self.assertEqual(self.network.call_count, 1)
+        self.assertFalse(any("delivery" in item for item in packet["chat"]["messages"]))
+        self.assertEqual(self.state.writer_lock.status()["status"], "free")
+        self.assertEqual(self.providers._completion_options(), {})
+        self.workspace.cancel.clear()
+        self.network.side_effect = None
+        self.assertEqual(self.submit(request="c"*32)["status"], "ok")
+        self.assertEqual(self.network.call_count, 2)
 
     def test_save_reload_and_run_explicit_sequence(self):
         steps = [{"text": "draft", "role": "developer", "alias": "DIP", "from": 0},

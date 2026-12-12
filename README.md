@@ -110,7 +110,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-The macOS workflow release 0.4.4 opens Wild Boar Proxy from Applications.
+The macOS workflow release 0.4.5 opens Wild Boar Proxy from Applications.
 WBP checks local configuration, manages connections and launches the separate
 native **Codex Custom** workspace. Keep the existing private deployment for
 this local build. Its account files and keys are excluded from the package.
@@ -132,7 +132,14 @@ this local build. Its account files and keys are excluded from the package.
    The same thread shows the primary brief, provider reply and final review.
    A direct turn has one recipient. An approved handoff uses one external
    request per recipient. An error stops later steps without a retry or
-   provider substitution. **Остановить** cannot undo an already sent request.
+   provider substitution. Native API completions have a 120-second response
+   budget per call. Configuration checks retain their shorter timeouts.
+   Each API reply in Custom can contain up to 65,536 characters and 98,304
+   UTF-8 bytes. An oversized reply or a provider-reported interruption stops
+   delivery without forwarding a partial answer. Panel workflows keep their
+   32,768-character step limit and stop before sending an oversized context.
+   **Остановить** interrupts a pending API response and stops later steps.
+   A provider can still charge for a request it has already received.
 5. For two participants choose **Команда**, or name them in order, e.g.
    “Луна, попроси DIP и Kimi проверить решение”. Confirm the order. The
    primary model receives the first result before preparing the second brief.
@@ -193,7 +200,10 @@ explicitly and does not inherit the previous custom instruction.
 The conversation is shared on screen. **Только запрос** starts with no
 earlier messages. **Мой диалог** includes visible exchanges for the same
 participant and binding. **Общий тред** authorizes up to 24 earlier visible
-messages for one submission. Use **Вставить ответ** to quote deliberately
+messages for one submission. History uses complete messages within 24,000
+characters and the remaining input space. If the latest matching answer
+cannot fit, Custom stops before sending. Select **Только запрос**, highlight
+the desired passage and use **Вставить ответ** to quote deliberately
 or **Ветка** to branch at a selected message. The local history is scoped
 to each profile, with a separate API-only area. The ledger retains up to
 240 entries per thread and prunes expired entries on access after seven days.
@@ -262,7 +272,7 @@ the running panel for the same deployment. For package smoke
 verification, the executable accepts `--smoke-web-shell-json` and uses an
 isolated temporary deployment.
 
-To roll back the local 0.4.4 build, finish any active work, close Custom,
+To roll back the local 0.4.5 build, finish any active work, close Custom,
 stop only the WBP panel and restore the saved WBP bundle from before the
 update in Applications. Reopen WBP. Leave the deployment, account bindings,
 API credentials, conversations and undo records in place. Older versions

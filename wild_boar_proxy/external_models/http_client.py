@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import socket
 import time
@@ -9,6 +10,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from threading import Event, Thread
 from typing import Any
 
 from wild_boar_proxy.runtime import RuntimeErrorInfo
@@ -33,8 +35,70 @@ class _RejectAuthenticatedRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _open_request(request: urllib.request.Request, *, timeout_seconds: float):
+class _TurnHTTPSHandler(urllib.request.HTTPSHandler):
+    """Interrupt this turn's TLS socket only. Never replay a possibly sent POST."""
+
+    def __init__(self, cancel: Event, deadline: float):
+        super().__init__()
+        self.cancel = cancel
+        self.deadline = deadline
+        self.done = Event()
+        self.watcher: Thread | None = None
+
+    def remaining(self) -> float:
+        if self.cancel.is_set():
+            raise InterruptedError("Turn stopped")
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("Provider turn timed out")
+        return left
+
+    def _watch(self, sock: socket.socket):
+        while not self.done.is_set():
+            try:
+                self.done.wait(min(self.remaining(), 0.1))
+            except (InterruptedError, TimeoutError):
+                # Break a blocked wait for response headers as well as a body
+                # read. The worker that owns the connection still closes it.
+                try:
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                return
+
+    def https_open(self, req):
+        turn = self
+
+        class TurnConnection(http.client.HTTPSConnection):
+            def connect(self):
+                self.timeout = min(turn.remaining(), 12.0)
+                super().connect()
+                try:
+                    self.sock.settimeout(turn.remaining())
+                    turn.watcher = Thread(target=turn._watch, args=(self.sock,), daemon=True)
+                    turn.watcher.start()
+                    turn.remaining()
+                except Exception:
+                    self.close()
+                    raise
+
+        return self.do_open(TurnConnection, req, context=self._context)
+
+    def finish(self):
+        self.done.set()
+        if self.watcher and self.watcher.is_alive():
+            self.watcher.join()
+
+
+def _open_request(request: urllib.request.Request, *, timeout_seconds: float,
+                  turn: _TurnHTTPSHandler | None = None):
     parsed = urllib.parse.urlparse(request.full_url)
+    if turn is not None:
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                or request.get_method() != "POST" or not request.has_header("Authorization")):
+            raise ValueError("Invalid native provider endpoint")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RejectAuthenticatedRedirect(), turn)
+        return opener.open(request, timeout=turn.remaining())
     if request.has_header("Authorization"):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RejectAuthenticatedRedirect())
         return opener.open(request, timeout=timeout_seconds)
@@ -95,7 +159,7 @@ def _is_complete_json_document(raw: bytes) -> bool:
     if not raw:
         return False
     try:
-        text = raw.decode("utf-8")
+        text = raw.decode("utf-8").lstrip(" \r\n\t")
         _, end = json.JSONDecoder().raw_decode(text)
     except (UnicodeDecodeError, ValueError):
         return False
@@ -120,6 +184,10 @@ def _read_response_body(
     deadline = started_at + max(timeout_seconds, 0.001)
     body = bytearray()
     content_length = _response_content_length(response)
+    # HTTPResponse.read1 returns available bytes without waiting for a full
+    # buffer on a keep-alive connection. Simple streams may only have read().
+    read_available = getattr(response, "read1", None) if content_length is None else None
+    container = None
     if max_body_bytes < 1:
         _raise_response_body_too_large()
     if content_length is not None and content_length > max_body_bytes:
@@ -134,16 +202,31 @@ def _read_response_body(
             if unread <= 0:
                 return bytes(body)
             read_size = min(RESPONSE_READ_CHUNK_BYTES, unread)
+            chunk = response.read(read_size)
+        elif callable(read_available):
+            chunk = read_available(min(RESPONSE_READ_CHUNK_BYTES, max_body_bytes - len(body) + 1))
         else:
-            read_size = UNKNOWN_LENGTH_READ_CHUNK_BYTES
-        chunk = response.read(read_size)
+            chunk = response.read(UNKNOWN_LENGTH_READ_CHUNK_BYTES)
         if not chunk:
+            if content_length is not None and len(body) != content_length:
+                raise RuntimeErrorInfo(
+                    "Provider response length did not match the declared length.",
+                    machine_error_code=errors.INVALID_UPSTREAM_RESPONSE,
+                    operator_action="user_action",
+                )
             return bytes(body)
         if len(body) + len(chunk) > max_body_bytes:
             _raise_response_body_too_large()
         body.extend(chunk)
-        if content_length is None and _is_complete_json_document(bytes(body)):
-            return bytes(body)
+        if content_length is None:
+            if container is None:
+                start = chunk.lstrip()
+                if not start:
+                    continue
+                container = start.startswith((b"{", b"["))
+            # Do not repeatedly copy and parse an unfinished JSON string.
+            if (not container or chunk.rstrip().endswith((b"}", b"]"))) and _is_complete_json_document(bytes(body)):
+                return bytes(body)
 
 
 def request_json(
@@ -154,6 +237,7 @@ def request_json(
     payload: dict[str, Any] | None = None,
     timeout_seconds: float = DEFAULT_PROVIDER_TIMEOUT_SECONDS,
     max_body_bytes: int = DEFAULT_PROVIDER_MAX_RESPONSE_BODY_BYTES,
+    cancel_event: Event | None = None,
 ) -> HttpJsonResponse:
     data = None
     if payload is not None:
@@ -162,14 +246,18 @@ def request_json(
         headers["Content-Type"] = "application/json"
     request = urllib.request.Request(url=url, method=method, headers=headers, data=data)
     started_at = time.monotonic()
+    turn = _TurnHTTPSHandler(cancel_event, started_at + timeout_seconds) if cancel_event is not None else None
     try:
-        with _open_request(request, timeout_seconds=timeout_seconds) as response:
+        extra = {"turn": turn} if turn is not None else {}
+        with _open_request(request, timeout_seconds=timeout_seconds, **extra) as response:
             raw = _read_response_body(
                 response,
                 started_at=started_at,
                 timeout_seconds=timeout_seconds,
                 max_body_bytes=max_body_bytes,
             )
+            if turn is not None:
+                turn.remaining()
             parsed = json.loads(raw.decode("utf-8"))
             return HttpJsonResponse(
                 status_code=response.status,
@@ -193,6 +281,8 @@ def request_json(
             latency_ms=int((time.monotonic() - started_at) * 1000),
         )
     except urllib.error.URLError as exc:
+        if turn is not None:
+            turn.remaining()
         raise RuntimeErrorInfo(
             f"Provider network request failed: {exc.reason}",
             machine_error_code=errors.PROVIDER_NETWORK_FAILED,
@@ -204,3 +294,12 @@ def request_json(
             machine_error_code=errors.PROVIDER_NETWORK_FAILED,
             operator_action="retry",
         ) from exc
+    except (OSError, http.client.HTTPException):
+        # A local shutdown can surface as a broken pipe or EOF. Keep the
+        # deadline/cancellation reason without treating it as a new request.
+        if turn is not None:
+            turn.remaining()
+        raise
+    finally:
+        if turn is not None:
+            turn.finish()
