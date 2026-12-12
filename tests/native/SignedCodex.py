@@ -188,11 +188,27 @@ class SignedCodex(unittest.TestCase):
         self.assertEqual(thread["approvalPolicy"], "never")
         tid = thread["thread"]["id"]
         servers = rpc.request("mcpServerStatus/list", threadId=tid, detail="full")
-        tools = [s["tools"] for s in servers["data"] if s["name"] == "wbp"]
-        self.assertEqual(len(tools), 1)
-        self.assertEqual(set(tools[0]), {"team", "mentions", "participants", "ask"})
+        found = [s for s in servers["data"] if s["name"] == "wbp"]
+        self.assertEqual(len(found), 1)
+        server = found[0]
+        self.assertEqual(server["runtimeStatus"], "connected")
+        self.assertFalse(server["toolsError"])
+        self.assertEqual(set(server["tools"]), {"team", "mentions", "participants", "ask"})
+        mentions = server["serverCapabilities"]["extensions"]["openai/mentions"]
+        self.assertEqual(mentions["searchTool"], "mentions")
+        for definition in desktop_panel.tools():
+            self.assertEqual(server["tools"][definition["name"]]["_meta"], definition["_meta"])
+        resources = {r["uri"]: r for r in server["resources"]}
+        self.assertEqual(resources.keys(), {desktop_panel.TAB, "wbp://participants/1", "wbp://participants/2"})
+        for number, name in enumerate(("Codex", "DIP"), 1):
+            uri = f"wbp://participants/{number}"
+            link = rpc.request("mcpServer/resource/read", threadId=tid, server="wbp", uri=uri)["contents"][0]
+            self.assertEqual((link["uri"], link["mimeType"]), (uri, "text/plain"))
+            self.assertIn(name, link["text"])
         resource = rpc.request("mcpServer/resource/read", threadId=tid, server="wbp", uri=desktop_panel.TAB)
-        self.assertEqual(resource["contents"][0]["text"], desktop_panel.read([], desktop_panel.TAB)["text"])
+        label = desktop_panel.read([], desktop_panel.TAB)
+        for field in ("text", "uri", "mimeType", "_meta"):
+            self.assertEqual(resource["contents"][0][field], label[field], field)
 
         def call(name, **args):
             result = rpc.request("mcpServer/tool/call", threadId=tid, server="wbp", tool=name, arguments=args)
