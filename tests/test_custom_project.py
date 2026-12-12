@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import tempfile
 from threading import Event
+import tomllib
 from unittest import TestCase, mock
 
 from wild_boar_proxy import custom_project as desktop
@@ -16,14 +17,52 @@ from wild_boar_proxy.workflow_companion import CompanionError
 
 class OriginalTests(TestCase):
     def test_only_throwaway_configs_and_no_live_grant(self):
-        with mock.patch("subprocess.Popen", side_effect=AssertionError):
+        with (mock.patch("subprocess.Popen", side_effect=AssertionError),
+              mock.patch("socket.socket", side_effect=AssertionError),
+              mock.patch("pathlib.Path.home", side_effect=AssertionError)):
             result = custom_original.rehearse()
+        self.assertEqual(len(result["checks"]), 10)
+        self.assertTrue(all(result["checks"].values()))
+        self.assertNotIn("config.toml", json.dumps(result))
         self.assertTrue(result["fixture_restored"])
         self.assertFalse(result["live_admitted"])
         self.assertFalse(result["original_launched"])
         self.assertFalse(result["original_profile_accessed"])
         with mock.patch.object(custom_original, "_exercise", return_value=False):
             self.assertEqual(custom_original.rehearse()["status"], "blocked")
+
+    def test_candidate_keeps_permissions_policy_tables_and_existing_routes(self):
+        before = (b'# origin\r\nmodel_provider = "openai" # local\r\napproval_policy = "on-request"\r\n'
+                  b'[model_providers.old]\nname = "old"\n[profiles.work]\nmodel_provider = "other"')
+        with tempfile.TemporaryDirectory() as tmp:
+            inert = Path(tmp).resolve() / "inert"
+            body = custom_original._candidate(before, inert)
+            self.assertIn(b'# origin\r\nmodel_provider = "wbp" # local\r\n', body)
+            data = tomllib.loads(body.decode())
+            self.assertNotIn("sandbox_mode", data)
+            self.assertEqual(data["approval_policy"], "on-request")
+            self.assertEqual(data["profiles"]["work"]["model_provider"], "other")
+            self.assertEqual(data["model_providers"]["old"]["name"], "old")
+            route = data["model_providers"]["wbp"]
+            self.assertFalse(route["requires_openai_auth"])
+            self.assertEqual(route["auth"], {"command": str(inert)})
+            self.assertFalse(inert.exists())
+            for ambiguous in (b'model_provider = "openai"\n[profiles.work]\nmodel_provider = "openai"',
+                              b'model_providers = {}', b'[model_providers.wbp]', b'model_provider = "local"'):
+                with self.assertRaises(ValueError):
+                    custom_original._candidate(ambiguous, inert)
+
+    def test_simulation_refuses_changed_provider_or_accidentally_open_launch_gate(self):
+        with mock.patch.object(custom_original.probe, "build_provider_config",
+                               return_value="[model_providers.wbp]\nrequires_openai_auth = true\n"):
+            self.assertFalse(custom_original.rehearse()["fixture_restored"])
+        with mock.patch.object(custom_original, "build_native_original_preflight_packet",
+                               return_value={"status": "ok", "admitted": True}):
+            proof = custom_original.rehearse()
+            self.assertEqual(proof["status"], "blocked")
+            self.assertFalse(proof["live_admitted"])
+        with self.assertRaises(TypeError):
+            custom_original.rehearse(config_path="untrusted")
 
 
 class ProjectTests(TestCase):
