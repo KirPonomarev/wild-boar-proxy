@@ -21,6 +21,8 @@ final class Step: Surface {
     let instruction = entry("", "Своя инструкция для участника")
     let remove = Click("", "", symbol: "minus.circle", flat: true)
     let options: [Packet]
+    private var displayedActor = ""
+    private var rolesByActor = [String: (id: String, instruction: String)]()
     var position = 0
     var useCustom: Bool { options.indices.contains(role.indexOfSelectedItem) && options[role.indexOfSelectedItem].s("id") == "custom" }
     var resize: () -> Void = {}
@@ -36,11 +38,15 @@ final class Step: Surface {
         else if target.itemTitles.contains(alias) { target.selectItem(withTitle: alias) }
         else if !alias.isEmpty { target.selectItem(at: -1) }
         else if index == 1, chat.actors.count > 1 { target.selectItem(at: 1) }
-        let initial: Any = value["role"] ?? chat.choice(target.titleOfSelectedItem ?? "")
-        let desired = initial as? String ?? "custom"
-        instruction.stringValue = (initial as? Packet)?.s("custom") ?? ""
+        for actor in chat.actors {
+            let name = actor.s("alias")
+            let saved = name == alias && !value.b("stale") ? value["role"] : nil
+            let choice = saved ?? chat.choice(name)
+            rolesByActor[name] = (choice as? String ?? "custom", (choice as? Packet)?.s("custom") ?? "")
+        }
+        target.target = self
+        target.action = #selector(changeActor)
         role.options(options.map { $0.s("title") })
-        role.selectItem(at: options.firstIndex { $0.s("id") == desired } ?? 0)
         role.target = self
         role.action = #selector(update)
         context.selectItem(at: min(index, value.isEmpty ? index : value.n("from")))
@@ -56,9 +62,21 @@ final class Step: Surface {
         task.setAccessibilityLabel("Задание шага")
         remove.toolTip = "Удалить шаг"
         remove.setAccessibilityLabel("Удалить шаг")
-        update()
+        changeActor()
     }
     required init?(coder: NSCoder) { fatalError() }
+    @objc func changeActor() {
+        // A step can change recipients. Keep each draft role with its own
+        // actor, and never forward a private instruction to a replacement.
+        if !displayedActor.isEmpty && options.indices.contains(role.indexOfSelectedItem) {
+            rolesByActor[displayedActor] = (options[role.indexOfSelectedItem].s("id"), instruction.stringValue)
+        }
+        displayedActor = target.titleOfSelectedItem ?? ""
+        let current = rolesByActor[displayedActor]
+        role.selectItem(at: options.firstIndex { $0.s("id") == (current?.id ?? "") } ?? 0)
+        instruction.stringValue = current?.instruction ?? ""
+        update()
+    }
     func reset(_ index: Int) {
         position = index
         order.stringValue = "\(index + 1)"
@@ -252,7 +270,8 @@ final class Sequences: Surface {
         let summary = steps.enumerated().map { i, step in
             let input = step.context.indexOfSelectedItem
             let check = step.ruleID.isEmpty ? "" : " · " + Step.labelFor(step.ruleID)
-            return "\(i + 1). " + route[i] + (input > 0 ? " · ответ шага \(input)" : "") + check
+            let role = step.role.titleOfSelectedItem ?? ""
+            return "\(i + 1). " + route[i] + " · " + role + (input > 0 ? " · ответ шага \(input)" : "") + check
         }
         if !app.confirm("Выполнить цепочку?", summary.joined(separator: "\n") +
                         "\nВнешних запросов по тарифам провайдеров — \(paid). При ошибке цепочка остановится.", "Запустить") { return }
