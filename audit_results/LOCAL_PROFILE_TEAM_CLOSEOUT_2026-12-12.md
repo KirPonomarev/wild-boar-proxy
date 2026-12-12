@@ -15,7 +15,7 @@ report covers implementation and installation only.
 
 - goal: Use the active profile's default model, bind each external catalogue and preserve the approved handoff order.
 - branch: codex/current-codex-desktop-compat
-- head: 6280bbde with the installed application sources from a82ee18d.
+- head: 3e1e4726 with the base implementation in a82ee18d and reuse regression in 6280bbde.
 - touched files: Desktop Swift controls, workflow companion and web controls, workspace, providers, transport, credentials, ledger, packaging, tests, README and state schema.
 - tests run: Core, Custom stability, web suite, static layout, Swift routing, profile, workspace, package and isolated shell checks.
 - blocked risks: Desktop and browser interaction were denied. No physical button coverage, full first-party client parity or live multi-provider claim.
@@ -48,6 +48,15 @@ one fresh thread. Each step had a distinct receipt. The final package
 included subsequent Swift-only adjustments. The installed engine answered
 with both models offered by the separate profile, and provider discovery
 listed the configured model. No real UI action is inferred from these checks.
+
+A final review caught a case where an ordinary sentence starting with
+the product name changed the selected recipient. The corrected Swift
+parser keeps ordinary text on the selected tab. It still recognizes an
+explicit greeting or delegation command. All 69 targeted tests passed
+after this change, including the Swift parser on external and API-only
+tabs. The rebuilt package passed verification and isolated smoke. All 275
+installed files matched the corrected package and the profile pin was
+unchanged. Only the local panel server was restarted for this correction.
 
 ## Scope and Git
 
