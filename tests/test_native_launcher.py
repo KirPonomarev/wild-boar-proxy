@@ -147,6 +147,44 @@ class NativeStartTests(unittest.TestCase):
             with panel.controller_lease(root):
                 self.assertEqual(list(root.iterdir()),[])
 
+    def test_native_signed_window_required_and_update_never_opens(self):
+        desktop = Mock(opened=False)
+        launcher = panel.Launcher(self.client, desktop)
+        desktop.status.return_value = {"desktopState": "update", "desktopVersion": "26.1.40"}
+        self.assertEqual(launcher.handle({"action": "status"})["desktopState"], "update")
+        self.assertEqual(launcher.handle(self.request)["machine_error_code"], "WBP_DESKTOP_CHECK_REQUIRED")
+        verify = {"action": "verify_update", "revision": self.revision, "version": "26.1.40"}
+        self.assertEqual(launcher.handle(dict(verify, account="other"))["status"], "blocked")
+        desktop.update.assert_not_called()
+        desktop.status.return_value = {"desktopState": "ready", "desktopVersion": "26.1.40"}
+        desktop.update.return_value = {"status": "ok"}
+        self.assertEqual(launcher.handle(verify)["desktopState"], "ready")
+        desktop.update.assert_called_once_with("26.1.40")
+        desktop.launch.assert_not_called()
+        desktop.launch.return_value = {"status": "blocked", "machine_error_code": "WBP_DESKTOP_PROFILE",
+                                       "human_message": "Проверка не пройдена."}
+        self.assertEqual(launcher.handle(self.request)["machine_error_code"], "WBP_DESKTOP_PROFILE")
+        self.client.launch.assert_not_called()
+        def launch(*args):
+            desktop.opened = True
+            return {"status": "ok", "window": 72, "desktopState": "running", "desktopVersion": "26.1.40",
+                    "toolsConnected": False, "answers": 0}
+        desktop.launch.side_effect = launch
+        opened = launcher.handle(self.request)
+        self.assertEqual(opened["desktopPid"], 72)
+        self.assertFalse(opened["toolsConnected"])
+        self.assertEqual(launcher.handle({"action": "settings"})["status"], "blocked")
+        for mode in ("api_only", "chatgpt_only", "chatgpt_plus_api"):
+            self.assertEqual(launcher.handle(dict(self.request, mode=mode))["machine_error_code"], "WBP_CUSTOM_OPEN")
+        self.client.launch.assert_not_called()
+        desktop.launch.assert_called()
+        desktop.focus.return_value = {**launch(), "toolsConnected": True, "answers": 2}
+        status = launcher.handle({"action": "focus"})
+        self.assertTrue(status["toolsConnected"])
+        self.assertEqual(status["answers"], 2)
+        self.client.launch.assert_not_called()
+        self.client.focus.assert_not_called()
+
 
 class ControllerIntegrationTests(unittest.TestCase):
     def test_only_the_owned_workspace_can_receive_focus(self):

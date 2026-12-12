@@ -167,6 +167,62 @@ struct StartChecks {
             for item in [view.refresh, view.preferences, view.start] { hit(item) }
             for row in view.rows { hit(row.roleMenu) }
         }
+        var upgrade = config
+        upgrade["official"] = true
+        upgrade["desktopState"] = "update"
+        upgrade["desktopVersion"] = "26.1.40"
+        refresh(upgrade)
+        require(view.indicatorName(active: true).isEmpty)
+        require(view.verifyingUpdate && !view.ready && view.info.stringValue.contains("26.1.40"))
+        require(view.start.attributedTitle.string == "Проверить обновление")
+        select(1)
+        require(view.verifyingUpdate)
+        select(0)
+        click(view.start)
+        let proof = expect("verify_update")
+        require(proof.s("version") == "26.1.40" && proof.s("revision") == config.s("revision"))
+        require(proof.count == 3 && !view.start.isEnabled && !view.opened)
+        view.receive(["status": "blocked", "machine_error_code": "WBP_DESKTOP_UPDATE_BLOCKED",
+                      "human_message": "Запуск остановлен."])
+        require(!view.ready && !view.opened && packets.isEmpty && view.info.stringValue == "Запуск остановлен.")
+        click(view.refresh)
+        _ = expect("status")
+        view.explainWait()
+        require(view.info.stringValue.contains("macOS"))
+        view.receive(upgrade)
+        click(view.start)
+        _ = expect("verify_update")
+        upgrade["desktopState"] = "ready"
+        view.receive(upgrade)
+        require(packets.isEmpty && !view.opened && view.ready && view.info.stringValue.contains("проверена"))
+        require(view.start.attributedTitle.string == "Открыть Codex")
+        click(view.start)
+        _ = expect("open")
+        upgrade["desktopState"] = "running"
+        upgrade["opened"] = true
+        view.receive(upgrade)
+        require(!view.preferences.isEnabled && !view.mode.isEnabled && view.info.stringValue.contains("ожидают"))
+        require(view.indicatorName(active: false).isEmpty)
+        require(view.indicatorName(active: true) == "WBP · " + view.profile.stringValue)
+        require(view.start.attributedTitle.string == "Перейти в Codex")
+        click(view.start)
+        _ = expect("focus")
+        upgrade["toolsConnected"] = true
+        view.receive(upgrade)
+        require(view.info.stringValue.contains("подключены"))
+        upgrade["answers"] = 2
+        refresh(upgrade)
+        require(view.info.stringValue.contains("Ответов API · 2"))
+        upgrade["desktopState"] = "blocked"
+        upgrade["desktopMessage"] = "Сменился процесс."
+        refresh(upgrade)
+        require(!view.start.isEnabled && view.info.stringValue == "Сменился процесс.")
+        require(view.indicatorName(active: true).isEmpty)
+        upgrade["desktopState"] = "unknown"
+        upgrade["opened"] = false
+        refresh(upgrade)
+        require(!view.start.isEnabled && view.indicatorName(active: true).isEmpty)
+        view.launch()
         require(!window.isVisible && packets.isEmpty)
         let evidence: Packet = ["targets": hits, "controls": ids.sorted(), "launches": launches,
                                 "defaultStart": defaultStart, "visible": window.isVisible]

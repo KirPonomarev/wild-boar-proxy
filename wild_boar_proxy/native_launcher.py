@@ -42,8 +42,9 @@ def _invalid() -> dict:
 
 
 class Launcher:
-    def __init__(self, client: NativeClient):
+    def __init__(self, client: NativeClient, official=None):
         self.client = client
+        self.official = official
         self.presented = ""
 
     def _snapshot(self) -> dict:
@@ -71,12 +72,15 @@ class Launcher:
                 route = routes[actor["alias"]]
                 item.update(model=route["model"], transport=route["transport"], ready=route["ready"] is True)
             team.append(item)
+        desktop = self.official.status() if self.official is not None and self.client.process is None else {}
         return {
             "status": "ok", "machine_error_code": "OK", "revision": revision,
             "profile": binding.label, "plan": binding.plan, "actors": team,
-            "opened": self.client.process is not None, "apiReady": api_ready,
+            "opened": self.client.process is not None or bool(self.official and self.official.opened),
+            "official": self.official is not None, "apiReady": api_ready,
             "primaryReady": sum(a["primary"] for a in actors) == 1,
             "roles": [{"id": role, "title": titles[0]} for role, titles in ROLES.items()],
+            **desktop,
         }
 
     def handle(self, request: object) -> dict:
@@ -88,14 +92,30 @@ class Launcher:
                 snapshot = self._snapshot()
                 self.presented = snapshot["revision"]
                 return snapshot
+            if (isinstance(request, dict) and request.keys() == {"action", "revision", "version"}
+                    and request["action"] == "verify_update" and self.official is not None):
+                if (not self.presented or request["revision"] != self.presented
+                        or self.client._launch_snapshot()[3] != self.presented):
+                    self.presented = ""
+                    return _blocked("WBP_CUSTOM_LAUNCH_CHANGED", _CHANGED)
+                self.presented = ""
+                checked = self.official.update(request["version"])
+                if checked["status"] != "ok":
+                    return checked
+                snapshot = self._snapshot()
+                self.presented = snapshot["revision"]
+                return snapshot
             if request == {"action": "settings"}:
+                if self.official is not None and self.official.opened:
+                    return _blocked("WBP_DESKTOP_BUSY", "Закройте отдельное окно перед изменением подключений.")
                 result = self.client.launch("settings", {})
             elif request == {"action": "focus"}:
-                result = self.client.focus()
+                result = (self.official.focus() if self.official is not None and self.official.opened
+                          else self.client.focus())
             elif (isinstance(request, dict) and request.keys() == {"action", "mode", "revision", "roles"}
                   and request["action"] == "open" and request["mode"] in _MODES):
-                if self.client.process is not None:
-                    return _blocked("WBP_CUSTOM_OPEN", "Перейдите в уже открытое окно Codex Custom.")
+                if self.client.process is not None or (self.official is not None and self.official.opened):
+                    return _blocked("WBP_CUSTOM_OPEN", "Перейдите в окно, которое WBP уже открыл.")
                 if not self.presented or request["revision"] != self.presented:
                     return _blocked("WBP_CUSTOM_LAUNCH_CHANGED", _CHANGED)
                 current = self._snapshot()
@@ -112,10 +132,21 @@ class Launcher:
                     _options(addresses, request["roles"])
                 except ValueError:
                     return _invalid()
-                result = self.client.launch(mode, request["roles"], launch_revision=self.presented)
+                if self.official is not None and mode != "api_only":
+                    if current.get("desktopState") != "ready":
+                        return _blocked("WBP_DESKTOP_CHECK_REQUIRED",
+                                        current.get("desktopMessage") or "Сначала проверьте обновление Codex.")
+                    result = self.official.launch(mode, request["roles"], self.presented)
+                else:
+                    result = self.client.launch(mode, request["roles"], launch_revision=self.presented)
             else:
                 return _invalid()
             if result.get("status") == "ok" and type(result.get("window")) is int and result["window"] > 0:
+                if self.official is not None and self.official.opened and "toolsConnected" in result:
+                    return {"status": "ok", "machine_error_code": "OK", "opened": True,
+                            "desktopPid": result["window"], "toolsConnected": result["toolsConnected"],
+                            "desktopVersion": result["desktopVersion"], "desktopState": result["desktopState"],
+                            "answers": result["answers"]}
                 return {"status": "ok", "machine_error_code": "OK", "opened": True}
             code = result.get("machine_error_code")
             if code == "WBP_CUSTOM_LAUNCH_CHANGED":
@@ -152,11 +183,15 @@ def run(root: Path, companion, authorization: str, source: BinaryIO, sink: Binar
         lease_root=managed / "workflow-leases", live_dispatch_authorized=True,
     )
     client = NativeClient(companion, state)
+    from .official_desktop import OfficialDesktop
+    desktop = OfficialDesktop(client)
     try:
-        serve(Launcher(client), source, sink)
+        serve(Launcher(client, desktop), source, sink)
     finally:
         # A launcher crash must neither kill a draft nor allow a second controller
         # to take over an existing workspace. Retain the lease until Custom exits.
         if client.workspace_thread is not None:
             client.workspace_thread.join()
+        if desktop.watch is not None:
+            desktop.watch.join()
     return 0

@@ -240,7 +240,7 @@ final class Settings: Surface, NSTextFieldDelegate {
         let i = provider.indexOfSelectedItem
         return providers.indices.contains(i) ? providers[i] : [:]
     }
-    let heading = label("Настройки Codex Custom", 23, .semibold, .labelColor)
+    let heading = label("Настройки WBP", 23, .semibold, .labelColor)
     let back = Click("Готово", "settingsBack")
     let links = [Click("Участники", "participants", flat: true), Click("Провайдеры", "providers", flat: true),
                  Click("Аккаунты", "accounts", flat: true)]

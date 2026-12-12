@@ -60,6 +60,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var busy = ""
     private var closing = false
     var busyNow: Bool { !busy.isEmpty }
+    var windowName: String {
+        if setup.b("settingsOnly") { return "Настройки WBP" }
+        return setup.rows("actors").contains { $0.b("primary") } ? "Codex Custom" : "Участники API · WBP"
+    }
 
     init(_ packet: Packet) {
         setup = packet
@@ -208,11 +212,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
         let main = NSMenu()
-        menu.addItem(withTitle: "Codex Custom", action: nil, keyEquivalent: "").submenu = main
+        menu.addItem(withTitle: windowName, action: nil, keyEquivalent: "").submenu = main
         main.addItem(withTitle: "Настройки…", action: #selector(openPreferences), keyEquivalent: ",").target = self
         main.addItem(.separator())
         main.addItem(withTitle: "Закрыть окно", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        main.addItem(withTitle: "Завершить Codex Custom", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        main.addItem(withTitle: "Закрыть окно WBP", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let nav = NSMenu(title: "Файл")
         menu.addItem(withTitle: "Файл", action: nil, keyEquivalent: "").submenu = nav
         for (name, action, key) in [("Команды…", #selector(showCommands), "k"),
@@ -246,7 +250,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.isRestorable = false
         window.delegate = self
         window.isReleasedWhenClosed = false
-        window.title = "Codex Custom"
+        window.title = windowName
         window.contentMinSize = NSSize(width: 976, height: 628)
         window.center()
         if setup.b("settingsOnly") {

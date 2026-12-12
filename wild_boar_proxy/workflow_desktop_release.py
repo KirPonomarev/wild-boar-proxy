@@ -102,6 +102,10 @@ def main(argv: list[str]) -> int:
             companion = load_workflow_companion(root)
             if companion is not None:
                 companion.custom = True
+        except PermissionError:
+            if native:
+                raise
+            companion = None
         except (OSError, ValueError):
             print("Workflow companion binding is unavailable. The API workflow panel remains available.", file=sys.stderr)
             companion = None
@@ -123,6 +127,12 @@ def main(argv: list[str]) -> int:
     except BlockingIOError:
         print("Another WBP controller already owns this deployment.", file=sys.stderr)
         return 3
+    except PermissionError:
+        if native:
+            print("The dedicated storage is not accessible to WBP.", file=sys.stderr)
+            return 4
+        print("Desktop storage unavailable.", file=sys.stderr)
+        return 2
     except (OSError, ValueError) as exc:
         print(f"Workflow desktop could not start: {exc}", file=sys.stderr)
         return 2

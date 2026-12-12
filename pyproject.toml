@@ -19,6 +19,8 @@ include = ["wild_boar_proxy*"]
 
 [tool.setuptools.package-data]
 wild_boar_proxy = [
+  "desktop_panel.html",
+  "desktop_skills/wbp/SKILL.md",
   "web_design_ui/*.html",
   "web_design_ui/*.md",
   "web_design_ui/styles/*.css",

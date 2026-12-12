@@ -51,7 +51,7 @@ def build_helper(artifact: Path, version: str) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps({
         "CFBundleIdentifier": CLIENT_ID, "CFBundleExecutable": target.name,
-        "CFBundleName": "Codex Custom", "CFBundlePackageType": "APPL",
+        "CFBundleName": "WBP", "CFBundleDisplayName": "WBP · Настройки и API", "CFBundlePackageType": "APPL",
         "CFBundleVersion": version, "CFBundleShortVersionString": version,
         "NSHighResolutionCapable": True, "NSPrincipalClass": "NSApplication",
         "NSQuitAlwaysKeepsWindows": False,

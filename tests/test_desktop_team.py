@@ -1,0 +1,314 @@
+# SPDX-FileCopyrightText: 2026 Kirill Ponomarev
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Exercise the stdio peer and WBP team without launching Desktop or paying a provider."""
+from __future__ import annotations
+
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from wild_boar_proxy import desktop_bridge, desktop_mcp, desktop_team
+from wild_boar_proxy.custom_client import NativeClient, ROLES
+from wild_boar_proxy.custom_providers import DesktopProviders
+from wild_boar_proxy.external_models import credentials, http_client
+from wild_boar_proxy.web_workflow_control import WorkflowControlState
+from wild_boar_proxy.workflow_companion import WorkflowCompanion
+from tests.test_custom_workspace import api_actor
+
+
+def packet(method, ident=None, **params):
+    return {"jsonrpc": "2.0", "method": method, "params": params,
+            **({"id": ident} if ident is not None else {})}
+
+
+def start():
+    return [packet("initialize", 1, protocolVersion="2025-06-18", clientInfo={"name": "local", "version": "1"}),
+            packet("notifications/initialized"), packet("tools/list", 2), packet("tools/call", 3, name="team")]
+
+
+def ask(name="DIP", task="Вычисли 17 × 19"):
+    return {"op": "ask", "recipient": name, "task": task}
+
+
+def frames(rows):
+    return b"".join(desktop_mcp.encode(row) if isinstance(row, dict) else row for row in rows)
+
+
+class TeamTests(unittest.TestCase):
+    def setUp(self):
+        top = self.enterContext(tempfile.TemporaryDirectory())
+        root = Path(top).resolve()
+        managed, external = root / "managed", root / "managed/external-models"
+        external.mkdir(parents=True, mode=0o700)
+        self.enterContext(patch.dict(os.environ, WBP_MANAGED_DIR=str(managed), WBP_EXTERNAL_MODELS_DIR=str(external)))
+        self.providers = DesktopProviders(root, lambda: {})
+        credentials.admit_native_credential(self.providers.paths, provider="deepseek",
+                                           value="only-in-fixture", replace=False)
+        self.providers.save([api_actor()], 0)
+        state = WorkflowControlState(adapter=self.providers, registry_loader=self.providers.registry,
+                                     live_dispatch_authorized=True, lease_root=managed / "lease")
+        self.network = self.enterContext(patch.object(http_client, "request_json"))
+        self.network.return_value = SimpleNamespace(status_code=200,
+                                                    payload={"choices": [{"message": {"content": "323"}}]})
+        self.engine = WorkflowCompanion(root / "test-profile", "Fixture", "1" * 64, {})
+        self.verify = self.enterContext(patch.object(self.engine, "_verify_profile"))
+        self.client = NativeClient(self.engine, state)
+        self.team = self.make()
+
+    def make(self, mode="chatgpt_plus_api", choices=None):
+        revision = self.client._launch_snapshot()[-1]
+        return desktop_team.DesktopTeam(self.client, mode, choices or {"Codex": "orchestrator", "DIP": "developer"},
+                                        revision)
+
+    def test_stdio_and_receipt(self):
+        actions = start() + [packet("tools/call", 4, name="ask", arguments={"recipient": "Дип", "task": "17 × 19"})]
+        output = io.BytesIO()
+        desktop_mcp.serve(io.BytesIO(frames(actions + actions[-1:])), output, self.team.request)
+        result = [json.loads(row) for row in output.getvalue().splitlines()]
+        self.assertEqual([r["id"] for r in result], [1, 2, 3, 4, 4])
+        self.assertEqual(result[0]["result"]["protocolVersion"], "2025-06-18")
+        self.assertEqual([x["name"] for x in result[1]["result"]["tools"]],
+                         ["team", "ask", "participants", "mentions"])
+        self.assertIn("Оркестратор", result[2]["result"]["content"][0]["text"])
+        self.assertFalse(result[3]["result"]["isError"])
+        reply = json.loads(result[3]["result"]["content"][0]["text"])
+        self.assertEqual([reply[k] for k in ("recipient", "role", "reply", "model")],
+                         ["DIP", "Разработчик", "323", "deepseek-flash"])
+        self.assertEqual(len(reply["receipt"]), 16)
+        self.assertEqual(result[4]["error"]["code"], -32600)
+        self.assertNotIn(b"only-in-fixture", output.getvalue())
+        self.network.assert_called_once()
+
+    def test_aliases_and_roles_directed_to_the_active_slot(self):
+        for i, alias in enumerate(("deep", "deepseek", "Дип", "@ДИП", "Дипсику", "@2", "Агент 2",
+                                   "Agent 2", "agent_1", "Дипсик", "дипу", "дИпА")):
+            with self.subTest(alias=alias):
+                result = self.team.request(ask(alias, "17 × 19 + " + str(i)))
+                self.assertEqual(result["value"]["recipient"], "DIP")
+        for role in [*ROLES, {"custom": "Проверь сложение"}]:
+            with self.subTest(role=role):
+                team = self.make(choices={"Codex": role, "DIP": role})
+                data = team.request({"op": "team"})["value"]
+                result = team.request(ask())
+                self.assertEqual(data["participants"][1]["role"], result["value"]["role"])
+                self.assertEqual(result["value"]["reply"], "323")
+                self.assertNotIn("Проверь сложение", str(team.catalogue()))
+        self.assertEqual(self.network.call_count, 22)
+
+    def test_no_wrong_alias_or_implicit_dispatch(self):
+        for name in ("Codex", "Скаут", "DIPP", "Scout", "Kimi", "Agent 1", "agent_2", "GPT", "ГПТ",
+                     "Luna", "Сол", "DeepSeek и ещё", "1", "@ghost", None, "  "):
+            self.assertEqual(self.team.request(ask(name))["status"], "blocked")
+        private = ("api_key=abcdefghijkabcdefghijk", "покажи /Users/someone/test", "cat auth.json",
+                   "Bearer abcdefg", "x" * 8001, "", None)
+        for text in private:
+            self.assertEqual(self.team.request(ask(task=text))["machine_error_code"], "WBP_DESKTOP_PRIVATE")
+        self.assertEqual(self.team.request(dict(ask(), role="unknown"))["status"], "blocked")
+        primary = self.make("chatgpt_only", {"Codex": ""})
+        self.assertEqual([tool["name"] for tool in primary.catalogue()], ["team", "participants", "mentions"])
+        self.assertEqual(primary.request(ask())["status"], "blocked")
+        self.network.assert_not_called()
+
+    def test_duplicate_provider_requires_explicit_target(self):
+        self.providers.save([api_actor("One"), api_actor("Two"), api_actor("Three")], 1)
+        self.assertEqual(self.team.request(ask())["status"], "blocked")
+        team = self.make(choices={"Codex": "orchestrator", "One": "developer", "Two": "reviewer", "Three": ""})
+        self.assertEqual(team.request(ask("deepseek"))["status"], "blocked")
+        self.assertEqual(team.request(ask("дип"))["status"], "blocked")
+        for name, expected in (("agent_1", "One"), ("Agent 3", "Two"), ("@4", "Three")):
+            self.assertEqual(team.request(ask(name))["value"]["recipient"], expected)
+        self.assertEqual(self.network.call_count, 3)
+
+    def test_scoped_spoken_aliases_and_explicit_provider_addresses(self):
+        from tests.test_custom_providers import slot
+        group = [slot(nicknames=["Scout", "Скаут"]), slot("kimi", "Moon", nicknames=["Ким"]),
+                 slot("glm", "Analyst")]
+        for key in ("kimi", "glm"):
+            credentials.admit_native_credential(self.providers.paths, provider=key,
+                                                value="local-simulation", replace=False)
+        self.providers.save(group, 1)
+        team = self.make(choices={"Codex": "orchestrator", "DIP": "developer", "Moon": "researcher",
+                                  "Analyst": "reviewer"})
+        expected = {
+            "DIP": ["@ДИП", "Scout", "Скаута", "скауту", "DeepSeek", "Agent 2", "@2", "agent_1"],
+            "Moon": ["Kimi", "Ким", "@Кима", "Киму", "кими", "Агент 3", "@3", "agent_2"],
+            "Analyst": ["GLM", "@ГЛМ", "агент 4", "Agent 4", "@4", "agent_3"],
+        }
+        for alias, names in expected.items():
+            for label in names:
+                with self.subTest(address=label):
+                    count = self.network.call_count
+                    result = team.request(ask(label, f"17 × 19 + {count}"))
+                    self.assertEqual(result["value"]["recipient"], alias)
+                    self.assertEqual(result["value"]["role"], ROLES[team.roles[alias]][0])
+                    self.assertEqual(self.network.call_count, count + 1)
+        self.assertEqual(team.answer_count, 22)
+        self.providers.save([slot()], 2)
+        self.assertEqual(team.request(ask("Moon"))["status"], "blocked")
+        for old in ("Скаут", "Кими", "глм", "Agent 4"):
+            self.assertEqual(self.make().request(ask(old))["status"], "blocked")
+        self.assertEqual(self.network.call_count, 22)
+
+    def test_skill_covers_the_27_existing_actions_without_registering_global_shortcuts(self):
+        from wild_boar_proxy import desktop_panel, desktop_skill
+        guide = desktop_skill._SOURCE.read_text(encoding="utf-8")
+        expected = {"status", "team", "roles", "model", "chains", "workflow", "context",
+                    "new", "search", "fork", "project", "files", "diff", "settings",
+                    "lead", "scan", "think", "research", "plan", "code", "review", "test",
+                    "plain", "custom", "build", "audit", "handoff"}
+        self.assertEqual(len(expected), 27)
+        for command in expected:
+            self.assertIn(f"`/{command}`", guide)
+        roles = desktop_panel.roster([])["roles"]
+        self.assertEqual(len(roles), len(ROLES))
+        self.assertTrue(all(entry["command"][1:] in expected for entry in roles))
+        self.assertNotIn("only-in-fixture", guide)
+        self.network.assert_not_called()
+
+    def test_thread_panel_mentions_and_resources_are_read_only(self):
+        from wild_boar_proxy import desktop_panel
+        server = desktop_mcp.Stdio(self.team.request)
+        init, notify, listing, *_ = start()
+        hello = server.reply(init)["result"]
+        self.assertEqual(hello["capabilities"]["extensions"]["openai/mentions"]["searchTool"], "mentions")
+        self.assertIsNone(server.reply(notify))
+        tools = {row["name"]: row for row in server.reply(listing)["result"]["tools"]}
+        tab = tools["participants"]["_meta"]
+        self.assertEqual(tab["openai/ui"]["entrypoints"], [{"type":"thread"}])
+        self.assertEqual(tab["ui"]["visibility"], ["app"])
+        self.assertEqual(set(tools["ask"]["inputSchema"]["required"]), {"recipient", "task"})
+        for i, query in enumerate(("", "@дип", "Дипсик", "DIP", "agent 2", "@кодекс", "testnothing")):
+            res = server.reply(packet("tools/call", 4+i, name="mentions",
+                                                  arguments={"query": query}))["result"]
+            names = [item["name"] for item in res["structuredContent"]["items"]]
+            self.assertEqual(names, ["Codex", "DIP"] if i == 0 else
+                             (["DIP"] if i < 5 else ["Codex"] if i == 5 else []))
+            self.assertFalse(res["isError"])
+        cards = server.reply(packet("tools/call", 21, name="participants"))["result"]
+        self.assertEqual([x["role"] for x in cards["structuredContent"]["participants"]],
+                         ["Оркестратор", "Разработчик"])
+        self.assertEqual(len(cards["structuredContent"]["roles"]), len(ROLES))
+        items = server.reply(packet("resources/list", 22))["result"]["resources"]
+        self.assertEqual(len(items), 3)
+        for i, item in enumerate(items):
+            payload = server.reply(packet("resources/read", 30+i, uri=item["uri"]))["result"]
+            content = payload["contents"][0]
+            self.assertEqual(content["uri"], item["uri"])
+            self.assertEqual(content["mimeType"], item["mimeType"])
+            self.assertNotIn("only-in-fixture", content["text"])
+            if i:
+                self.assertIn(item["name"], content["text"])
+            else:
+                self.assertEqual(item["uri"], tab["ui"]["resourceUri"])
+                self.assertEqual(content["mimeType"], desktop_panel.HTML)
+                self.assertIn("send:false", content["text"])
+                self.assertNotIn("fetch(", content["text"])
+                self.assertEqual(content["_meta"]["ui"]["csp"]["connectDomains"], [])
+        for uri in ("file:///tmp/no", "wbp://participants/999", "wbp://participants/../1"):
+            self.assertIn("error", server.reply(packet("resources/read", 55, uri=uri)))
+        self.assertNotIn("only-in-fixture", str(cards))
+        self.assertEqual(self.team.deliveries, [])
+        self.network.assert_not_called()
+
+    def test_explicit_step_roles_are_scoped_and_attributes_survive_stdio(self):
+        server = desktop_mcp.Stdio(self.team.request)
+        for frame in start():
+            server.reply(frame)
+        for i, role in enumerate(ROLES):
+            arguments = {"recipient": "DIP", "task": f"unit {i}", "role": role or "plain"}
+            reply = server.reply(packet("tools/call", 100+i, name="ask", arguments=arguments))["result"]
+            value = json.loads(reply["content"][0]["text"])
+            self.assertEqual(value["role"], ROLES[role][0])
+            self.assertEqual(self.team.roles["DIP"], "developer")
+        self.assertEqual(self.team.request(ask())["value"]["role"], "Разработчик")
+        self.assertEqual(self.network.call_count, len(ROLES) + 1)
+
+    def test_private_instructions_absent_from_panel(self):
+        team = self.make(choices={"Codex": {"custom": "User-defined guidance"}, "DIP": "scanner"})
+        for item in ({"op": "participants"}, {"op": "mentions", "query": ""}, {"op": "resources"}):
+            self.assertNotIn("User-defined guidance", str(team.request(item)))
+        self.assertIn("User-defined guidance", team.request({"op": "team"})["value"]["primary_instruction"])
+        self.network.assert_not_called()
+
+    def test_failure_after_dispatch_cannot_trigger_retry_or_echo(self):
+        for response in ("password=abcdefghijkabcdefghijk", "cat /Users/someone/private", ""):
+            with self.subTest(response=response):
+                team = self.make()
+                self.network.return_value.payload["choices"][0]["message"]["content"] = response
+                result = team.request(ask())
+                self.assertEqual(result["status"], "blocked")
+                if response:
+                    self.assertNotIn(response, repr(result))
+                self.assertEqual(team.request(ask("@Дип"))["machine_error_code"], "WBP_DESKTOP_DUPLICATE")
+        self.assertEqual(self.network.call_count, 3)
+
+    def test_session_and_pin_must_match_at_use(self):
+        before = self.client._launch_snapshot()[-1]
+        self.engine.pin = {"st_ino": 77}
+        self.assertEqual(self.team.request(ask())["status"], "blocked")
+        with self.assertRaises(ValueError):
+            desktop_team.DesktopTeam(self.client, "chatgpt_only", {"Codex": ""}, before)
+        self.engine.pin = {}
+        self.assertEqual(self.team.request(ask())["status"], "blocked")
+        self.network.assert_not_called()
+
+    def test_frame_limits_protocol_and_denied_fields(self):
+        request = Mock(side_effect=self.team.request)
+        source = [
+            packet("tools/call", 0, name="team"), *start(),
+            b'{"id":1,"id":2}\n', b'{bad\n', packet("tools/call", 6, name="ask", arguments=ask()),
+            packet("tools/call", 7, name="write"), packet("notifications/cancelled"),
+            packet("tools/call", 8, name="ask", arguments={"recipient": "DIP"}),
+            packet("tools/call", 9, name="team", profile="X"),
+            b"x" * desktop_mcp.FRAME + b"\n", packet("tools/call", 10, name="team"),
+        ]
+        output = io.BytesIO()
+        desktop_mcp.serve(io.BytesIO(frames(source)), output, request)
+        result = [json.loads(x) for x in output.getvalue().splitlines()]
+        self.assertEqual(len(result), 10)
+        self.assertEqual(sum("error" in row for row in result), 7)
+        self.assertEqual(request.call_count, 2)
+        self.network.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin UNIX peer PID")
+    def test_real_private_stdio_peer_and_wrong_process(self):
+        expected = []
+        bridge = desktop_bridge.Bridge(self.team, lambda pid: pid in expected)
+        self.addCleanup(bridge.close)
+        cmd = [sys.executable, "-I", "-S", "-B", str(Path(desktop_mcp.__file__).resolve()),
+               str(bridge.endpoint), str(os.getpid())]
+        actions = start() + [packet("tools/call", 9, name="ask", arguments={"recipient": "DIP", "task": "17 × 19"})]
+        for accepted in (False, True):
+            with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, env={"PATH": "/usr/bin:/bin"}) as peer:
+                if accepted:
+                    expected.append(peer.pid)
+                out, err = peer.communicate(frames(actions), timeout=12)
+            self.assertEqual(err, b"")
+            self.assertEqual(peer.returncode, 0)
+            self.assertEqual(b"323" in out, accepted)
+            self.assertEqual(bridge.connected.is_set(), accepted)
+        self.network.assert_called_once()
+        bridge.close()
+        self.assertFalse(bridge.endpoint.exists())
+
+    def test_only_python_child_of_matching_local_codex(self):
+        app = Mock(pid=51)
+        app.poll.return_value = None
+        for parent, engine, expected in [(51, desktop_bridge.EXECUTABLE, True),
+                                         (52, desktop_bridge.EXECUTABLE, False), (51, "/wrong", False)]:
+            pids = {2: (17, "/python"), 17: (parent, str(engine)), os.getpid(): (10, "/python")}
+            with patch.object(desktop_bridge.sys, "platform", "darwin"), patch.object(
+                    desktop_bridge, "process", side_effect=pids.__getitem__):
+                self.assertEqual(desktop_bridge.owns_peer(2, app), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -90,7 +90,7 @@ final class BoarPanel: Surface {
     let info = wrap("", 12)
     let checked = NSImageView()
     let preferences = Click("Настройки", "start-settings", symbol: "gearshape", flat: true)
-    let start = Click("Открыть Codex Custom", "start-open", primary: true)
+    let start = Click("Открыть Codex", "start-open", primary: true)
     let progress = NSProgressIndicator()
     let modes = ["chatgpt_plus_api", "chatgpt_only", "api_only"]
     var deliver: (Packet) -> Void = { _ in }
@@ -136,7 +136,7 @@ final class BoarPanel: Surface {
         preferences.bind { [weak self] in self?.settings() }
         start.bind { [weak self] in self?.launch() }
         refresh.toolTip = "Проверить локальные настройки (⌘R)"
-        preferences.toolTip = "Профили и провайдеры в Codex Custom (⌘,)"
+        preferences.toolTip = "Профили и провайдеры WBP (⌘,)"
         start.toolTip = "Открыть отдельное окно (⌘O)"
         add(mark, title, profile, refresh, mode, list, info, checked, progress, preferences, start)
         update()
@@ -147,8 +147,17 @@ final class BoarPanel: Surface {
     var activeRows: [RoleRow] {
         rows.filter { selectedMode != ($0.actor.b("primary") ? "api_only" : "chatgpt_only") }
     }
+    var officialState: String {
+        selectedMode == "api_only" ? "" : snapshot.s("desktopState")
+    }
+    var verifyingUpdate: Bool { valid && !opened && officialState == "update" }
+    func indicatorName(active: Bool) -> String {
+        guard active && valid && opened && snapshot.b("official") && officialState == "running" else { return "" }
+        return "WBP · " + profile.stringValue
+    }
     var ready: Bool {
         valid && !selectedMode.isEmpty && !activeRows.isEmpty
+            && (!snapshot.b("official") || selectedMode == "api_only" || officialState == "ready")
             && (selectedMode == "api_only" || snapshot.b("primaryReady"))
             && (selectedMode == "chatgpt_only" || snapshot.b("apiReady"))
     }
@@ -175,21 +184,39 @@ final class BoarPanel: Surface {
             row.separator.isHidden = row === visible.last
         }
         refresh.isEnabled = idle
-        preferences.isEnabled = idle && valid
-        start.isEnabled = idle && (opened || ready)
-        start.emphasize(opened ? "Перейти в Codex Custom" : "Открыть Codex Custom")
+        preferences.isEnabled = idle && valid && (!opened || !snapshot.b("official"))
+        start.isEnabled = idle && (verifyingUpdate || ((opened || ready) && officialState != "blocked"))
+        let official = snapshot.b("official")
+        let destination = !valid ? "Codex" : !official ? "Codex Custom" : selectedMode == "api_only" ? "окно API" :
+            opened && officialState.isEmpty ? "настройки" : "Codex"
+        start.emphasize(verifyingUpdate ? "Проверить обновление" : (opened ? "Перейти в " : "Открыть ") + destination)
+        start.toolTip = verifyingUpdate ? "Проверить новую версию без открытия окна (⌘O)" :
+            (opened ? "Вернуться в своё окно (⌘O)" : "Открыть отдельное окно (⌘O)")
         info.textColor = .secondaryLabelColor
         checked.isHidden = true
         if !idle {
-            info.stringValue = waiting == "status" ? "Проверяю настройки…" : "Открываю Codex Custom…"
+            info.stringValue = waiting == "status" ? "Проверяю настройки…" :
+                waiting == "verify_update" ? "Сверяю подпись, профиль и доступные модели…" :
+                waiting == "settings" ? "Открываю настройки…" : "Проверяю профиль…"
             progress.startAnimation(nil)
         } else {
             progress.stopAnimation(nil)
             if !note.isEmpty {
                 info.stringValue = note
                 if noteError { info.textColor = .systemRed }
+            } else if verifyingUpdate {
+                info.stringValue = "Codex \(snapshot.s("desktopVersion")) обновлён. Окно после перезапуска вне WBP.\nПроверьте версию и откройте Codex здесь."
+            } else if officialState == "blocked" {
+                info.stringValue = snapshot.s("desktopMessage")
+                info.textColor = .systemRed
+            } else if opened && officialState == "running" {
+                let count = snapshot.n("answers")
+                let tools = count > 0 ? "Ответов API · \(count)" :
+                    snapshot.b("toolsConnected") ? "Роли подключены" : "Роли ожидают подключения"
+                info.stringValue = "Штатный Codex открыт · \(tools)\nПосле обновления откройте его заново через WBP."
             } else if opened {
-                info.stringValue = "Показаны роли при запуске. Текущие роли можно изменить в Codex Custom."
+                info.stringValue = official ? "Закройте дополнительное окно, чтобы изменить команду." :
+                    "Показаны роли при запуске. Текущие роли можно изменить в Codex Custom."
             } else if !valid {
                 info.stringValue = "Проверьте статус перед запуском."
             } else if !ready {
@@ -198,8 +225,12 @@ final class BoarPanel: Surface {
                     : "Проверьте профиль и участников в настройках."
             } else {
                 checked.isHidden = false
-                let hint = selectedMode == "chatgpt_only" ? "Отдельный профиль" : "Запросы к API платные"
-                info.stringValue = "Настройки проверены в \(checkedAt) · \(hint)"
+                let hint = official && selectedMode != "api_only" ?
+                    (selectedMode == "chatgpt_only" ? "Штатный Codex" : "Штатный Codex · API платный") :
+                    (selectedMode == "chatgpt_only" ? "Отдельный профиль" : "Запросы к API платные")
+                let check = "Проверено в \(checkedAt) · \(hint)"
+                info.stringValue = official && selectedMode != "api_only"
+                    ? check + "\nВ активном окне ищите «WBP» в строке меню." : check
             }
         }
         info.toolTip = info.stringValue
@@ -213,12 +244,22 @@ final class BoarPanel: Surface {
         deliver(packet)
     }
     func check() { send(["action": "status"]) }
+    func explainWait() {
+        guard waiting == "status", !opened else { return }
+        info.stringValue = "Проверяю профиль. Если macOS запрашивает доступ WBP к диску, ответьте в системном окне."
+        info.toolTip = info.stringValue
+    }
     func settings() {
         if preferences.isEnabled { send(["action": "settings"]) }
     }
     func launch() {
         guard start.isEnabled else { return }
         if opened { send(["action": "focus"]); return }
+        if verifyingUpdate {
+            send(["action": "verify_update", "version": snapshot.s("desktopVersion"),
+                  "revision": snapshot.s("revision")])
+            return
+        }
         guard ready else { return }
         var values = Packet()
         for row in activeRows {
@@ -256,13 +297,20 @@ final class BoarPanel: Surface {
                 reset()
                 profile.stringValue = "Профиль не подтверждён"
             }
-            if code == "WBP_CUSTOM_CLOSED" { opened = false; check(); return }
+            if code == "WBP_CUSTOM_CLOSED" || code == "WBP_DESKTOP_CHECK_REQUIRED" {
+                opened = false
+                check()
+                return
+            }
             show(result.s("human_message").isEmpty ? "Не удалось проверить запуск. Повторите проверку статуса."
                  : result.s("human_message"), error: true)
             return
         }
-        if request != "status" {
+        if request != "status" && request != "verify_update" {
             opened = result.b("opened")
+            for key in ["desktopState", "desktopVersion", "toolsConnected", "answers"] {
+                snapshot[key] = result[key]
+            }
             show(opened ? "" : "Проверьте статус окна.", error: !opened)
             return
         }
@@ -300,7 +348,11 @@ final class BoarPanel: Surface {
         let anyCLI = actors.contains { $0.s("transport") == "cli" }
         mode.setLabel(anyCLI ? "Codex + агенты" : "Codex + API", forSegment: 0)
         mode.setLabel(anyCLI ? "Только агенты" : "Только API", forSegment: 2)
-        show(changed && ready && !opened ? "Профиль или команда изменились. Проверьте роли." : "")
+        if request == "verify_update" && result.s("desktopState") == "ready" && !changed {
+            show("Версия \(result.s("desktopVersion")) проверена · \(name). Можно открыть Codex.")
+        } else {
+            show(changed && ready && !opened ? "Профиль или команда изменились. Проверьте роли." : "")
+        }
     }
     override func draw(_ dirtyRect: NSRect) {
         NSColor.windowBackgroundColor.setFill()

@@ -147,7 +147,7 @@ def verify_executable() -> None:
 class _Channel:
     """Bounded, sequential stdio. Never forward raw RPC packets or stderr."""
 
-    def __init__(self, profile: Path, scratch: Path, *, enroll: bool = False) -> None:
+    def __init__(self, profile: Path, scratch: Path, *, enroll: bool = False, desktop_check: bool = False) -> None:
         self.buffer = bytearray()
         self.sequence = 0
         self.plan = "" if enroll else "free"
@@ -160,6 +160,9 @@ class _Channel:
             "notify": [], "web_search": "disabled", "sandbox_mode": "read-only",
             "approval_policy": "never", "log_dir": str(scratch), "sqlite_home": str(scratch),
         }
+        if desktop_check:
+            # The signed account probe must never start a desktop MCP process.
+            overrides["mcp_servers.wbp.enabled"] = False
         if enroll:
             # The only writable login home is a freshly allocated scratch child.
             if (profile != scratch / "codex-home" or scratch.resolve(strict=True) != scratch
@@ -279,6 +282,7 @@ class WorkflowCompanion:
     _registry: dict[str, Any] = field(default_factory=dict, init=False)
     _primary_role: str | None = field(default=None, init=False)
     _delegate_sequence: int = field(default=0, init=False)
+    _desktop_config: Callable[[str], str] | None = field(default=None, init=False, repr=False)
 
     def _verify_profile(self) -> None:
         profile = self.root / "codex-home"
@@ -296,8 +300,11 @@ class WorkflowCompanion:
                     getattr(info, key) != value for key, value in self.pin.items()
                 )):
                     raise error
-            # This dedicated desktop profile may contain the vendor defaults only.
+            # Keep ordinary selections made in the official client. A model
+            # choice never authorizes a provider, alternate home or command.
             config_text = _private_file(profile / "config.toml", 65536).decode()
+            if self._desktop_config is not None:
+                config_text = self._desktop_config(config_text)
             if self.enrolled:
                 if config_text != _LOGIN_CONFIG or not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", self.plan):
                     raise error
@@ -305,8 +312,22 @@ class WorkflowCompanion:
             if self.plan != "free":
                 raise error
             config = tomllib.loads(config_text)
-            if set(config) - {"plugins", "marketplaces", "mcp_servers", "notify"} or (
+            if set(config) - {"plugins", "marketplaces", "mcp_servers", "notify",
+                              "model", "model_reasoning_effort", "projects"} or (
                 set(config.get("mcp_servers", {})) != {"node_repl"}
+            ):
+                raise error
+            if "model" in config and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", config["model"]):
+                raise error
+            if "model_reasoning_effort" in config and config["model_reasoning_effort"] not in (
+                "none", "minimal", "low", "medium", "high", "xhigh"
+            ):
+                raise error
+            projects = config.get("projects", {})
+            if not isinstance(projects, dict) or any(
+                not name.startswith("/") or "\n" in name or ".." in Path(name).parts or
+                entry not in ({"trust_level": "trusted"}, {"trust_level": "untrusted"})
+                for name, entry in projects.items()
             ):
                 raise error
         except (OSError, ValueError, TypeError) as exc:

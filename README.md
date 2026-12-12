@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-build is **0.7.0**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.8.0**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -111,6 +111,80 @@ completed evidence.
 ## Local development quick start
 
 ### Local desktop build and rollback
+
+**0.8.0 · Dedicated first-party window on macOS.** Use this candidate only
+with the already approved separate desktop login on this Mac. The official
+client supplies its interface, model selector, reasoning controls, project
+tools, conversations and account limits. WBP owns the launcher, connection
+settings and team tools. The desktop and the primary app share one vendor
+installation. The profile separation runs under the same macOS user and
+provides no OS-level isolation from other files or applications.
+
+1. Open **Wild Boar Proxy** in Applications. Check the dedicated profile
+   under the title and press **Проверить статус**. If the deployment is
+   on a removable drive, macOS may ask for access to that drive. A pending
+   permission, missing approval, unknown identity or occupied profile blocks
+   launch. Leave the primary app and its login alone.
+2. Select **Codex + API** or **Только Codex** and the roles for this run.
+   **Открыть Codex** starts the installed signed executable with a separate
+   window directory, home, Codex home, file-based login and pinned workspace.
+   WBP checks the signed engine's account and plan first. No model is forced.
+   **Перейти в Codex** addresses only the verified child. With that process
+   in front, look for **WBP ·** and the profile name in the macOS menu bar.
+   Check the account in the window before sending anything. Identical Dock
+   icons alone cannot identify the account. If in doubt, stop and check WBP.
+3. Use **Команда WBP** in the thread panel if the host offers the extension.
+   Pick an actor, role or handoff. **Вставить в чат** requests an unsent
+   draft in this thread. When draft insertion is unavailable, copy the text.
+   The host controls tab and mention availability. The profile-local
+   `$wbp` skill and the MCP `team` tool also describe the current team.
+   Try `$wbp /roles`, `Дип, сколько будет 17 × 19?` or
+   `Кодекс, попроси Дипа посчитать 17 × 19 и проверь ответ.`
+4. For a paid step, review the recipient and bounded task before approving
+   `ask`. An external response comes back as tool output in the Codex thread.
+   The active model interprets natural-language requests and produces the
+   visible answer. WBP checks the exact recipient, configured route and
+   provider receipt. Each call reaches at most one participant. Ambiguous
+   names fail closed. No automatic provider fallback is enabled. The WBP
+   controller exposes no key or history field to this tool. Review the
+   outgoing text yourself. The launcher reports confirmed delivery counts.
+5. **Настройки** opens the bundled WBP settings helper. **Только API**
+   opens the separate API workspace. Neither is the first-party client.
+   A failed official launch never switches to either helper. Quit the
+   dedicated client before changing the team, updating or quitting WBP.
+
+#### Updating Codex and returning to the dedicated window
+
+The vendor updater changes the shared application. A window it opens on
+restart is outside WBP ownership and **can be the primary client**. Do
+not send tasks or accept project trust there on behalf of the dedicated
+profile. Return to WBP and press **Проверить статус** (⌘R).
+
+**Проверить обновление** checks a signed forward build against the last
+approved application and the same dedicated profile, account, plan,
+workspace and available models. The check starts no GUI or chat turn.
+It preserves the last WBP approval in `desktop-profile-previous.json` and
+updates only WBP's `desktop-profile-approval.json` after successful reproof.
+Press **Открыть Codex** separately. If the runtime framework changed,
+the signature is unknown, the account changed, or a conflicting process
+holds the profile, launch stays blocked. Never reset a lock, copy a login,
+or create an approval by hand. WBP leaves the installed app and its
+updater unchanged.
+
+WBP adds a scoped configuration block and its own temporary skill to the
+dedicated profile during a launch. It removes its exact additions on normal
+exit, preserving native model and project choices. A pre-existing skill or
+an unexpected change to WBP-owned content blocks reuse. If a crash leaves
+these files behind, preserve the profile for review. Closing a window may
+leave the process running.
+
+#### Earlier local workspace and API helper
+
+The following instructions describe the 0.7.0 AppKit workspace and controls
+still used by the WBP API and settings helper. The first-party window above
+has its own controls and history. AppKit shortcuts, tabs and file handling
+apply only to the earlier workspace. A newly enrolled helper profile does
+not receive permission to launch the first-party client.
 
 Open **Wild Boar Proxy** in Applications. The 0.7.0 macOS app shows a
 native start window with the boar mark, separate profile and team. All
@@ -338,6 +412,8 @@ on synthetic files, including conflicting providers, malformed TOML,
 concurrent edits and link substitution. This is an offline rehearsal only.
 It grants no access to the regular account or permission to launch it.
 
+### Building and restoring a local version
+
 Local macOS builds require the Swift compiler and codesign. The nested
 client is ad hoc signed with App Sandbox enabled.
 
@@ -361,6 +437,13 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+To roll back 0.8.0, finish any work in the dedicated window, quit that
+instance, and check that WBP sees it close. Quit WBP. Restore the saved
+0.7.0 WBP application in Applications. Keep the dedicated profile, saved
+logins, approval records, managed provider store and user projects in place.
+The earlier build uses the AppKit workspace. Rolling WBP back does not
+downgrade the shared vendor application or migrate its conversations.
 
 To roll back 0.7.0, finish active work, close Custom and quit WBP. Restore
 the saved 0.6.2 application in Applications. Keep the same deployment,

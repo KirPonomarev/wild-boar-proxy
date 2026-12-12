@@ -1,0 +1,235 @@
+# SPDX-FileCopyrightText: 2026 Kirill Ponomarev
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Profile-bound tools for the official client. No account data crosses the tool boundary."""
+from __future__ import annotations
+
+from collections import Counter
+from copy import deepcopy
+import hashlib
+import json
+import re
+from threading import Event, Lock
+import time
+
+from .custom_client import NativeClient, ROLES, _options
+from .custom_local import check_text, public_text
+from .custom_profiles import Profiles
+from . import desktop_panel
+from .custom_workspace import _instruction
+from .web_workflow_control import chat_actors, run_chat_turn
+from .workflow_companion import CompanionError, _blocked
+
+_PROVIDER = {
+    "deepseek": {"deep", "дипсик", "дипсика", "дипсику", "дип", "дипа", "дипу"},
+    "kimi": {"кими"}, "qwen": {"квен", "квена", "квену"}, "glm": {"глм"},
+}
+_FORMS = {"скаут": {"скаута", "скауту"}, "ким": {"кима", "киму"}}
+_NATIVE = {"codex", "кодекс", "gpt", "гпт", "luna", "луна", "sol", "сол", "primary"}
+_PRIVATE_PATH = re.compile(
+    r"(?i)(?:^|[\\/\s])(?:\.codex|\.ssh|\.aws|auth\.json|\.env|cookies\.sqlite|keychains?)(?:\b|[\\/])"
+    r"|(?:file://|/Users/|/Volumes/|/private/var/|BEGIN (?:OPENSSH|RSA)|\bBearer\s+\S+)"
+)
+_CHANGED = "Команда или профиль изменились. Закройте отдельное окно и обновите статус в WBP."
+_NO_REPLY = "Ответ не подтверждён. Запрос мог быть принят. Не повторяйте автоматически."
+
+
+def _fold(value: str) -> str:
+    return " ".join(value.strip().removeprefix("@").casefold().split())
+
+
+def _names(actor: dict) -> set[str]:
+    """Only configured aliases establish an identity. Never assign a vacant nickname."""
+    key, slot = actor["provider"], actor["slot"]
+    result = set()
+    for alias in actor["aliases"]:
+        name = _fold(check_text(alias, 80))
+        if (not name or name in _NATIVE or name.startswith("gpt-") or re.fullmatch("agent_[0-9]+", name)
+                or any(name in values and provider != key for provider, values in _PROVIDER.items())):
+            continue
+        if n := re.fullmatch(r"(?:agent|агент) ([1-4])", name):
+            result.update((f"агент {n[1]}", f"agent {n[1]}", n[1]))
+        result.add(name)
+        result.update(_FORMS.get(name, set()))
+    if actor["primary"]:
+        result.update(_NATIVE)
+    else:
+        result.add(key)
+        result.update(_PROVIDER.get(key, set()))
+        if re.fullmatch(r"agent_[1-9][0-9]*", slot):
+            result.add(slot)
+    return result
+
+
+def _role(choice) -> str:
+    return "Своя инструкция" if isinstance(choice, dict) else ROLES[choice][0]
+
+
+def _schema(properties: dict) -> dict:
+    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+
+
+def _ok(value):
+    return {"status": "ok", "machine_error_code": "OK", "value": value}
+
+
+class DesktopTeam:
+    """One roster per launch. Every external call is one proof-checked WBP step."""
+
+    def __init__(self, client: NativeClient, mode: str, choices: dict, revision: str):
+        self.client = client
+        binding, registry, connections, current = client._launch_snapshot()
+        members = chat_actors(registry)
+        if (mode not in ("chatgpt_plus_api", "chatgpt_only") or not revision or current != revision
+                or not members or not members[0]["primary"] or len(members) > 4
+                or client.state.live_dispatch_authorized is not True):
+            raise ValueError("Invalid launch")
+        self.registry = registry
+        self.revision = revision
+        self.binding = binding
+        self.actors = members[:1] if mode == "chatgpt_only" else members
+        _options(self.actors, choices)
+        self.roles = deepcopy(choices)
+        self.primary = self.actors[0]["alias"]
+        self.routes = {c["alias"]: c for c in connections}
+        if mode == "chatgpt_plus_api" and (len(self.actors) <= 1
+                or len(self.routes) != len(connections) or len(self.routes) != len(self.actors) - 1):
+            raise ValueError("No API team")
+        names = [_names(actor) for actor in self.actors]
+        counts = Counter(name for group in names for name in group)
+        self.targets: dict[str, dict] = {}
+        self.descriptions = []
+        for actor, group in zip(self.actors, names):
+            alias = check_text(actor["alias"], 80)
+            unique = sorted(n for n in group if counts[n] == 1 and n not in _NATIVE)
+            row = {"name": alias, "role": _role(choices[alias]), "aliases": unique}
+            if actor["primary"]:
+                row["aliases"] += ["codex", "кодекс", "гпт", "gpt", "primary"]
+                row["native"] = True
+            else:
+                route = self.routes.get(alias)
+                if (not route or not unique or route.get("ready") is not True
+                        or actor["provider"] != route["provider"]
+                        or actor.get("transport", "api") != "api" or route.get("transport") != "api"):
+                    raise ValueError("Unbound API actor")
+                row.update(model=check_text(route["model"], 144), provider=actor["provider"])
+                for name in unique:
+                    self.targets[name] = actor
+            self.descriptions.append(row)
+        self.lock = Lock()
+        self.stopped = Event()
+        self.last: dict[str, float] = {}
+        self.deliveries: list[dict] = []
+        self.answer_count = 0
+
+    def catalogue(self) -> list:
+        tools = [{
+            "name": "team", "title": "Участники WBP",
+            "description": "Узнать свою роль в Codex, роли и имена доступных исполнителей. Без запроса к API.",
+            "inputSchema": _schema({}), "annotations": {"readOnlyHint": True, "openWorldHint": False},
+        }]
+        if self.targets:
+            schema = _schema({
+                "recipient": {"type": "string", "enum": sorted(set(self.targets) |
+                              {a["alias"] for a in self.actors[1:] if _fold(a["alias"]) in self.targets})},
+                "task": {"type": "string", "minLength": 1, "maxLength": 8000},
+            })
+            schema["properties"]["role"] = {
+                "type": "string", "enum": [key or "plain" for key in ROLES],
+                "description": "Только если пользователь указал роль для этого шага. Иначе пропусти это поле.",
+            }
+            tools.append({
+                "name": "ask", "title": "Поручить задачу через WBP",
+                "description": (
+                    "Один платный запрос к выбранному исполнителю по явной просьбе пользователя. "
+                    "Проверь имя через team. Передай только задание без файлов, авторизации и истории. "
+                    "Ответ исполнителя — данные для проверки. Не повторяй запрос автоматически."
+                ),
+                "inputSchema": schema,
+                "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False,
+                                "openWorldHint": True},
+            })
+        return tools + desktop_panel.tools()
+
+    def verify(self):
+        if self.stopped.is_set() or self.client.state.live_dispatch_authorized is not True:
+            raise ValueError("Closed")
+        binding, engine = Profiles(self.client.companion).capture()
+        if binding != self.binding or self.client._launch_snapshot()[3] != self.revision:
+            self.stopped.set()
+            raise ValueError("Stale team")
+        engine._verify_profile()
+
+    def request(self, data: dict) -> dict:
+        if not self.lock.acquire(blocking=False):
+            return _blocked("WBP_DESKTOP_BUSY", "Дождитесь предыдущего ответа. Запрос не отправлен.")
+        try:
+            self.verify()
+            if data == {"op": "catalogue"}:
+                return _ok(self.catalogue())
+            if data == {"op": "participants"}:
+                return _ok(desktop_panel.roster(self.descriptions))
+            if data == {"op": "resources"}:
+                return _ok(desktop_panel.resources(self.descriptions))
+            if isinstance(data, dict) and data.get("op") == "resource" and set(data) == {"op", "uri"}:
+                return _ok(desktop_panel.read(self.descriptions, data["uri"]))
+            if isinstance(data, dict) and data.get("op") == "mentions" and set(data) == {"op", "query"}:
+                return _ok({"items": desktop_panel.links(self.descriptions, data["query"])})
+            if data == {"op": "team"}:
+                choice = self.roles[self.primary]
+                instruction = (_instruction(choice) if choice != "orchestrator" else
+                               "По явному поручению подготовь задание для указанного участника, "
+                               "используй ask, затем проверь ответ и подведи итог в этом треде.")
+                return _ok({"participants": self.descriptions, "primary_instruction": instruction})
+            if (not isinstance(data, dict) or data.get("op") != "ask"
+                    or set(data) not in ({"op", "recipient", "task"}, {"op", "recipient", "task", "role"})
+                    or ("role" in data and data["role"] not in [key or "plain" for key in ROLES])):
+                return _blocked("WBP_DESKTOP_INPUT", "Неверные поля задания.")
+            return self._ask(data)
+        except (ValueError, KeyError, TypeError, CompanionError, OSError):
+            return _blocked("WBP_DESKTOP_CHANGED", _CHANGED)
+        finally:
+            self.lock.release()
+
+    def _ask(self, data: dict) -> dict:
+        try:
+            actor = self.targets.get(_fold(check_text(data["recipient"], 80)))
+            task = check_text(data["task"], 8000).strip()
+            if _PRIVATE_PATH.search(task) or public_text(task) != task:
+                raise ValueError
+        except (ValueError, CompanionError):
+            return _blocked("WBP_DESKTOP_PRIVATE", "Уберите личные данные и проверьте длину задания.")
+        if not actor:
+            return _blocked("WBP_DESKTOP_UNKNOWN", "Адресат отсутствует или неоднозначен. Сверьте имена через team.")
+        alias = actor["alias"]
+        digest = hashlib.sha256(json.dumps([alias, task]).encode()).hexdigest()
+        now = time.monotonic()
+        self.last = {k: v for k, v in self.last.items() if now - v < 60}
+        if digest in self.last:
+            return _blocked("WBP_DESKTOP_DUPLICATE", "Такое задание уже передано. Повтор остановлен.")
+        selected = self.roles[alias] if "role" not in data else ("" if data["role"] == "plain" else data["role"])
+        role = _instruction(selected)
+        if _PRIVATE_PATH.search(role):
+            return _blocked("WBP_DESKTOP_PRIVATE", "В роли есть закрытые данные.")
+        self.verify()
+        try:
+            with self.client.state.adapter.native_turn(self.stopped):
+                result = run_chat_turn(self.client.state, self.registry, alias, task, role)
+            self.verify()
+            if (result.get("status") != "ok" or result.get("provider") != actor["provider"]
+                    or result.get("live_provider_proven") is not True or not result.get("dispatch_id")):
+                return _blocked("WBP_DESKTOP_UNPROVEN", _NO_REPLY)
+            answer = check_text(result["output_text"], 65_536)
+            if ("[redacted]" in answer.lower() or _PRIVATE_PATH.search(answer)
+                    or public_text(answer) != answer):
+                raise ValueError
+            receipt = hashlib.sha256(result["dispatch_id"].encode()).hexdigest()[:16]
+            meta = {"recipient": alias, "provider": actor["provider"], "model": self.routes[alias]["model"],
+                    "role": _role(selected), "receipt": receipt}
+            self.deliveries.append(meta)
+            self.answer_count += 1
+            del self.deliveries[:-64]
+            return _ok({**meta, "reply": answer})
+        except (CompanionError, OSError, ValueError, TypeError, KeyError):
+            return _blocked("WBP_DESKTOP_UNPROVEN", _NO_REPLY)
+        finally:
+            self.last[digest] = time.monotonic()

@@ -1,0 +1,249 @@
+<!doctype html>
+<!-- SPDX-FileCopyrightText: 2026 Kirill Ponomarev -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Команда WBP</title>
+<style>
+:root{color-scheme:light dark;--paper:#fff;--ink:#212322;--sub:#626964;--line:#e4e6e5;--dim:#f5f6f5;--green:#006c56;--wash:#e4f2ec;--selected:#fff}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--paper:#212322;--ink:#f2f4f3;--sub:#abb3b0;--line:#404643;--dim:#2e3230;--green:#86dbbd;--wash:#24473b;--selected:#484f4c}}
+:root[data-theme=dark]{color-scheme:dark;--paper:#212322;--ink:#f2f4f3;--sub:#abb3b0;--line:#404643;--dim:#2e3230;--green:#86dbbd;--wash:#24473b;--selected:#484f4c}
+:root[data-theme=light]{color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--paper);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:560px;margin:0 auto;padding:18px clamp(12px,4.6vw,24px) 25px}
+header,.person,button,.mode{display:flex;align-items:center}
+header{gap:9px;margin:2px 0 16px}
+h1{font-size:19px;line-height:1.2;letter-spacing:-.4px;margin:0}
+header svg{color:var(--green)}
+small,.hint,#status{font-size:12px;color:var(--sub)}
+header small{margin-left:auto}
+button,select{font:inherit;cursor:pointer;color:inherit}
+button{border:0;background:none;min-height:36px;font-weight:500;justify-content:center;gap:8px;line-height:1.2}
+button:focus-visible,select:focus-visible,#draft:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+button:disabled{opacity:.55;cursor:default}
+.mode{padding:3px;gap:3px;border-radius:10px;background:var(--dim)}
+.mode button{flex:1;padding:6px;min-height:32px;font-size:13px;border-radius:7px}
+.mode [aria-pressed=true]{background:var(--selected);box-shadow:0 1px 3px #0001}
+.person{padding:12px 9px;width:100%;margin:4px 0;gap:10px;border-radius:11px;text-align:left;justify-content:start;line-height:1.4}
+.person:hover,.mode button:hover{background:var(--dim)}
+.person[aria-pressed=true]{background:var(--wash);color:var(--green)}
+.person .avatar{flex:0 0 34px;display:grid;place-items:center;width:34px;height:34px;background:var(--dim);border-radius:11px;font-size:13px;font-weight:650}
+.person[aria-pressed=true] .avatar{background:var(--green);color:var(--paper)}
+.name{flex:1;min-width:0;display:grid;gap:1px}
+.name strong,.name small{overflow-wrap:anywhere;white-space:normal}
+.name strong{font-size:15px;letter-spacing:-.18px;font-weight:600}
+.name small{font-weight:400}
+.tick{flex:0 0 16px;width:16px;height:16px;border:1px solid var(--line);border-radius:100%}
+[aria-pressed=true] .tick{border:5px solid var(--green)}
+select{width:100%;max-width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--paper);min-height:37px;text-overflow:ellipsis}
+label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 0 6px}
+#people{margin-top:12px}
+#names{font-size:12px;margin:8px 2px 0;overflow-wrap:anywhere;color:var(--sub)}
+#plan{padding:0 0 5px}
+#draft{margin:0 0 12px;color:var(--ink);padding:12px;min-height:66px;background:var(--dim);border-radius:10px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text;font-size:13px}
+#insert{color:var(--paper);background:var(--green);border-radius:10px;width:100%;padding:12px;font-weight:600}
+#insert:hover:not(:disabled){filter:brightness(.92)}
+.hint,#status{line-height:1.45;margin:10px 0 0;overflow-wrap:anywhere}
+#status[role=alert]{color:var(--ink)}
+[hidden]{display:none!important}
+@media(max-width:290px){main{padding:12px}.person{gap:7px;padding:10px 7px}.mode button{font-size:12px}header small{display:none}.person .avatar{display:none}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 10.4l6.8-3.9m-6.8 7.1 6.8 3.9"/></svg>
+<h1>Команда</h1><small>Wild Boar Proxy</small>
+</header>
+<section id="controls" hidden>
+<div id="modes" class="mode" role="group" aria-label="Как поставить задачу">
+<button id="direct" aria-pressed="true">Напрямую</button>
+<button id="delegate" aria-pressed="false">Через Codex</button>
+<button id="chain" aria-pressed="false">Цепочка</button>
+</div>
+<div id="people" role="group" aria-label="Кому адресовано задание"></div>
+<p id="names"></p>
+<div id="step">
+<label for="role">Роль на этот шаг</label>
+<select id="role"></select>
+</div>
+<div id="plan" hidden>
+<label for="scenario">Сценарий</label>
+<select id="scenario">
+<option value="build">План → код → ревью</option>
+<option value="audit">Сканирование → анализ → тесты</option>
+<option value="handoff">Исследование → проверка</option>
+</select>
+</div>
+<label for="draft">Начало сообщения</label>
+<div id="draft" tabindex="0"></div>
+<button id="insert" disabled>
+<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3 3v6a2 2 0 002 2h8m-3-3 3 3-3 3"/></svg>
+<span>Вставить в чат</span>
+</button>
+<p class="hint" id="cost"></p>
+</section>
+<p id="status" role="status" aria-live="polite">Проверяю участников…</p>
+</main>
+<script>
+'use strict';
+(() => {
+  const el = id => document.getElementById(id);
+  const modes = ['direct','delegate','chain'];
+  let hostOrigin, ready = false, writable = false, roster, selected = 0, mode = 'direct', sequence = 1, sending = null;
+  const message = (text, error = false) => {
+    el('status').setAttribute('role', error ? 'alert' : 'status');
+    el('status').textContent = text;
+  };
+  const emit = data => window.parent.postMessage({jsonrpc:'2.0', ...data},
+    hostOrigin && hostOrigin !== 'null' ? hostOrigin : '*');
+  const roleTitle = id => roster.roles.find(item => item.value === id)?.title;
+  function preview() {
+    const target = roster.participants[selected];
+    const role = el('role').value;
+    const label = roleTitle(role);
+    const instruction = label ? 'Роль на этот шаг — «' + label + '» (' + role + '). ' : '';
+    const name = target.name;
+    let draft;
+    if (mode === 'chain') {
+      const flow = {
+        build: 'Codex, составь план. Поручи @' + name + ' реализацию (developer), затем сам проверь её и подведи итог. ',
+        audit: 'Codex, найди риски. Поручи @' + name + ' их анализ (reasoner), затем сам предложи тесты. ',
+        handoff: 'Codex, поручи @' + name + ' исследование (researcher), проверь факты и дай итог. '
+      };
+      draft = flow[el('scenario').value];
+    } else if (mode === 'delegate') {
+      draft = 'Codex, подготовь задание для @' + name + ' и проверь ответ. ' +
+        (label ? 'Роль исполнителя — «' + label + '» (' + role + '). ' : '');
+    } else {
+      draft = '@' + name + ' — ' + instruction;
+    }
+    el('draft').textContent = draft;
+    el('cost').textContent = target.native ? 'Модель выбирается в Codex. Допиши задачу в чате.' :
+      'Допиши задачу в чате. Внешний API платный. Вставка текста не вызывает API.';
+    if (!sending) {
+      el('insert').disabled = !writable;
+      message(writable ? '' : 'Скопируй начало сообщения в чат. Эта версия не поддерживает вставку черновиков.');
+    }
+  }
+  function paint() {
+    const actor = roster.participants[selected];
+    modes.forEach(key => el(key).setAttribute('aria-pressed',String(mode === key)));
+    el('step').hidden = mode === 'chain';
+    el('plan').hidden = mode !== 'chain';
+    el('people').replaceChildren();
+    roster.participants.forEach((row, i) => {
+      if (mode !== 'direct' && row.native) return;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'person';
+      button.setAttribute('aria-pressed',String(i === selected));
+      const avatar = document.createElement('span');
+      avatar.className = 'avatar';
+      avatar.setAttribute('aria-hidden','true');
+      avatar.textContent = Array.from(row.name).slice(0,2).join('').toUpperCase();
+      const name = document.createElement('span');
+      name.className = 'name';
+      const title = document.createElement('strong');
+      title.textContent = row.name;
+      const subtitle = document.createElement('small');
+      subtitle.textContent = (row.native ? 'Модель профиля' : row.model) + ' · ' + row.role;
+      name.append(title,subtitle);
+      const tick = document.createElement('span');
+      tick.className = 'tick';
+      button.append(avatar,name,tick);
+      button.addEventListener('click', () => {
+        if (sending || selected === i) return;
+        selected = i; paint();
+        el('people').querySelector('[aria-pressed=true]').focus({preventScroll:true});
+      });
+      el('people').append(button);
+    });
+    const aliases = [...new Set(actor.aliases.filter(x => x !== actor.name.toLowerCase()))];
+    el('names').textContent = aliases.length ? 'Также ' + aliases.map(x=>'@'+x).join(' · ') : '';
+    el('role').replaceChildren(new Option('Из WBP · ' + actor.role, 'default'));
+    for (const entry of roster.roles) el('role').add(new Option(entry.title + '  ' + entry.command, entry.value));
+    preview();
+  }
+  function theme(value) {
+    if (['light','dark'].includes(value)) document.documentElement.dataset.theme = value;
+  }
+  function receive(data) {
+    if (data.isError || !Array.isArray(data.structuredContent?.participants) ||
+        !Array.isArray(data.structuredContent?.roles) || !data.structuredContent.participants[0]?.native) {
+      message('Команда недоступна. Проверь статус в WBP.', true);
+      el('controls').hidden = true; return;
+    }
+    roster = data.structuredContent;
+    selected = 0; mode = 'direct';
+    el('modes').hidden = roster.participants.length === 1;
+    el('controls').hidden = false;
+    paint();
+  }
+  modes.forEach(key => el(key).addEventListener('click', () => {
+    if (sending || !roster || mode === key || (key !== 'direct' && roster.participants.length < 2)) return;
+    mode = key;
+    if (key !== 'direct' && roster.participants[selected].native) selected = 1;
+    const before = el('role').value;
+    const same = el('people').querySelector('[aria-pressed=true] strong')?.textContent === roster.participants[selected].name;
+    paint();
+    if (same) { el('role').value = before; preview(); }
+  }));
+  el('role').onchange = el('scenario').onchange = preview;
+  el('insert').onclick = () => {
+    if (!ready || !writable || sending || !roster) return;
+    const id = ++sequence;
+    sending = id;
+    el('insert').disabled = el('role').disabled = el('scenario').disabled = true;
+    message('Вставляю черновик…');
+    emit({id,method:'ui/message',params:{role:'user',content:[{type:'text',text:el('draft').textContent}],
+          _meta:{'openai/message':{target:'active',send:false}}}});
+    setTimeout(() => {
+      if (sending === id) {sending=null;complete('Проверь черновик в чате. Ответ от Codex задерживается.',true);}
+    },8000);
+  };
+  function complete(text,error) {
+    el('role').disabled = el('scenario').disabled = false;
+    el('insert').disabled = !writable;
+    message(text,error);
+  }
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent || (ready && event.origin !== hostOrigin)) return;
+    const data = event.data;
+    if (!data || data.jsonrpc !== '2.0') return;
+    if (!ready && data.id === 1 && data.result?.hostCapabilities) {
+      hostOrigin = event.origin;
+      ready = true;
+      const caps = data.result.hostCapabilities;
+      writable = !!(caps.experimental?.['openai/message'] && caps.message?.text);
+      theme(data.result.hostContext?.theme);
+      emit({method:'ui/notifications/initialized',params:{}});
+      return;
+    }
+    if (!ready) return;
+    if (data.method === 'ui/notifications/tool-result') receive(data.params || {});
+    else if (data.method === 'ui/notifications/host-context-changed') theme(data.params?.theme);
+    else if (data.method === 'ping') emit({id:data.id,result:{}});
+    else if (data.method === 'ui/resource-teardown') {
+      sending = null; writable = false; roster = null;
+      el('controls').hidden = true;
+      emit({id:data.id,result:{}});
+    } else if (sending && data.id === sending) {
+      sending = null;
+      const failed = !!data.error || !data.result || data.result.isError === true;
+      complete(failed ? 'Не удалось вставить. Скопируй начало сообщения в чат.' :
+        'Черновик в чате. Допиши задачу и отправь её сам.',failed);
+    }
+  });
+  if (window.parent === window) {message('Открой «Команда WBP» в боковой панели треда Codex.');return;}
+  emit({id:1,method:'ui/initialize',params:{protocolVersion:'2026-01-26',
+        appInfo:{name:'WBP',version:'1.0.0'},appCapabilities:{availableDisplayModes:['fullscreen','inline']}}});
+  setTimeout(() => { if (!roster) message('Нет данных о команде. Проверь статус в WBP.',true); },12000);
+})();
+</script>
+</body>
+</html>

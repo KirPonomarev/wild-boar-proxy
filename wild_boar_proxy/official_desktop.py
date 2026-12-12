@@ -1,0 +1,220 @@
+# SPDX-FileCopyrightText: 2026 Kirill Ponomarev
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Launch the first-party client from a verified WBP-owned deployment only."""
+from __future__ import annotations
+
+import os
+import subprocess
+from threading import RLock, Thread
+import time
+
+from . import desktop_profile as profile
+from .desktop_bridge import Bridge, owns_peer, process
+from .desktop_skill import SkillLease
+from .desktop_team import DesktopTeam
+from .workflow_companion import CompanionError, _blocked
+
+_FAILED = "Штатное окно не подтвердило отдельный профиль. Запуск остановлен."
+_BUSY = "Профиль занят. WBP не будет открывать второе окно или переключать аккаунт."
+_RESTORE = "Настройки отдельного окна изменились. WBP сохранил их и остановил повторный запуск."
+_UPDATED = "Codex обновился. Вернитесь в WBP для проверки. Перезапущенное системой окно не подключено."
+_CHECK = "Проверьте подпись Codex и отдельный профиль. Запуск остановлен."
+_ERRORS = (CompanionError, OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError,
+           EOFError, RuntimeError)
+
+
+class OfficialDesktop:
+    def __init__(self, client):
+        self.client = client
+        self.lock = RLock()
+        self.child = None
+        self.bridge = None
+        self.overlay = None
+        self.skill = None
+        self.watch = None
+        self.problem = False
+        self.presented = None
+        self.active = None
+        self.stamp = None
+
+    @property
+    def opened(self):
+        with self.lock:
+            return self.child is not None
+
+    def _peer(self, pid):
+        # The owner thread may be waiting on us during shutdown. Never acquire
+        # its lock here. Re-validate the process tree for every MCP frame.
+        child, state = self.child, self.active
+        try:
+            if (child is None or state is None or not self._owns_window()
+                    or not owns_peer(pid, child, str(profile.helper(state.framework)))):
+                return False
+            self.skill.verify()
+            profile.vendor_settings(self.client.companion)
+            return self.child is child and child.poll() is None
+        except _ERRORS:
+            return False
+
+    def _owns_window(self) -> bool:
+        child, state = self.child, self.active
+        if child is None or child.poll() is not None or state is None:
+            return False
+        base = self.client.companion
+        return (profile.image_stamp(state.framework) == self.stamp
+                and profile.read_record(base.root.parent / profile.APPROVAL, 2048) == state.record
+                and profile.check_window(base.root, child.pid)
+                and process(child.pid) == (os.getpid(), str(profile.BINARY)) and child.poll() is None)
+
+    def _live_status(self):
+        if not self._owns_window():
+            raise ValueError
+        self.bridge.team.verify()
+        self.skill.verify()
+        profile.vendor_settings(self.client.companion)
+        return {"desktopState": "running", "desktopVersion": self.active.version,
+                "toolsConnected": self.bridge.connected.is_set(),
+                "answers": self.bridge.team.answer_count}
+
+    def status(self) -> dict:
+        with self.lock:
+            self.presented = None
+            if self.problem:
+                return {"desktopState": "blocked", "desktopMessage": _RESTORE}
+            try:
+                if self.child is not None:
+                    return self._live_status()
+                base = self.client.companion
+                state = profile.inspection(base)
+                if not profile.check_window(base.root):
+                    return {"desktopState": "blocked", "desktopMessage": _BUSY}
+                self.presented = state
+                return {"desktopState": "update" if state.changed else "ready",
+                        "desktopVersion": state.version, "desktopCode": state.code}
+            except _ERRORS:
+                if self.bridge is not None:
+                    self.bridge.team.stopped.set()
+                return {"desktopState": "blocked", "desktopMessage": _UPDATED if self.child else _CHECK}
+
+    def update(self, version: str) -> dict:
+        with self.lock:
+            expected, self.presented = self.presented, None
+            if (self.problem or self.child is not None or self.client.process is not None or expected is None
+                    or version != expected.version or not expected.changed):
+                return _blocked("WBP_DESKTOP_UPDATE_STALE", "Проверьте статус перед проверкой обновления.")
+            try:
+                self.presented = profile.reprove(self.client.companion, expected)
+                return {"status": "ok", "machine_error_code": "OK", "desktopState": "ready",
+                        "desktopVersion": self.presented.version}
+            except _ERRORS:
+                return _blocked("WBP_DESKTOP_UPDATE_BLOCKED",
+                                "Проверка обновления не пройдена. Профиль сохранён. Окно не запущено.")
+
+    def focus(self):
+        with self.lock:
+            try:
+                if self.child is None or self.child.poll() is not None:
+                    return _blocked("WBP_CUSTOM_CLOSED", "Окно закрыто. Проверьте статус.")
+                status = self._live_status()
+                return {"status": "ok", "machine_error_code": "OK", "window": self.child.pid, **status}
+            except _ERRORS:
+                if self.bridge is not None:
+                    self.bridge.team.stopped.set()
+                return _blocked("WBP_DESKTOP_PROFILE", _FAILED)
+
+    def _cleanup(self):
+        try:
+            if self.bridge is not None:
+                self.bridge.close()
+        finally:
+            try:
+                if self.overlay is not None:
+                    self.overlay.restore()
+            except _ERRORS:
+                self.problem = True
+            finally:
+                try:
+                    if self.skill is not None:
+                        self.skill.restore()
+                except _ERRORS:
+                    self.problem = True
+                finally:
+                    self.child = self.overlay = self.bridge = self.active = self.stamp = self.skill = None
+
+    def _wait(self):
+        self.child.wait()
+        with self.lock:
+            self._cleanup()
+
+    def launch(self, mode, choices, revision):
+        with self.lock:
+            if self.problem:
+                return _blocked("WBP_DESKTOP_CONFIG_CHANGED", _RESTORE)
+            if self.child is not None or self.client.process is not None:
+                return _blocked("WBP_DESKTOP_BUSY", _BUSY)
+            try:
+                state, self.presented = self.presented, None
+                if state is None or state.changed:
+                    return _blocked("WBP_DESKTOP_CHECK_REQUIRED", _UPDATED if state else _CHECK)
+                team = DesktopTeam(self.client, mode, choices, revision)
+                base = self.client.companion
+                if not base.custom or not profile.check_window(base.root):
+                    return _blocked("WBP_DESKTOP_BUSY", _BUSY)
+                stamp = profile.image_stamp(state.framework)
+                if profile.inspection(base) != state:
+                    return _blocked("WBP_DESKTOP_CHECK_REQUIRED", _UPDATED)
+                workspace = profile.confirm(base)
+                state.check_workspace(workspace)
+                self.bridge = Bridge(team, self._peer)
+                self.overlay = profile.Overlay(base, workspace, self.bridge.endpoint)
+                self.overlay.install()
+                if profile.confirm(base, workspace) != workspace:
+                    profile.refuse()
+                self.skill = SkillLease(base)
+                self.skill.install()
+                argv, env = profile.session_environment(base.root)
+                if profile.inspection(base) != state or not profile.check_window(base.root):
+                    profile.refuse()
+                team.verify()
+                self.skill.verify()
+                if profile.image_stamp(state.framework) != stamp:
+                    profile.refuse()
+                self.stamp, self.active = stamp, state
+                # No host environment, LaunchServices, file argument or URL.
+                self.child = subprocess.Popen(
+                    argv, env=env, cwd=base.root / "runtime", stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True,
+                )
+                self.watch = Thread(target=self._wait, name="WBP signed window")
+                self.watch.start()
+                end = time.monotonic() + 25
+                while self.child.poll() is None and time.monotonic() < end:
+                    if self._owns_window():
+                        result = self.focus()
+                        if result.get("status") == "ok":
+                            return result
+                        break
+                    time.sleep(0.15)
+                if self.child.poll() is None:
+                    # Only the just-spawned child, never a PID found by name.
+                    self.child.terminate()
+            except _ERRORS:
+                if self.child is None:
+                    self._cleanup()
+                else:
+                    self.bridge.team.stopped.set()
+                    # The initial admission failed. Only retire our own new
+                    # process, never an application selected by bundle ID.
+                    if self.child.poll() is None:
+                        try:
+                            self.child.terminate()
+                        except ProcessLookupError:
+                            pass
+                    if self.watch is None or self.watch.ident is None:
+                        try:
+                            self.child.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            self.problem = True
+                        else:
+                            self._cleanup()
+            return _blocked("WBP_DESKTOP_PROFILE", _FAILED)

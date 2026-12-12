@@ -7,11 +7,12 @@ import AppKit
 final class ControllerPipe {
     private let queue = DispatchQueue(label: "WBP.launcher.pipe")
     private var worker: Process?
+    private var retiring: Process?
     private var input: FileHandle?
     private var output: FileHandle?
     private let executable: URL
     private let checkMilliseconds: Int
-    init(_ url: URL, checkMilliseconds: Int = 15000) {
+    init(_ url: URL, checkMilliseconds: Int = 90000) {
         executable = url
         self.checkMilliseconds = checkMilliseconds
     }
@@ -23,6 +24,7 @@ final class ControllerPipe {
         try? output?.close()
         input = nil
         output = nil
+        if worker?.isRunning == true { retiring = worker }
         worker = nil
     }
 
@@ -47,6 +49,11 @@ final class ControllerPipe {
         do {
             if worker?.isRunning != true {
                 guard request.s("action") == "status" else { return failure }
+                if retiring?.isRunning == true {
+                    return ["status": "blocked", "machine_error_code": "WBP_LAUNCHER_OFFLINE",
+                            "human_message": "Предыдущая проверка ещё идёт. Проверьте запрос macOS на доступ к диску."]
+                }
+                retiring = nil
                 try start()
             }
             guard let input, let output else { return failure }
@@ -69,7 +76,9 @@ final class ControllerPipe {
                 if ready == 0 {
                     disown()
                     return ["status": "blocked", "machine_error_code": "WBP_LAUNCHER_OFFLINE",
-                            "human_message": "Нет ответа от WBP. Проверьте открытые окна и обновите статус."]
+                            "human_message": request.s("action") == "status" ?
+                                "Проверьте запрос macOS на доступ к диску с профилем. Затем обновите статус." :
+                                "Ответ задержался. Проверьте статус перед повторным запуском."]
                 }
                 guard ready > 0 else { disown(); return failure }
                 let count = part.withUnsafeMutableBytes { buffer in
@@ -83,6 +92,10 @@ final class ControllerPipe {
                         if child.terminationStatus == 3 {
                             return ["status": "blocked", "machine_error_code": "WBP_CONTROLLER_BUSY",
                                     "human_message": "Этот профиль уже открыт в другом WBP. Закройте его и проверьте статус."]
+                        }
+                        if child.terminationStatus == 4 {
+                            return ["status": "blocked", "machine_error_code": "WBP_LAUNCHER_OFFLINE",
+                                    "human_message": "У WBP нет доступа к папке профиля. Проверьте доступ к диску в macOS."]
                         }
                     }
                     return failure
@@ -108,6 +121,10 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
     let area = BoarPanel(frame: NSRect(x: 0, y: 0, width: 528, height: 374))
     let channel: ControllerPipe
     let window: NSWindow
+    private var desktop: NSRunningApplication?
+    private var observations = [NSKeyValueObservation]()
+    private var indicator: NSStatusItem?
+    private var checkingExit = false
     init(_ executable: URL) {
         channel = ControllerPipe(executable)
         window = NSWindow(contentRect: area.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -122,7 +139,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         app.addItem(withTitle: "Скрыть Wild Boar Proxy", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Завершить Wild Boar Proxy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         bar.addItem(withTitle: "Файл", action: nil, keyEquivalent: "").submenu = actions
-        actions.addItem(withTitle: "Открыть Codex Custom", action: #selector(open), keyEquivalent: "o").target = self
+        actions.addItem(withTitle: "Выполнить основное действие", action: #selector(open), keyEquivalent: "o").target = self
         actions.addItem(withTitle: "Проверить статус", action: #selector(refresh), keyEquivalent: "r").target = self
         actions.addItem(withTitle: "Закрыть окно", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         bar.addItem(withTitle: "Правка", action: nil, keyEquivalent: "").submenu = edit
@@ -143,14 +160,79 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         window.center()
         area.adjustSize = { [weak self] in self?.fitTeam() }
         area.deliver = { [weak self] request in
+            if request.s("action") == "status" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                    self?.area.explainWait()
+                }
+            }
             self?.channel.send(request) { [weak self] packet in
-                self?.area.receive(packet)
-                self?.fitTeam()
+                guard let self else { return }
+                self.area.receive(packet)
+                self.fitTeam()
+                if self.checkingExit && request.s("action") == "status" && !self.area.opened {
+                    self.checkingExit = false
+                    if self.area.verifyingUpdate { self.front() }
+                }
+                if packet.s("status") == "ok", packet.s("desktopState") == "running",
+                   ["open", "focus"].contains(request.s("action")),
+                   let pid = packet["desktopPid"] as? Int32, pid > 1,
+                   let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
+                   app.bundleIdentifier == "com.openai.codex",
+                   app.executableURL?.path == "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT" {
+                    // Only the child that holds the verified private window lock.
+                    self.track(app)
+                    app.activate(options: [])
+                }
+                self.updateIndicator()
             }
         }
         front()
         area.check()
     }
+
+    // Both clients have the same Dock icon. Follow only the process obtained
+    // from a successful private launch. Never adopt a system relaunch.
+    private func track(_ app: NSRunningApplication) {
+        checkingExit = false
+        desktop = app
+        observations = [
+            app.observe(\.isActive, options: [.new]) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.updateIndicator() }
+            },
+            app.observe(\.isTerminated, options: [.new]) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.updateIndicator() }
+            },
+        ]
+    }
+
+    private func updateIndicator() {
+        let gone = desktop?.isTerminated == true
+        if gone || !area.opened {
+            desktop = nil
+            observations.removeAll()
+        }
+        let name = area.indicatorName(active: desktop?.isActive == true)
+        if name.isEmpty {
+            if let item = indicator { NSStatusBar.system.removeStatusItem(item) }
+            indicator = nil
+        } else {
+            if indicator == nil { indicator = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength) }
+            indicator?.button?.title = name
+            indicator?.button?.toolTip = "Окно запущено через Wild Boar Proxy. Вернуться к проверке профиля."
+            indicator?.button?.target = self
+            indicator?.button?.action = #selector(showPanel)
+        }
+        if gone {
+            checkingExit = true
+            // After a vendor update, refresh state only. Never activate an
+            // app by name, apply an approval, or reopen a workspace here.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                guard let self, self.desktop == nil, self.area.opened else { return }
+                self.area.check()
+            }
+        }
+    }
+    @objc func showPanel() { front(); area.check() }
     func fitTeam() {
         let height = min(656, 256 + area.activeRows.reduce(CGFloat.zero) { $0 + $1.rowHeight })
         guard let screen = window.screen, area.bounds.height < height else { return }
@@ -176,7 +258,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         return false
     }
     func applicationDidBecomeActive(_ notification: Notification) {
-        if area.opened { area.check() }
+        if area.opened || area.snapshot.b("official") { area.check() }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if area.opened || !area.waiting.isEmpty {
@@ -190,7 +272,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         if area.opened || !area.waiting.isEmpty {
             front()
             let alert = NSAlert()
-            alert.messageText = area.opened ? "Сначала закройте Codex Custom" : "Дождитесь окончания операции"
+            alert.messageText = area.opened ? "Сначала закройте окно, открытое через WBP" : "Дождитесь окончания операции"
             alert.informativeText = area.opened ? "WBP обслуживает открытое окно. Сохраните работу перед выходом."
                                                  : "Повторите выход после завершения проверки."
             alert.runModal()
