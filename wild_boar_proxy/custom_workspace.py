@@ -331,7 +331,7 @@ class Workspace:
             policy = "prior" if source_step else data["policy"]
             if operation == "handoff":
                 policy = "brief"
-            elif operation == "review" or (operation == "brief" and position > 1):
+            elif operation == "review" or (operation == "proposal" and targets) or (operation == "brief" and position > 1):
                 policy = "results"
             delivery = {
                 "run": _digest("run", run or data["request"]),

@@ -136,6 +136,8 @@ this local build. Its account files and keys are excluded from the package.
 5. For two participants choose **Команда**, or name them in order, e.g.
    “Луна, попроси DIP и Kimi проверить решение”. Confirm the order. The
    primary model receives the first result before preparing the second brief.
+   In a team tab, select the participant below the tabs, then choose their
+   role in the menu. The member row shows the order and all current roles.
    **Детали ответов** shows the step, model, role, context, elapsed time
    and a short local receipt reference. **Исходный текст** reveals literal
    markup. The app does not fetch links or embed remote content.

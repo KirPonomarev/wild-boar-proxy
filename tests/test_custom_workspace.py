@@ -239,6 +239,7 @@ class WorkspaceTests(TestCase):
         self.assertEqual([row["delivery"]["operation"] for row in rows],
                          ["brief", "handoff", "brief", "handoff", "proposal"])
         self.assertTrue(all(row["delivery"]["files"] == 1 for row in rows))
+        self.assertEqual(rows[-1]["delivery"]["policy"], "results")
         self.assertNotIn("n = 22", json.dumps(rows))
         self.assertIn("+n = 23", result["project"]["diff"])
         self.assertEqual(target.read_text(), "n = 22\n")

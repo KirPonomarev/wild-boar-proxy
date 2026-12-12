@@ -51,6 +51,9 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
     let status = label("", 12)
     let reconnect = Click("Переподключить", "reconnect")
     var tabs: [Click] = []
+    private var teamRoles: [Click] = []
+    private var roleOrder: [String] = []
+    private var editingRole = 0
     var data: Packet
     var project: Packet
     var saved: Packet
@@ -105,7 +108,9 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         return groups.indices.contains(i) ? groups[i] : []
     }
     var current: Packet { actors[active < actors.count ? active : 0] }
-    var roleTarget: String { targets.first ?? current.s("alias") }
+    var roleTarget: String {
+        roleOrder.indices.contains(editingRole) ? roleOrder[editingRole] : current.s("alias")
+    }
     var attached: [String] { project.strings("selected") }
 
     init(_ host: Application, _ config: Packet) {
@@ -197,6 +202,21 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
             tabs.append(item)
             addSubview(item)
         }
+        if app.setup.b("delegate") {
+            for i in actors.indices {
+                let item = Click("", "teamRole-\(i)", flat: true)
+                item.alignment = .center
+                item.font = .systemFont(ofSize: 12, weight: .medium)
+                item.bind { [weak self] in
+                    guard let self, !self.app.busyNow, self.roleOrder.indices.contains(i) else { return }
+                    self.editingRole = i
+                    self.refresh()
+                    self.window?.makeFirstResponder(self.roles)
+                }
+                teamRoles.append(item)
+                addSubview(item)
+            }
+        }
         refresh()
         restartTranscript()
     }
@@ -246,8 +266,15 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         }
         roleLabel.rect(w - 207, 72, 38, 20)
         roles.rect(w - 171, 65, 153, 32)
-        let y: CGFloat = custom.isHidden ? 113 : 157
-        custom.rect(x, 111, width, 29)
+        let shift: CGFloat = roleOrder.isEmpty ? 0 : 34
+        let itemWidth = (width + 6) / CGFloat(max(1, roleOrder.count))
+        for (i, button) in teamRoles.enumerated() where !button.isHidden {
+            button.rect(x + itemWidth * CGFloat(i), 104, itemWidth - 6, 27)
+            button.fill(i == editingRole ? accent.withAlphaComponent(0.13) : sidebarColor, radius: 7)
+            button.contentTintColor = i == editingRole ? accent : .secondaryLabelColor
+        }
+        let y: CGFloat = (custom.isHidden ? 113 : 157) + shift
+        custom.rect(x, 111 + shift, width, 29)
         line.rect(x, y, width, 1)
         let mid = (h - 221 - y) * 0.46 + y
         transcript.rect(x, y + 8, width, h - y - 215)
@@ -477,6 +504,22 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
             effort.options(efforts.map { labels[$0] ?? $0 }, value: "По умолчанию")
         }
         route()
+        let order = targets.isEmpty ? [] : [current.s("alias")] + targets
+        if order != roleOrder {
+            roleOrder = order
+            editingRole = order.count > 1 ? 1 : 0
+        }
+        for (i, button) in teamRoles.enumerated() {
+            button.isHidden = !order.indices.contains(i)
+            if button.isHidden { continue }
+            let name = order[i]
+            let participant = i == 0 ? primaryName : name
+            let role = options.first { $0.s("id") == choices[name] }?.s("title") ?? "Без роли"
+            button.title = participant + "  ·  " + role
+            button.setAccessibilityLabel(button.title)
+            button.isEnabled = !app.busyNow
+            button.toolTip = "Выбрать роль для " + participant
+        }
         if policy.indexOfSelectedItem == 2 && historyRecipient != current.s("alias") + "/" + targets.joined(separator: "/") {
             policy.selectItem(at: 0)
         }
@@ -498,7 +541,9 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
             tab.setAccessibilityLabel(caption)
             tab.isEnabled = !busy
         }
-        roleLabel.stringValue = "Роль"
+        let shortName = editingRole == 0 ? primaryName : roleTarget
+        roleLabel.stringValue = order.isEmpty || shortName.count > 5 ? "Роль" : shortName
+        roleLabel.toolTip = "Роль участника " + roleTarget
         roles.toolTip = "Роль участника " + roleTarget
         let role = choices[roleTarget] ?? ""
         roles.selectItem(at: options.firstIndex { $0.s("id") == role } ?? 0)
