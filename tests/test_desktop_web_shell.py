@@ -15,6 +15,7 @@ from unittest import mock
 from urllib import error, request
 
 from wild_boar_proxy import desktop_web_shell
+from wild_boar_proxy.packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
 from wild_boar_proxy.web_design_live_server import (
     FULL_ACTION_PHASE,
     LIVE_READONLY_ACTION_PHASE,
@@ -58,6 +59,9 @@ class DesktopWebShellTest(unittest.TestCase):
         self.addCleanup(thread.join, 5)
         self.addCleanup(server.shutdown)
         base = f"http://127.0.0.1:{server.server_port}"
+        with desktop_web_shell.NO_PROXY_OPENER.open(base + "/", timeout=5) as response:
+            page = response.read().decode("utf-8")
+        self.assertIn(f'class="window" data-desktop-version="{WORKFLOW_DESKTOP_RELEASE_VERSION}"', page)
         headers = {
             "Authorization": "Bearer " + token.token,
             "X-WBP-CSRF": token.csrf_token,

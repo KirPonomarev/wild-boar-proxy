@@ -47,6 +47,7 @@ from wild_boar_proxy import web_workflow_control
 from wild_boar_proxy.api_transport_adapter import ApiTransportAdapter
 from wild_boar_proxy.workflow_companion import COMPANION_PHASE, WorkflowCompanion
 from wild_boar_proxy.custom_client import NativeClient
+from wild_boar_proxy.packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
 from wild_boar_proxy.core import packets as command_packets
 from wild_boar_proxy.external_models.paths import ExternalModelsPaths
 from wild_boar_proxy.ui_shell import (
@@ -21858,6 +21859,8 @@ def build_handler(
                 text = text.replace('data-source="fixture"', 'data-source="live"', 1)
                 if restricted_workflow:
                     text = text.replace('class="desktop"', 'class="desktop" data-workflow-release', 1)
+                    version = html.escape(WORKFLOW_DESKTOP_RELEASE_VERSION, quote=True)
+                    text = text.replace('class="window"', f'class="window" data-desktop-version="{version}"', 1)
                     text = text.replace("Wild Boar Proxy - предпросмотр операторского интерфейса", "Wild Boar Proxy", 1)
                     text = text.replace("Демо-состояние неизвестно", "Проверяю состояние…", 1)
                     text = text.replace("Предпросмотр UI · без live-команд", "Локальный профиль WBP", 1)

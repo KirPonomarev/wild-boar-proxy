@@ -30,6 +30,14 @@ class _IdCollector(HTMLParser):
 
 
 class WebWorkflowUiTests(unittest.TestCase):
+    def test_release_number_is_dynamic_and_launch_follows_the_role_picker(self):
+        self.assertIn("attr(data-desktop-version)", self.css)
+        self.assertNotRegex(self.css, r"LOCAL DESKTOP\s+\d+\.\d+")
+        workspace = self.html.split('<section id="chatSettings"', 1)[1].split("</section>", 1)[0]
+        self.assertLess(workspace.index('id="chatAssignments"'), workspace.index('id="startChat"'))
+        self.assertIn('aria-describedby="chatHint"', workspace)
+        self.assertIn('id="startChatStatus"', workspace)
+
     def test_native_roster_shows_settings_without_credentials(self):
         js = (UI / "scripts" / "overview.js").read_text(encoding="utf-8")
         for field in ("customRoster", "customRosterRows", "customRosterStatus", "manageCustomRoster"):

@@ -953,11 +953,11 @@ function updateChatMode() {
     btn.textContent = openingCustom ? "Запускаю…" : "Открыть Codex Custom";
   }
   text("chatHint", !allowed ? "Проверьте подключения или выберите другой режим."
-    : [mode !== "api_only" ? "Выбранный профиль проверяется при открытии." : "",
-      actors.some(a => !a.primary && a.transport !== "cli") ? "Запросы к API оплачиваются по тарифу провайдера." : "",
-      actors.some(a => a.transport === "cli") ? "Для каждого запроса CLI используется отдельный запуск." : "",
+    : [mode !== "api_only" ? "Профиль проверяется при запуске." : "",
+      actors.some(a => !a.primary && a.transport !== "cli") ? "Запросы к API платные." : "",
+      actors.some(a => a.transport === "cli") ? "Каждый вызов CLI запускается отдельно." : "",
       mode === "chatgpt_plus_api" && actors.some(a => a.alias === "DIP" && a.provider === "deepseek")
-        ? "В Codex Custom выберите «Luna + DIP», чтобы поручить задачу DeepSeek." : ""].filter(Boolean).join(" "));
+        ? "Для поручений выберите общую вкладку с DIP." : ""].filter(Boolean).join(" "));
   text("workflowCompanionStatus", actors.map(a => a.alias + " · " +
     (WORKFLOW_ROLE_PRESETS.get(chatRole(a).preset)?.label || (chatRole(a).preset ? "Своя роль" : "Без роли"))).join(" / "));
 }

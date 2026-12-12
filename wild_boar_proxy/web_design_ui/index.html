@@ -162,18 +162,19 @@
                   </select>
                 </label>
                 <div id="chatAssignments"></div>
+                <div class="launch-primary">
+                  <button id="startChat" class="button primary" type="button" aria-describedby="chatHint" hidden>Открыть Codex Custom</button>
+                  <div id="startChatStatus" role="status"></div>
+                  <p class="secondary" id="chatHint"></p>
+                </div>
               </section>
             </div>
             <section class="launch-check">
-              <small>Preflight</small>
-              <h2>Проверка запуска</h2>
-              <p data-workflow-health="quick-start" role="status">Проверяю локальную настройку…</p>
-              <p class="secondary" id="chatHint"></p>
-              <div class="launch-tools">
+              <div class="launch-summary">
+                <h2>Проверка запуска</h2>
                 <a href="?screen=workflows" data-screen-link="workflows">Открыть воркфлоу ↗</a>
-                <button id="startChat" class="button primary" type="button" hidden>Открыть Codex Custom</button>
               </div>
-              <div id="startChatStatus" role="status"></div>
+              <p data-workflow-health="quick-start" role="status">Проверяю локальную настройку…</p>
               <div id="originalControl" hidden>
                 <span>Основной Codex</span>
                 <button id="originalCheck" type="button">Проверить откат без запуска</button>
