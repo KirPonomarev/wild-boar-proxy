@@ -7374,7 +7374,7 @@ def _run_package_launchable_verify_impl(
         except (OSError, subprocess.SubprocessError):
             violating_entries.append("Codex Custom signature")
     elif (metadata.get("workflow_release") is True and sys.platform == "darwin"
-          and metadata.get("version") in {"0.3.8", WORKFLOW_DESKTOP_RELEASE_VERSION}):
+          and metadata.get("version") in {"0.3.8", "0.4.0", WORKFLOW_DESKTOP_RELEASE_VERSION}):
         violating_entries.append("Codex Custom missing")
     for file_path in list_launchable_package_entries(artifact_path):
         relative_path = file_path.relative_to(artifact_path)

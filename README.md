@@ -110,71 +110,124 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-The macOS workflow release 0.3.8 opens the local panel from Finder. By default
-it admits API workflows, API route controls, health refresh, and redacted
-diagnostic export. The explicit `--workflow-only` mode always blocks Codex
-launch. Both desktop modes block app copies, native window control, account
-onboarding, and the general launcher.
+The macOS workflow release 0.4.1 opens Wild Boar Proxy from Applications.
+WBP checks local configuration, manages connections and launches the separate
+native **Codex Custom** workspace. Keep the existing private deployment for
+this local build. Its account files and keys are excluded from the package.
 
-Open Wild Boar Proxy from Applications. Start and Overview show the local
-workflow configuration, including disabled routes and missing keys. Check the
-key in API Connections. To verify the provider, open Workflow, select `DIP`
-or `Agent 2`, and choose Live. Use the role menu to choose a preset or enter
-an instruction for each step. The configured `wbp-deepseek-chat` route is
-visible in API Connections.
+1. In **Старт**, press **Проверить статус**. This checks local readiness.
+   **Загрузить модели** in **Профили и провайдеры → Провайдеры** checks
+   provider access. Only a completed live response confirms delivery.
+2. Select **Codex + API**, **Только Codex** or **Только API**. When CLI
+   participants are configured, the menu refers to agents. Select a role
+   for each participant, then press **Открыть Codex Custom**. Repeating
+   the same launch focuses one window. Close it before changing modes.
+3. In Custom, select the primary model and effort available for the active
+   account. Choose a participant tab or address one by name, e.g.
+   `DIP: Ответь ровно pong`. Check the recipient and fee indication.
+   Enter sends and Shift + Enter inserts a line break.
+4. To delegate with the default team, choose **Оркестратор** for Luna
+   and **Разработчик** or **Ревьюер** for DIP. Choose **Luna + DIP** or
+   start with “Луна, забрифуй DeepSeek”. The button shows **Поручить DIP**.
+   The same thread shows the primary brief, provider reply and final review.
+   A direct turn has one recipient. An approved handoff uses one external
+   request per recipient. An error stops later steps without a retry or
+   provider substitution. **Остановить** cannot undo an already sent request.
+5. For two participants choose **Команда**, or name them in order, e.g.
+   “Луна, попроси DIP и Kimi проверить решение”. Confirm the order. The
+   primary model receives the first result before preparing the second brief.
+   **Детали ответов** shows the step, model, role, context, elapsed time
+   and a short local receipt reference. **Исходный текст** reveals literal
+   markup. The app does not fetch links or embed remote content.
 
-### Codex Custom on a provisioned Mac
+### Profiles and providers
 
-This release finishes the local launch path with a separate native macOS
-client. WBP owns setup and delivery receipts. The AppKit client owns the
-conversation. It uses the signed Codex app-server through private pipes.
-It does not launch, copy, patch or control the ChatGPT desktop app.
+The nested **Codex Custom.app** is an AppKit client without a network
+entitlement. WBP runs the signed Codex app-server over private pipes.
+The regular ChatGPT desktop app is never launched, copied or patched by
+this path. API-only mode starts no Codex engine. The explicit
+`--workflow-only` mode blocks account setup, Custom and Original launches.
 
-1. Open **Wild Boar Proxy** in Applications. On **Старт**, press **Проверить
-   статус** for a local route and key check. Only a live reply verifies delivery.
-2. Select **Codex + API**, **Только Codex** or **Только API**. Assign roles
-   independently. The panel remembers preset names by slot. Custom instructions
-   stay in memory. Roles grant no permissions.
-3. Press **Открыть Codex Custom**. For either mode with Luna, WBP checks
-   the dedicated Free identity and the model before showing the window.
-   API-only mode starts no Codex engine. A repeated launch with the same
-   settings focuses the existing window. Close it before changing modes.
-4. Choose **Luna**, **DeepSeek · DIP** or **Luna + DIP** in the window.
-   Change roles in the menu beside the tabs. A prefix such as `DIP:`
-   selects a participant. Check the recipient and fee indication, then press
-   Enter to send. Shift + Enter inserts a line break. **Вставить ответ**
-   puts the previous response into an editable draft for manual handoff.
+A provisioned deployment uses an owner-only `workflow-companion.json`
+in the data root. It binds a dedicated initial profile directory, label,
+account digest and saved sign-in file metadata. The local profile has its
+own `codex-home` and `runtime`, separate from the user's default login.
+WBP verifies the binding and plan before use. If the file or account
+changes, opening a chat with that identity is blocked. After 15 idle
+minutes the engine closes. A new submission rechecks the profile.
 
-#### Ask Luna to delegate a task
+- **Аккаунты** lets you name a new, dedicated profile, press
+  **Получить код**, sign in manually in a private browser window, then
+  choose **Сделать активным**. Use only a separate account. Verify the
+  browser identity before approving. WBP neither imports an existing
+  login nor switches on its own. Each added account is pinned to its own
+  sign-in and plan. Switching clears pending chat input and file selection.
+- **Провайдеры** accepts a key locally through a separate native pipe.
+  Select the appropriate region, load available models or enter an ID.
+  The initial list contains examples. DeepSeek, Kimi, GLM, Qwen and
+  OpenRouter have independent provider settings. Qwen accepts an optional
+  workspace ID. A successful catalogue lookup does not prove a paid turn.
+- **Участники** assigns one or two independently named external slots.
+  `Agent 1` is the primary participant. External slots retain `Agent 2`
+  and `Agent 3`. `DIP` is reserved for DeepSeek. Choose API or an admitted
+  Kimi or Qwen one-shot CLI with its own installation and login. An
+  unverified CLI stays unavailable. No CLI is installed or signed in
+  automatically. **Сохранить участников** updates the local selection.
+  **Вернуть команду WBP** restores the original configured team while
+  retaining credentials and conversations. **Только Codex** excludes both
+  external participants for that session.
 
-Use **Luna + DIP** for a self-contained request. Alternatively, with
-**Оркестратор** selected for Luna, start with “Луна, забрифуй DeepSeek”.
-Check that the button reads **Поручить DIP**. Luna prepares the brief
-in a fresh context. WBP checks the order, dispatches at most one paid API
-request with the selected DIP role, then returns the confirmed reply to
-Luna for review. The transcript shows the brief, DIP reply and final check.
-If review fails, the confirmed response remains visible. There is no automatic
-retry. Ordinary direct messages have one recipient.
+### Context, roles and workflows
 
-The transcript is shared visually. Direct Luna conversations keep their
-own context until the primary role changes. Each API request starts fresh.
-The client is text-only and has no access to projects. The session ends on
-close or after 15 idle minutes. To start over, close the window and reopen
-it from WBP. The deployed panel displays delivery metadata only. The separate
-**Воркфлоу** editor supports `fresh`, `continue` and `fork` for multi-step runs.
+The role menu offers **Оркестратор**, **Сканер**, **Глубокий анализ**,
+**Исследователь**, **Планировщик**, **Разработчик**, **Ревьюер**,
+**Тестировщик**, **Без роли** and **Своя инструкция**. Roles are instructions
+only. The panel remembers preset names. A saved sequence includes its own
+instructions and tasks. A changed connection must be reselected explicitly.
+
+The conversation is shared on screen. **Только запрос** starts with no
+earlier messages. **Мой диалог** includes visible exchanges for the same
+participant and binding. **Общий тред** authorizes up to 24 earlier visible
+messages for one submission. Use **Вставить ответ** to quote deliberately
+or **Ветка** to branch at a selected message. The local history is scoped
+to each profile, with a separate API-only area. The ledger retains up to
+240 entries per thread and prunes expired entries on access after seven days.
+Archiving removes a thread from Recents without deleting it.
+
+**Цепочки** supports up to eight sequential steps. Choose a participant
+and role per step, then choose an earlier result to include if needed.
+Review the recipients and number of external requests before starting.
+Saved templates can be reopened or removed. The separate WBP **Воркфлоу**
+screen handles API workflows and controlled tests. Provider conversations
+stay in the native window.
+
+### Projects and rollback
+
+Use **Выбрать проект** to open a project folder. Preview files, then
+attach up to 16 supported text files totalling 32,000 characters.
+WBP checks for changed files, links and sensitive content. Review the
+selection yourself before sharing it. External delivery requires a separate
+confirmation of the recipients and selected files. In a team request those
+files accompany each approved brief. For an edit, enable **Правки**.
+Only the final proposal can be applied. Review **Изменения**, use
+**Проверить копию**, then **Применить** or **Отклонить**. The checks run
+in a disposable, filtered copy with outbound network access denied.
+They cover Python syntax, unittest, pytest and Node tests when the required
+local tools are available. Dependencies and hidden files can be absent.
+
+Changes require a writable supported Git checkout and an exclusive lease.
+The client can replace exact fragments in attached files and propose new
+text files. **Откатить правку** restores the last applied change if the
+files still match. If writing was interrupted, recovery takes precedence
+over a new edit. The model has no direct shell or project write access.
+
+**Основной Codex → Проверить откат без запуска** exercises temporary routing
+on synthetic files, including conflicting providers, malformed TOML,
+concurrent edits and link substitution. This is an offline rehearsal only.
+It grants no access to the regular account or permission to launch it.
 
 Local macOS builds require the Swift compiler and codesign. The nested
-**Codex Custom.app** is ad hoc signed with App Sandbox enabled. The native
-window has no network entitlement and receives no authentication material.
-
-The separate companion mode requires a private owner-provisioned
-`workflow-companion.json` in the deployment data root. It binds a dedicated
-profile directory, display label, account ID digest and saved sign-in file
-metadata. The profile keeps its own `codex-home` and private `runtime`
-directory. A changed sign-in file or wrong account blocks the chat. The
-launcher cannot import a login, refresh the saved file, or switch accounts.
-Keep this binding and all account files out of the repo and the package.
-WBP uses its own local API credential store for DIP.
+client is ad hoc signed with App Sandbox enabled.
 
 ```bash
 python3 -m wild_boar_proxy package launchable build --workflow-release --output-dir /tmp/wbp-local-release --json
@@ -187,18 +240,22 @@ private to the local user (mode `0600`). Set its `data_root` to the absolute
 path of the private WBP directory containing `home`, `profile`, and `managed`.
 Set `port` to the local panel's port and `owner_authorization_phrase` to the
 operator's authorization for live dispatch. The provider key stays in the
-existing credential store under `managed`; the build does not package it.
+existing credential store under `managed`. The build excludes it.
 Copy `WildBoarProxy.app` to Applications and open it. Opening it again reuses
 the running panel for the same deployment. For package smoke
 verification, the executable accepts `--smoke-web-shell-json` and uses an
 isolated temporary deployment.
 
-To roll back 0.3.8, finish any active workflow, close the chat and stop the
-WBP panel. Restore the saved 0.3.7 WBP bundle in Applications and reopen it.
-Keep the companion binding, profile directories,
-sign-in and credential store in place. The compatibility checkpoint before the Flash setup is
+To roll back the local 0.4.1 build, finish any active work, close Custom,
+stop only the WBP panel and restore the saved WBP bundle from before the
+update in Applications. Reopen WBP. Leave the deployment, account bindings,
+API credentials, conversations and undo records in place. Older versions
+may not display newer profiles, rosters or history. Keep a copy of the
+current app to return to this version.
+
+The compatibility checkpoint before the Flash setup is
 `bf9f674be74fe9e5e799930b5da1516d643d00b0`. That revision predates
-`--workflow-only`; run it with the default read-only panel if you need that
+`--workflow-only`. Run it with the default read-only panel if you need that
 checkpoint for diagnosis.
 
 ### Development and verification

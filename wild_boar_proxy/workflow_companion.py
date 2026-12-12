@@ -22,6 +22,8 @@ import time
 import tomllib
 from typing import Any, Callable, TYPE_CHECKING
 
+from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
+
 if TYPE_CHECKING:
     from .web_workflow_control import WorkflowControlState
 
@@ -529,7 +531,7 @@ class WorkflowCompanion:
         self._rpc = _Channel(self.root / "codex-home", scratch)
         self._rpc.plan = self.plan
         self._rpc.cancel = self.cancel
-        self._rpc.request("initialize", clientInfo={"name": "wbp", "version": "0.4.0"})
+        self._rpc.request("initialize", clientInfo={"name": "wbp", "version": WORKFLOW_DESKTOP_RELEASE_VERSION})
         self._rpc.send({"method": "initialized", "params": {}})
         self._verify_account()
         if self.custom:

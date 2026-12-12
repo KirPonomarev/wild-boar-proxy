@@ -15,6 +15,7 @@ import time
 from typing import Any, Callable
 
 from .custom_local import check_text, directory, read_record, write_record
+from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
 from .workflow_companion import (
     CompanionError, WorkflowCompanion, _Channel, _LOGIN_CONFIG, _private_directory, verify_executable,
 )
@@ -122,7 +123,7 @@ class Profiles:
             rpc = _Channel(profile, home, enroll=True)
             try:
                 rpc.cancel = cancel
-                rpc.request("initialize", clientInfo={"name": "wbp", "version": "0.4.0"})
+                rpc.request("initialize", clientInfo={"name": "wbp", "version": WORKFLOW_DESKTOP_RELEASE_VERSION})
                 rpc.send({"method": "initialized", "params": {}})
                 if rpc.request("account/read", refreshToken=False).get("account") is not None:
                     raise CompanionError("WBP_CUSTOM_SIGN_IN", "Новый профиль должен быть пустым.")

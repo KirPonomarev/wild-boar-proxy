@@ -9040,7 +9040,7 @@ button:disabled {
 }
 .desktop[data-workflow-release] .window::after { display: none; }
 .desktop[data-workflow-release] .window::before {
-  content: "WBP  /  LOCAL DESKTOP  0.4.0";
+  content: "WBP  /  LOCAL DESKTOP  0.4.1";
   position: absolute;
   inset: 0 0 auto;
   height: 30px;
