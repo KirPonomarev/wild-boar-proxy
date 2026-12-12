@@ -6559,18 +6559,21 @@ def build_launchable_installer_stage_admission(
     *,
     artifact_verified: bool,
     boundary_verified: bool,
+    native_launcher: bool = False,
 ) -> dict[str, Any]:
+    from .mac_launcher import STRATEGY
+
     return {
         "schema_version": LAUNCHABLE_PACKAGE_INSTALLER_STAGE_SCHEMA_VERSION,
         "status": LAUNCHABLE_PACKAGE_INSTALLER_STAGE_STATUS,
         "strategy": LAUNCHABLE_PACKAGE_INSTALLER_STAGE_STRATEGY,
         "input_artifact_kind": LAUNCHABLE_PACKAGE_ARTIFACT_KIND,
         "installable_artifact_kind": LAUNCHABLE_PACKAGE_ARTIFACT_KIND,
-        "desktop_shell_strategy": LAUNCHABLE_PACKAGE_DESKTOP_SHELL_STRATEGY,
+        "desktop_shell_strategy": STRATEGY if native_launcher else LAUNCHABLE_PACKAGE_DESKTOP_SHELL_STRATEGY,
         "production_release_claim": "not_made",
         "production_release_status": LAUNCHABLE_PACKAGE_PRODUCTION_RELEASE_STATUS,
         "release_gate_reason": LAUNCHABLE_PACKAGE_RELEASE_GATE_REASON,
-        "signing_status": "not_signed",
+        "signing_status": "ad_hoc" if native_launcher else "not_signed",
         "notarization_status": "not_notarized",
         "dmg_status": "not_built",
         "pkg_status": "not_built",
@@ -6669,7 +6672,7 @@ def probe_runtime_tk_support(runtime_executable: Path) -> dict[str, Any]:
 
 
 def render_launchable_package_info_plist(
-    *, workflow_release: bool = False, release_version: str | None = None
+    *, workflow_release: bool = False, release_version: str | None = None, native_launcher: bool = False,
 ) -> str:
     if workflow_release:
         from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
@@ -6679,6 +6682,19 @@ def render_launchable_package_info_plist(
     else:
         identifier_suffix = "experimental"
         version = "0.0-experimental"
+    app_info = f"""
+  <key>CFBundleVersion</key>
+  <string>{version}</string>
+  <key>CFBundleIconFile</key>
+  <string>WildBoarProxy.icns</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSPrincipalClass</key>
+  <string>NSApplication</string>
+  <key>NSQuitAlwaysKeepsWindows</key>
+  <false/>
+  <key>LSMultipleInstancesProhibited</key>
+  <true/>""" if native_launcher else ""
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -6694,7 +6710,7 @@ def render_launchable_package_info_plist(
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>{version}</string>
+  <string>{version}</string>{app_info}
 </dict>
 </plist>"""
 
@@ -7101,6 +7117,9 @@ def _run_package_launchable_build_impl(
     executable_path = launchable_package_executable_path(output_dir)
     plist_path = launchable_package_info_plist_path(output_dir)
     resources_root = launchable_package_resources_root(output_dir)
+    from . import mac_launcher
+
+    native_launcher = workflow_release and sys.platform == "darwin"
     if artifact_path.exists():
         shutil.rmtree(artifact_path)
     try:
@@ -7110,16 +7129,19 @@ def _run_package_launchable_build_impl(
             destination = resources_root / relative_path
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(file_path, destination)
-        write_text_atomic(plist_path, render_launchable_package_info_plist(workflow_release=workflow_release).rstrip("\n"))
+        write_text_atomic(plist_path, render_launchable_package_info_plist(
+            workflow_release=workflow_release, native_launcher=native_launcher,
+        ).rstrip("\n"))
         write_executable_text_atomic(
-            executable_path,
+            artifact_path / mac_launcher.BOOTSTRAP if native_launcher else executable_path,
             render_launchable_package_launcher_script(runtime_executable, workflow_release=workflow_release),
         )
-        if workflow_release and sys.platform == "darwin":
+        if native_launcher:
             from .custom_client import build_helper
             from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
 
             build_helper(artifact_path, WORKFLOW_DESKTOP_RELEASE_VERSION)
+            mac_launcher.build(artifact_path)
         artifact_digest = hash_directory_files(artifact_path)
         metadata = {
             "schema_version": LAUNCHABLE_PACKAGE_SCHEMA_VERSION,
@@ -7129,6 +7151,7 @@ def _run_package_launchable_build_impl(
             "installer_stage_admission": build_launchable_installer_stage_admission(
                 artifact_verified=False,
                 boundary_verified=False,
+                native_launcher=native_launcher,
             ),
             **build_launchable_runtime_dependency_truth(),
             "runtime_executable": str(runtime_executable),
@@ -7162,6 +7185,11 @@ def _run_package_launchable_build_impl(
             metadata["desktop_shell_entrypoint"] = "wild_boar_proxy.workflow_desktop_release"
             metadata.pop("source_root", None)
             metadata.pop("legacy_tk_shell_entrypoint", None)
+            if native_launcher:
+                metadata.update(desktop_shell_strategy=mac_launcher.STRATEGY,
+                                desktop_shell_entrypoint=mac_launcher.ENTRYPOINT,
+                                default_desktop_surface=mac_launcher.SURFACE,
+                                native_launcher=True, starts_local_server=False)
         write_json_artifact(metadata_path, metadata)
         metadata_sha256 = hash_file(metadata_path)
         manifest = {
@@ -7207,14 +7235,12 @@ def _run_package_launchable_build_impl(
                 "runtime_executable": str(runtime_executable),
                 **build_launchable_runtime_dependency_truth(),
                 "runtime_tkinter_available": runtime_probe["tkinter_available"] is True,
-                "installer_stage_admission": build_launchable_installer_stage_admission(
-                    artifact_verified=False,
-                    boundary_verified=False,
-                ),
-                "desktop_shell_strategy": LAUNCHABLE_PACKAGE_DESKTOP_SHELL_STRATEGY,
+                "installer_stage_admission": metadata["installer_stage_admission"],
+                "desktop_shell_strategy": metadata["desktop_shell_strategy"],
                 "desktop_shell_entrypoint": metadata["desktop_shell_entrypoint"],
                 **({"workflow_release": True, "version": metadata["version"]} if workflow_release else {}),
-                "default_desktop_surface": "web_design_live_server",
+                **({"native_launcher": True, "starts_local_server": False} if native_launcher else {}),
+                "default_desktop_surface": metadata["default_desktop_surface"],
                 "local_only_bind_required": True,
                 "public_bind_allowed": False,
             }
@@ -7362,9 +7388,25 @@ def _run_package_launchable_verify_impl(
         )
     violating_entries: list[str] = []
     from .custom_client import HELPER, HELPER_FILES, verify_helper
+    from . import mac_launcher
     from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
 
     native = metadata.get("workflow_release") is True and (artifact_path / HELPER).exists()
+    native_launcher = metadata.get("native_launcher") is True
+    if native_launcher:
+        if (not native or metadata.get("desktop_shell_strategy") != mac_launcher.STRATEGY
+                or metadata.get("desktop_shell_entrypoint") != mac_launcher.ENTRYPOINT
+                or metadata.get("default_desktop_surface") != mac_launcher.SURFACE
+                or metadata.get("starts_local_server") is not False
+                or not all((artifact_path / entry).is_file() for entry in mac_launcher.FILES)):
+            violating_entries.append("native WBP launcher")
+        elif sys.platform == "darwin":
+            try:
+                mac_launcher.verify(artifact_path)
+            except (OSError, subprocess.SubprocessError):
+                violating_entries.append("native WBP signature")
+    elif native and metadata.get("version") == WORKFLOW_DESKTOP_RELEASE_VERSION:
+        violating_entries.append("native WBP launcher missing")
     if native:
         try:
             if sys.platform == "darwin":
@@ -7380,6 +7422,8 @@ def _run_package_launchable_verify_impl(
         relative_path = file_path.relative_to(artifact_path)
         if file_path.is_symlink():
             violating_entries.append(relative_path.as_posix())
+            continue
+        if native_launcher and relative_path in mac_launcher.FILES:
             continue
         if native and relative_path in HELPER_FILES:
             continue
@@ -7401,6 +7445,7 @@ def _run_package_launchable_verify_impl(
     installer_stage_admission = build_launchable_installer_stage_admission(
         artifact_verified=True,
         boundary_verified=not violating_entries,
+        native_launcher=native_launcher,
     )
     runtime_path_exists = False
     runtime_path_executable = False
@@ -7421,15 +7466,17 @@ def _run_package_launchable_verify_impl(
         )
         if not is_workflow_release or not version_valid:
             violating_entries.append("workflow-release metadata")
-        if executable_path.is_file() and not executable_path.is_symlink() and (
+        bootstrap_path = artifact_path / mac_launcher.BOOTSTRAP if native_launcher else executable_path
+        if bootstrap_path.is_file() and not bootstrap_path.is_symlink() and (
             not Path(runtime_executable).is_absolute()
-            or executable_path.read_text(encoding="utf-8", errors="replace")
+            or bootstrap_path.read_text(encoding="utf-8", errors="replace")
             != render_launchable_package_launcher_script(Path(runtime_executable), workflow_release=True) + "\n"
         ):
             violating_entries.append("workflow-release launcher")
         if version_valid and plist_path.is_file() and not plist_path.is_symlink() and (
             plist_path.read_text(encoding="utf-8", errors="replace")
-            != render_launchable_package_info_plist(workflow_release=True, release_version=version).rstrip("\n") + "\n"
+            != render_launchable_package_info_plist(workflow_release=True, release_version=version,
+                                                    native_launcher=native_launcher).rstrip("\n") + "\n"
         ):
             violating_entries.append("workflow-release Info.plist")
     if violating_entries:
@@ -7489,7 +7536,8 @@ def _run_package_launchable_verify_impl(
                 "metadata_sha256_observed": observed_metadata_sha256,
                 "metadata_checksum_match": True,
                 "boundary_check": {"status": "passed", "violating_entries": []},
-                **({"workflow_release": True} if is_workflow_release else {}),
+                **({"workflow_release": True, "version": metadata["version"]} if is_workflow_release else {}),
+                **({"native_launcher": True, "starts_local_server": False} if native_launcher else {}),
                 "runtime_executable": runtime_executable,
                 "runtime_path_exists": runtime_path_exists,
                 "runtime_path_executable": runtime_path_executable,

@@ -3131,7 +3131,15 @@ class CliTests(unittest.TestCase):
             "--workflow-release", "--json",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(json.loads(result.stdout)["package_result"]["workflow_release"])
+        package = json.loads(result.stdout)["package_result"]
+        self.assertTrue(package["workflow_release"])
+        if sys.platform == "darwin":
+            self.assertEqual(package["default_desktop_surface"], "native_wbp_launcher")
+            self.assertEqual(package["desktop_shell_entrypoint"], "Contents/MacOS/WildBoarProxy")
+            self.assertIs(package["native_launcher"], True)
+            self.assertIs(package["starts_local_server"], False)
+            self.assertEqual(package["desktop_shell_strategy"], "native_appkit_private_pipes")
+            self.assertEqual(package["installer_stage_admission"]["signing_status"], "ad_hoc")
 
         hostile = root / "hostile-checkout"
         (hostile / "wild_boar_proxy").mkdir(parents=True)
@@ -3147,6 +3155,15 @@ class CliTests(unittest.TestCase):
                              icon.read_bytes(), str(relative))
         launcher = app / "Contents/MacOS/WildBoarProxy"
         env = self.env(include_launcher_override=False) | {"PYTHONPATH": str(hostile)}
+        if sys.platform == "darwin":
+            self.assertTrue((app / "Contents/Resources/Workflow.sh").is_file())
+            icon = (app / "Contents/Resources/WildBoarProxy.icns").read_bytes()
+            self.assertEqual(icon[:4], b"icns")
+            self.assertEqual(int.from_bytes(icon[4:8], "big"), len(icon))
+            # Only the native window may ask for the private controller.
+            self.assertEqual(subprocess.run(
+                [str(launcher), "--native-launcher"], cwd=hostile, env=env, timeout=10,
+            ).returncode, 2)
         run = subprocess.run(
             [str(launcher), "--smoke-web-shell-json"],
             cwd=hostile, env=env, text=True, capture_output=True, timeout=45,

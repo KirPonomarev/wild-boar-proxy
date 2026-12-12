@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-build is **0.6.2**. Its [desktop instructions](#local-desktop-build-and-rollback)
+build is **0.7.0**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,23 +112,26 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-The macOS workflow release 0.6.2 opens the Wild Boar Proxy panel from
-Applications. **Открыть Codex Custom** launches the separate native workspace
-with the profile and participants shown on **Старт**. The regular ChatGPT
-desktop stays untouched. Keep the existing private deployment for this local
-build. Its account files and keys are excluded from the package.
+Open **Wild Boar Proxy** in Applications. The 0.7.0 macOS app shows a
+native start window with the boar mark, separate profile and team. All
+conversation and project work happens in **Codex Custom**. Finder starts
+no web server, opens no browser and leaves the regular ChatGPT desktop
+alone. The local build requires its existing private WBP deployment.
+Account files and provider credentials are excluded from the package.
 
-1. In **Старт**, **Проверить статус** refreshes the team and checks local
-   readiness. Each active participant appears next to their role.
-   **Загрузить модели** in **Профили и провайдеры → Провайдеры** checks
-   provider access. Only a completed live response confirms delivery.
-   If WBP restarts while the page is open, click **Перезагрузить панель**
-   and confirm the profile and roles again. A stale page cannot replay the
-   previous launch. Reload pages from older builds with **⌘R**.
+1. **Проверить статус** (⌘R) refreshes the local profile, team and
+   connections. Check the name under the boar title and the time of the
+   last successful check. This sends no model request. **Настройки**
+   (⌘,) opens the separate settings in Custom. **Провайдеры → Загрузить
+   модели** checks provider access. Only a completed answer proves delivery.
+   Close the settings window to return to WBP.
 2. Select **Codex + API**, **Только Codex** or **Только API**. When CLI
    participants are configured, the menu refers to agents. Select a role
-   for each participant, then press **Открыть Codex Custom**. Repeating
-   the same launch focuses one window. Close it before changing modes.
+   for each participant, then press **Открыть Codex Custom** (⌘O).
+   **Перейти в Codex Custom** returns to the existing window without
+   reopening the session or applying old roles. Close Custom before
+   changing modes. Closing the start window keeps a running Custom alive.
+   Click the WBP Dock icon to bring the launcher back.
 3. In Custom, select a primary model and reasoning effort from the active
    account's catalogue. Custom uses the default reported by Codex. The role
    stays assigned to Codex when you switch models. Choose a participant tab
@@ -270,7 +273,9 @@ Changing recipients clears a one-use history grant.
 The role menu offers **Оркестратор**, **Сканер**, **Глубокий анализ**,
 **Исследователь**, **Планировщик**, **Разработчик**, **Ревьюер**,
 **Тестировщик**, **Без роли** and **Своя инструкция**. Roles are instructions
-only. The panel remembers preset names. A saved sequence includes its own
+only. The native launcher keeps its selections in memory while the same
+team is active. It clears them on a profile or team change. The optional
+web panel remembers preset names. A saved sequence includes its own
 instructions and tasks. Switching a step to another participant selects
 that participant's own role. A changed connection must be reselected
 explicitly and does not inherit the previous custom instruction.
@@ -348,10 +353,18 @@ path of the private WBP directory containing `home`, `profile`, and `managed`.
 Set `port` to the local panel's port and `owner_authorization_phrase` to the
 operator's authorization for live dispatch. The provider key stays in the
 existing credential store under `managed`. The build excludes it.
-Copy `WildBoarProxy.app` to Applications and open it. Opening it again reuses
-the running panel for the same deployment. For package smoke
-verification, the executable accepts `--smoke-web-shell-json` and uses an
-isolated temporary deployment.
+Copy `WildBoarProxy.app` to Applications and open it. The outer application
+and its sandboxed helper are signed locally. The package is for local use
+and has no notarization or cross-machine portability claim. WBP exchanges
+the public team selection and window actions with its controller over
+private pipes. An exclusive deployment lock prevents simultaneous native
+and web controllers. The explicit `--no-open-browser` command keeps the
+loopback web panel available separately. Close the other controller first.
+The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+To roll back 0.7.0, finish active work, close Custom and quit WBP. Restore
+the saved 0.6.2 application in Applications. Keep the same deployment,
+credentials and history. The previous version opens a local web panel.
 
 To roll back 0.6.2, finish active work, close Custom and stop the WBP
 panel. Restore the saved 0.6.1 application in Applications and reload

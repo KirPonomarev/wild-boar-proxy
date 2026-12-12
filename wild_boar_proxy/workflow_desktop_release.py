@@ -90,7 +90,8 @@ def main(argv: list[str]) -> int:
             packet, code = run_desktop_web_shell_smoke(workflow_only=True)
         print(json.dumps(packet, ensure_ascii=False))
         return code
-    if argv not in ([], ["--no-open-browser"]):
+    native = argv == ["--native-launcher"] and sys.platform == "darwin"
+    if not native and argv not in ([], ["--no-open-browser"]):
         print("Unsupported workflow desktop release argument.", file=sys.stderr)
         return 2
     owner_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
@@ -106,15 +107,22 @@ def main(argv: list[str]) -> int:
             companion = None
         configure_process(root)
         from .desktop_web_shell import FULL_ACTION_PHASE, run_desktop_web_shell
+        from .native_launcher import controller_lease, run
 
-        return run_desktop_web_shell(
-            port=port,
-            open_browser=not argv,
-            action_phase=FULL_ACTION_PHASE,
-            workflow_only=companion is None,
-            workflow_companion=companion,
-            owner_authorization_phrase=authorization,
-        )
+        with controller_lease(root):
+            if native:
+                return run(root, companion, authorization, sys.stdin.buffer, sys.stdout.buffer)
+            return run_desktop_web_shell(
+                port=port,
+                open_browser=not argv,
+                action_phase=FULL_ACTION_PHASE,
+                workflow_only=companion is None,
+                workflow_companion=companion,
+                owner_authorization_phrase=authorization,
+            )
+    except BlockingIOError:
+        print("Another WBP controller already owns this deployment.", file=sys.stderr)
+        return 3
     except (OSError, ValueError) as exc:
         print(f"Workflow desktop could not start: {exc}", file=sys.stderr)
         return 2

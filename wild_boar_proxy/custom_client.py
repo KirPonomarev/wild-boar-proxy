@@ -57,7 +57,7 @@ def build_helper(artifact: Path, version: str) -> None:
         "NSQuitAlwaysKeepsWindows": False,
     }))
     source = artifact / "Contents/Resources/app/wild_boar_proxy"
-    files = [source / name for name in ("CodexCustom.swift", "CustomSettings.swift", "CustomFiles.swift",
+    files = [source / name for name in ("CustomWidgets.swift", "CodexCustom.swift", "CustomSettings.swift", "CustomFiles.swift",
                                           "CustomSequences.swift", "CustomChat.swift", "CustomText.swift",
                                           "CustomCommands.swift")]
     try:
@@ -143,6 +143,7 @@ class NativeClient:
         self.window = None
         self.output_lock = Lock()
         self.workspace = None
+        self.workspace_thread = None
         self._revision_key = secrets.token_bytes(32)
 
     def _launch_snapshot(self):
@@ -179,6 +180,16 @@ class NativeClient:
     def _emit(self, child, data):
         with self.output_lock:
             _send(child, data)
+
+    def focus(self) -> dict:
+        """Return to this controller's workspace without replaying old role choices."""
+        with self.lock:
+            if self.process is None or self.process.poll() is not None or not self.workspace:
+                return _blocked("WBP_CUSTOM_CLOSED", "Окно уже закрыто. Обновите статус.")
+            if self.workspace.mode != "settings":
+                self.workspace.require_profile()
+            self._emit(self.process, {"event": "focus"})
+            return {**self.window, "reused": True}
 
     def launch(self, mode: str, choices: dict, *, launch_revision: str = "") -> dict:
         if not self.lock.acquire(blocking=False):
@@ -278,7 +289,9 @@ class NativeClient:
             self.window = {"status": "ok", "machine_error_code": "OK", "pid": child.pid, "window": ready["window"]}
             self.configuration = (mode, choices)
             self.workspace = workspace
-            Thread(target=self._serve_workspace, args=(child, workspace), daemon=True).start()
+            worker = Thread(target=self._serve_workspace, args=(child, workspace), daemon=True)
+            worker.start()
+            self.workspace_thread = worker
             self.process = child
             return dict(self.window)
         finally:

@@ -1,0 +1,261 @@
+# SPDX-FileCopyrightText: 2026 Kirill Ponomarev
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Native WBP startup with isolated state. No application or account required."""
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from wild_boar_proxy import native_launcher as panel
+from wild_boar_proxy.custom_client import ROLES
+from wild_boar_proxy.workflow_companion import CompanionError
+
+
+class NativeStartTests(unittest.TestCase):
+    def setUp(self):
+        self.actors = [dict(alias="Codex", primary=True, provider="chatgpt"),
+                       dict(alias="DIP", primary=False, provider="deepseek")]
+        self.connections = [dict(alias="DIP", ready=True, model="test-flash", provider="deepseek",
+                                 transport="api", state="configured", internal="never-emit")]
+        self.binding = SimpleNamespace(label="Fixture", plan="free", profile="never-emit")
+        self.registry = {"private": "never-emit"}
+        self.client = Mock(process=None, workspace=None)
+        self.client.state.live_dispatch_authorized = True
+        self.client._launch_snapshot.side_effect = lambda: (self.binding, self.registry, self.connections, self.revision)
+        self.revision = "ab" * 32
+        self.client.launch.return_value = {"status": "ok", "window": 40, "pid": 42, "machine_error_code": "OK"}
+        self.engine = Mock()
+        self.status = {"status": "ok", "workflow_health": {"live_configuration_ready": True,
+                                                         "provider_request_sent": False}}
+        for name, value in (("chat_actors", self.actors), ("build_workflow_health_snapshot", self.status)):
+            handle = patch.object(panel, name, return_value=value)
+            handle.start()
+            self.addCleanup(handle.stop)
+        handle = patch.object(panel, "Profiles")
+        self.capture = handle.start().return_value.capture
+        self.capture.return_value = self.binding, self.engine
+        self.addCleanup(handle.stop)
+        self.panel = panel.Launcher(self.client)
+        self.request = dict(action="open", mode="chatgpt_plus_api",
+                            roles={"Codex": "orchestrator", "DIP": "developer"}, revision=self.revision)
+
+    def test_idle_status_and_all_roles(self):
+        self.assertEqual(self.panel.handle(self.request)["status"], "blocked")
+        result = self.panel.handle({"action": "status"})
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["profile"], "Fixture")
+        self.assertEqual(result["plan"], "free")
+        self.assertEqual(result["revision"], self.revision)
+        self.assertEqual([x["id"] for x in result["roles"]], list(ROLES))
+        self.assertTrue(result["apiReady"] and result["primaryReady"])
+        self.assertNotIn("never-emit", json.dumps(result))
+        self.engine._verify_profile.assert_called()
+        self.client.launch.assert_not_called()
+        for mode, aliases in (("chatgpt_only", ["Codex"]), ("api_only", ["DIP"]),
+                              ("chatgpt_plus_api", ["Codex", "DIP"])):
+            for role in [*ROLES, {"custom": "Проверь основной вывод."}]:
+                with self.subTest(mode=mode, role=role):
+                    choices = {a: role for a in aliases}
+                    request = dict(self.request, mode=mode, roles=choices)
+                    result = self.panel.handle(request)
+                    self.assertEqual(result["status"], "ok")
+                    self.assertTrue(result["opened"])
+                    self.assertNotIn("pid", result)
+                    self.client.launch.assert_called_with(mode, choices, launch_revision=self.revision)
+
+    def test_no_assumption_of_delivery_or_silent_switch(self):
+        self.panel.handle({"action": "status"})
+        self.revision = "cd" * 32
+        changed = self.panel.handle(self.request)
+        self.assertEqual(changed["machine_error_code"], "WBP_CUSTOM_LAUNCH_CHANGED")
+        self.assertEqual(self.panel.handle(dict(self.request, revision=self.revision))["status"], "blocked")
+        self.status["workflow_health"]["live_configuration_ready"] = False
+        result = self.panel.handle({"action": "status"})
+        self.assertFalse(result["apiReady"])
+        self.assertTrue(result["primaryReady"])
+        self.assertEqual(self.panel.handle(dict(self.request, revision=self.revision))["status"], "blocked")
+        self.client.launch.assert_not_called()
+        self.assertEqual(self.panel.handle(dict(self.request, mode="chatgpt_only",
+                                                roles={"Codex": ""}, revision=self.revision))["status"], "ok")
+
+    def test_profile_unavailable_and_bad_team(self):
+        self.engine._verify_profile.side_effect = CompanionError("PRIVATE", "never-emit")
+        for request in ({"action":"status"}, self.request):
+            packet = self.panel.handle(request)
+            self.assertEqual(packet["status"], "blocked")
+            self.assertNotIn("never-emit", json.dumps(packet))
+        self.engine._verify_profile.side_effect = None
+        self.capture.return_value = object(), self.engine
+        self.assertEqual(self.panel.handle({"action":"status"})["status"], "blocked")
+        self.capture.return_value = self.binding, self.engine
+        self.connections[0]["alias"] = "Other"
+        self.assertFalse(self.panel.handle({"action": "status"})["apiReady"])
+        self.assertEqual(self.panel.handle(self.request)["status"], "blocked")
+        self.client.launch.assert_not_called()
+
+    def test_no_wrong_commands_or_blank_roles(self):
+        self.panel.handle({"action": "status"})
+        for request in (None, [], {}, {"action": "settings", "profile":"p"}, {"action":"open_original"},
+                        {"action":"status", "text":"hi"}, dict(self.request,revision=0), dict(self.request,roles=[]),
+                        dict(self.request, mode="settings"), dict(self.request, mode="chatgpt_only"),
+                        dict(self.request, roles={"Codex":"unknown","DIP":""}),
+                        dict(self.request, roles={"Codex":"","DIP":{"custom":"  "}}),
+                        dict(self.request, roles={"Codex":{"custom":"x"*4097},"DIP":""})):
+            self.assertEqual(self.panel.handle(request)["status"], "blocked")
+        self.client.launch.assert_not_called()
+        self.assertEqual(self.panel.handle({"action":"settings"})["status"], "ok")
+        self.client.launch.assert_called_once_with("settings", {})
+        self.client.state.live_dispatch_authorized = False
+        for request in (self.request, {"action":"settings"}, {"action":"status"}):
+            self.assertEqual(self.panel.handle(request)["status"], "blocked")
+        self.assertEqual(self.client.launch.call_count,1)
+
+    def test_pipe_replies_one_for_one_without_leaking_arguments(self):
+        source=io.BytesIO(b'{}\nnull\nbad\n{"action":"status"}\n')
+        output=io.BytesIO()
+        panel.serve(self.panel,source,output)
+        packets=[json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual([row["status"] for row in packets],["blocked","blocked","blocked","ok"])
+        self.assertNotIn(b"never-emit",output.getvalue())
+        source=io.BytesIO(b'x'*(panel.MAX_FRAME+1)+b'\n{"action":"settings"}\n')
+        panel.serve(self.panel,source,io.BytesIO())
+        self.client.launch.assert_not_called()
+
+    def test_existing_workspace_is_focused_without_resubmitting_roles(self):
+        self.panel.handle({"action":"status"})
+        self.client.process=Mock()
+        self.client.process.poll.return_value=None
+        self.client.focus.return_value={"status":"ok","machine_error_code":"OK","window":18}
+        self.assertTrue(self.panel.handle({"action":"status"})["opened"])
+        self.assertEqual(self.panel.handle(self.request)["status"],"blocked")
+        self.assertEqual(self.panel.handle({"action":"focus"})["status"],"ok")
+        self.client.focus.assert_called_once()
+        self.client.launch.assert_not_called()
+
+    def test_exclusive_owner_without_persistent_markers(self):
+        with tempfile.TemporaryDirectory() as path:
+            root=Path(path).resolve()
+            with panel.controller_lease(root):
+                with self.assertRaises(BlockingIOError), panel.controller_lease(root):
+                    self.fail("overlapping desktop controllers")
+            with panel.controller_lease(root):
+                self.assertEqual(list(root.iterdir()),[])
+
+
+class ControllerIntegrationTests(unittest.TestCase):
+    def test_only_the_owned_workspace_can_receive_focus(self):
+        client = panel.NativeClient(Mock(), Mock())
+        self.assertEqual(client.focus()["machine_error_code"], "WBP_CUSTOM_CLOSED")
+        child = Mock()
+        child.poll.return_value = None
+        client.window = {"status": "ok", "window": 2}
+        client.process = child
+        client.workspace = Mock(mode="chatgpt_plus_api")
+        with patch.object(client, "_emit") as send:
+            client.workspace.require_profile.side_effect = CompanionError("WBP_CUSTOM_PROFILE_CHANGED", "")
+            client.state.live_dispatch_authorized = True
+            self.assertEqual(panel.Launcher(client).handle({"action": "focus"})["status"], "blocked")
+            send.assert_not_called()
+            client.workspace.require_profile.side_effect = None
+            self.assertTrue(client.focus()["reused"])
+            send.assert_called_once_with(child, {"event": "focus"})
+            child.poll.return_value = 0
+            self.assertEqual(client.focus()["status"], "blocked")
+            send.assert_called_once()
+
+    def test_private_status_roundtrip_uses_only_fixture_team_and_no_dispatch(self):
+        from tests.test_custom_workspace import WorkspaceTests
+        fixture = WorkspaceTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        with (patch.object(panel, "owner_authorization_phrase_present", return_value=True),
+              patch.object(fixture.base, "_verify_profile"),
+              patch.object(panel.NativeClient, "launch") as start):
+            root = fixture.base.root.parent
+            read, write = os.pipe()
+            source, sink = os.pipe()
+            with (os.fdopen(read, "rb") as stream, os.fdopen(source, "rb") as replies,
+                  os.fdopen(sink, "wb") as target):
+                with os.fdopen(write, "wb") as send:
+                    send.write(b'{"action":"status"}\n')
+                self.assertEqual(panel.run(root, fixture.base, "", stream, target), 0)
+                reply = json.loads(replies.readline())
+                self.assertEqual(reply["status"], "ok")
+                self.assertTrue(reply["primaryReady"] and reply["apiReady"])
+                self.assertEqual([a["alias"] for a in reply["actors"]], ["Codex", "DIP"])
+                self.assertNotIn("unit-value-only", str(reply))
+                self.assertNotIn(fixture.base.account_sha256, str(reply))
+                start.assert_not_called()
+                fixture.network.assert_not_called()
+
+    def test_missing_authority_or_non_pipe_cannot_boot(self):
+        root = Path("/nonexistent")
+        companion = SimpleNamespace(custom=True, root=root / "dedicated")
+        with patch.object(panel, "DesktopProviders") as provider:
+            self.assertEqual(panel.run(root, companion, "", None, None), 2)
+            self.assertEqual(panel.run(root, None, "", None, None), 2)
+            with (patch.object(panel, "owner_authorization_phrase_present", return_value=True),
+                  tempfile.TemporaryFile() as regular):
+                self.assertEqual(panel.run(root, companion, "", regular, regular), 2)
+                self.assertEqual(panel.run(root / "other", companion, "", None, None), 2)
+            provider.assert_not_called()
+
+
+def native_start_fixture():
+    actors = [{"alias": "Codex", "provider": "chatgpt", "primary": True}]
+    for alias, provider in (("DIP", "deepseek"), ("Kim", "kimi"), ("Check", "qwen")):
+        actors.append({"alias": alias, "provider": provider, "primary": False, "ready": True,
+                       "transport": "api", "model": provider + "-fixture"})
+    return {
+        "status": "ok", "profile": "Fixture Free", "plan": "free", "revision": "start",
+        "apiReady": True, "primaryReady": True, "actors": actors,
+        "roles": [{"id": role, "title": titles[0]} for role, titles in ROLES.items()],
+    }
+
+
+@unittest.skipUnless(sys.platform == "darwin", "Native start controls require AppKit")
+class NativeMacTests(unittest.TestCase):
+    def test_native_panel(self):
+        source = Path(panel.__file__).resolve().parent
+        case = Path(__file__).parent / "native/StartControls.swift"
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder) / "start"
+            subprocess.run(["/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-parse-as-library", "-D",
+                            "LAUNCHER_TESTS", str(source / "CustomWidgets.swift"),
+                            *map(str, sorted((source / "MacLauncher").glob("*.swift"))), str(case),
+                            "-o", str(exe)], timeout=150, check=True)
+            # The synthetic child must receive neither the caller environment
+            # nor a web address. It should stay alive for a second request.
+            peer = Path(folder) / "controller with spaces"
+            peer.write_text(
+                "#!/bin/sh\n"
+                "test \"$#\" = 1 && test \"$1\" = --native-launcher && test -z \"$FIXTURE_PARENT\" || exit 2\n"
+                "read -r line && printf '%s\\n' '{\"status\":\"ok\",\"marker\":\"local\"}'\n"
+                "read -r line && printf '%s\\n' '{\"status\":\"blocked\"}'\n"
+            )
+            peer.chmod(0o700)
+            late = Path(folder) / "late"
+            late.write_text("#!/bin/sh\nread -r line\nread -r again\n")
+            late.chmod(0o700)
+            result = json.loads(subprocess.check_output(
+                [exe, peer, late], cwd=folder, timeout=90, env={**os.environ, "FIXTURE_PARENT": "private"},
+                input=json.dumps(native_start_fixture()).encode(),
+            ))
+        self.assertFalse(result["visible"])
+        self.assertGreater(result["targets"], 150)
+        expected = {"start-mode","start-open","start-refresh","start-settings"}
+        expected.update(f"start-{k}-{i}" for k in ("instruction","role") for i in range(4))
+        self.assertEqual(set(result["controls"]), expected)
+        aliases = ["Codex", "DIP", "Kim", "Check"]
+        self.assertEqual(len(result["launches"]), 30)
+        for group, names in enumerate([aliases, aliases[:1], aliases[1:]]):
+            for i, role in enumerate([*ROLES, "custom"]):
+                launch = result["launches"][group * 10 + i]
+                self.assertEqual(launch["roles"], {k: {"custom": f"Задание для {k}"} if role == "custom"
+                                                   else role for k in names})

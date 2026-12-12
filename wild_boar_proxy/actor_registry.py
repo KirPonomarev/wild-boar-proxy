@@ -866,7 +866,20 @@ def agent_bindings_path_or_default(managed_dir: Path) -> Path:
     return agent_bindings_state_path(managed_dir)
 
 
+def desktop_registry(managed_dir: Path) -> dict[str, Any]:
+    """Share the validated registry input between the two desktop front ends."""
+    packet = read_actor_registry_packet(agent_bindings_path_or_default(managed_dir))
+    if packet.get("status") != "ok":
+        return {}
+    document = {key: packet.get(key) for key in (
+        "schema_version", "registry_revision", "actors", "slot_bindings", "role_assignments", "agent_bindings",
+    )}
+    document["packet_kind"] = ACTOR_REGISTRY_PACKET_KIND
+    return document
+
+
 __all__ = [
+    "desktop_registry",
     "ACTOR_REGISTRY_SCHEMA_VERSION",
     "ACTOR_REGISTRY_PACKET_KIND",
     "ACTOR_REGISTRY_LIST_KIND",

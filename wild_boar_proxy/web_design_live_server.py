@@ -17471,24 +17471,7 @@ def build_handler(
     )
 
     def _load_workflow_actor_registry() -> dict[str, Any]:
-        packet = actor_registry.read_actor_registry_packet(
-            actor_registry.agent_bindings_path_or_default(owner_paths.managed_dir)
-        )
-        if packet.get("status") != "ok":
-            return {}
-        document = {
-            key: packet.get(key)
-            for key in (
-                "schema_version",
-                "registry_revision",
-                "actors",
-                "slot_bindings",
-                "role_assignments",
-                "agent_bindings",
-            )
-        }
-        document["packet_kind"] = actor_registry.ACTOR_REGISTRY_PACKET_KIND
-        return document
+        return actor_registry.desktop_registry(owner_paths.managed_dir)
 
     desktop_providers = None
     if (workflow_companion is not None and getattr(workflow_companion, "custom", False) is True
