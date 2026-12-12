@@ -169,7 +169,12 @@ class ThreadContextLedger:
         self._status = STATUS_OK
         self._last_error = ""
         self._recovered = False
-        self._load()
+        fd = self._acquire_lock()
+        try:
+            self._load()
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
 
     def _ensure_owned_root(self) -> None:
         # Per-thread isolation: the thread root must stay under the approved
@@ -187,7 +192,7 @@ class ThreadContextLedger:
 
     def _acquire_lock(self):
         lock_path = self.ledger_root / "ledger.lock"
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX)
         return fd
 
@@ -264,14 +269,24 @@ class ThreadContextLedger:
         # Recovery: enforce monotonic revision ordering; drop non-monotonic
         # tail. Malformed or out-of-order entries mark the ledger degraded
         # until the atomic compaction rewrites the file.
+        # A compacted/expired ledger can legitimately start at revision > 1.
+        # Never mistake this intact suffix for a broken tail on reopening.
+        generation = document.get("generation")
+        revision = document.get("revision")
+        if type(generation) is int and generation > 0:
+            self.generation = max(self.generation, generation)
+        offset = 0
+        if self.generation > 1 and type(revision) is int and revision >= len(loaded):
+            if not loaded or (loaded[-1].revision == revision and loaded[0].revision == revision - len(loaded) + 1):
+                offset = revision - len(loaded)
         ordered: list[LedgerEntry] = []
         for entry in loaded:
-            if entry.revision == len(ordered) + 1:
+            if entry.thread_id == self.thread_id and entry.revision == offset + len(ordered) + 1:
                 ordered.append(entry)
             else:
                 recovered = True
         self._entries = ordered
-        self._revision = len(ordered)
+        self._revision = offset + len(ordered)
         self._recovered = recovered
         if self._status == STATUS_OK and recovered:
             self._status = STATUS_DEGRADED
@@ -289,13 +304,14 @@ class ThreadContextLedger:
             "entries": [entry.as_dict() for entry in self._entries],
             "updated_at_utc": utc_now(),
         }
-        tmp = self.ledger_root / ".ledger.tmp"
-        with open(tmp, "wb") as f:
-            f.write(canonical_bytes(document))
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, self.ledger_path)
+        with tempfile.NamedTemporaryFile(dir=self.ledger_root, delete=False) as f:
+            try:
+                f.write(canonical_bytes(document))
+                f.flush()
+                os.fsync(f.fileno())
+                os.replace(f.name, self.ledger_path)
+            finally:
+                Path(f.name).unlink(missing_ok=True)
         dir_fd = os.open(self.ledger_root, os.O_RDONLY)
         try:
             os.fsync(dir_fd)
@@ -373,10 +389,14 @@ class ThreadContextLedger:
             return self._packet(STATUS_DEGRADED, "ledger_entry_too_large")
         fd = self._acquire_lock()
         try:
+            if self._status == STATUS_FAILED:
+                return self._packet(STATUS_FAILED, self._last_error)
             # R03: reread disk state under lock to prevent lost updates.
             # Read the file directly (not _load which would reset
             # generation and re-enforce revision monotonicity from 1).
             self._reconcile_from_disk_locked()
+            if self._status == STATUS_FAILED:
+                return self._packet(STATUS_FAILED, self._last_error)
             if any(entry.entry_id == entry_id for entry in self._entries):
                 return self._packet(STATUS_OK, "ledger_entry_duplicate_rejected", duplicate=True)
             entry = LedgerEntry(
@@ -409,7 +429,15 @@ class ThreadContextLedger:
         """Read-only ledger snapshot with bounded entry projections."""
         if self._status == STATUS_FAILED:
             return self._packet(STATUS_FAILED, self._last_error)
-        pruned = self._prune_expired_locked() if self._entries else 0
+        fd = self._acquire_lock()
+        try:
+            self._reconcile_from_disk_locked()
+            if self._status == STATUS_FAILED:
+                return self._packet(STATUS_FAILED, self._last_error)
+            pruned = self._prune_expired_locked() if self._entries else 0
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
         visible = [entry.as_dict() for entry in self._entries]
         return {
             "schema_version": LEDGER_SCHEMA_VERSION,

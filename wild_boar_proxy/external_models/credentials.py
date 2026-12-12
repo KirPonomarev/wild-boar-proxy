@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -11,7 +13,7 @@ from wild_boar_proxy.runtime import REPO_ROOT, RuntimeErrorInfo
 
 from . import errors
 from .paths import ExternalModelsPaths
-from .state import ensure_secrets_permissions, write_secrets_file_text
+from .state import ensure_secrets_permissions, serialized_lock, write_secrets_file_text
 
 
 @dataclass(frozen=True)
@@ -181,6 +183,45 @@ def admit_owner_credential(
         credential_ref=spec.credential_ref,
         credential_present=True,
     ), [str(paths.secrets_file)]
+
+
+def check_native_store(paths: ExternalModelsPaths) -> None:
+    """A pinned WBP data store, never a link, ambient keychain or project file."""
+    _ensure_sandbox_admission_target(paths)
+    root = Path(os.environ["WBP_MANAGED_DIR"]) / "external-models"
+    info = root.lstat()
+    if (paths.root_dir != root or root.resolve(strict=True) != root or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.getuid() or info.st_mode & 0o077
+            or paths.secrets_file != root / "secrets.env"):
+        raise ValueError("Invalid native store")
+    if os.path.lexists(paths.secrets_file):
+        info = paths.secrets_file.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+                or info.st_size > 256_000):
+            raise ValueError("Invalid native store file")
+    ensure_secrets_permissions(paths.secrets_file)
+
+
+def admit_native_credential(paths: ExternalModelsPaths, *, provider: str, value: str, replace: bool) -> None:
+    """Only the signed helper's dedicated pipe can supply this value."""
+    spec = _provider_spec(provider)
+    if (provider not in ("deepseek", "kimi", "glm", "qwen", "openrouter")
+            or not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9._+/=-]{8,2048}", value)
+            or type(replace) is not bool):
+        raise ValueError("Invalid native credential")
+    check_native_store(paths)
+    with serialized_lock(paths.root_dir / "native-store.lock"):
+        check_native_store(paths)
+        current = _parse_secrets_file(paths.secrets_file)
+        if bool(current.get(spec.credential_ref)) != replace:
+            raise ValueError("Confirm credential replacement")
+        # Keep comments and other providers' entries byte-for-byte.
+        original = paths.secrets_file.read_bytes().decode() if paths.secrets_file.exists() else ""
+        lines = [line for line in original.splitlines(keepends=True)
+                 if line.partition("=")[0].strip() != spec.credential_ref]
+        body = "".join(lines)
+        separator = "\n" if body and not body.endswith("\n") else ""
+        write_secrets_file_text(paths.secrets_file, body + separator + spec.credential_ref + "=" + value + "\n")
 
 
 def credential_status(paths: ExternalModelsPaths, *, provider: str) -> dict[str, Any]:

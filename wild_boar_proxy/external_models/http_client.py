@@ -28,8 +28,16 @@ class HttpJsonResponse:
     latency_ms: int | None
 
 
+class _RejectAuthenticatedRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _open_request(request: urllib.request.Request, *, timeout_seconds: float):
     parsed = urllib.parse.urlparse(request.full_url)
+    if request.has_header("Authorization"):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RejectAuthenticatedRedirect())
+        return opener.open(request, timeout=timeout_seconds)
     if parsed.hostname in {"127.0.0.1", "localhost", "::1"}:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         return opener.open(request, timeout=timeout_seconds)

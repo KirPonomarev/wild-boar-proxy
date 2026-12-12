@@ -7873,10 +7873,21 @@ def build_live_readonly_snapshot(runner: CommandRunner) -> dict[str, Any]:
 def build_workflow_health_snapshot(
     state: web_workflow_control.WorkflowControlState, runner: CommandRunner
 ) -> dict[str, Any]:
+    from .custom_providers import DesktopProviders
+
     workflow = web_workflow_control.handle_admitted_workflow_request(
         state=state, method="GET", path="/api/workflow/status",
     )
-    api = build_api_connections_readonly_snapshot(runner)
+    desktop = isinstance(state.adapter, DesktopProviders)
+    if desktop:
+        try:
+            connections = state.adapter.connections()
+            api = {"primary_truth_ok": True, "routes": []}
+        except Exception:
+            return _integration_failure("Подключения недоступны.", "Проверьте настройки Codex Custom.",
+                                        "WBP_CUSTOM_CONNECTIONS", {})
+    else:
+        api = build_api_connections_readonly_snapshot(runner)
     if workflow["status"] != "ok" or api["primary_truth_ok"] is not True:
         code = (
             workflow["machine_error_code"] if workflow["status"] != "ok"
@@ -7889,7 +7900,7 @@ def build_workflow_health_snapshot(
             {},
         )
 
-    route_ids = sorted({slot["route_id"] for slot in workflow["actor_slots"]})
+    route_ids = sorted({slot["route_id"] for slot in workflow["actor_slots"]}) if not desktop else []
     routes = {route["route_id"]: route for route in api["routes"]}
     problems = []
     labels = []
@@ -7903,12 +7914,19 @@ def build_workflow_health_snapshot(
             problems.append(f"Маршрут {route_id} отключён.")
         elif route["secret_status_label"] != "available":
             problems.append(f"Ключ маршрута {route_id} недоступен.")
-    if workflow["workflow_execution_ready"] is not True:
+    if desktop:
+        for item in connections:
+            route_ids.append(item["alias"])
+            labels.append(f'{item["alias"]} · {item["model"]}')
+            if item["ready"] is not True:
+                problems.append(f'Проверьте подключение {item["alias"]}.')
+    if not route_ids or (not desktop and workflow["workflow_execution_ready"] is not True):
         problems.append("В реестре нет готовых API-агентов или недоступен исполнитель.")
 
     code = "WBP_WORKFLOW_SETUP_INCOMPLETE" if problems else "OK"
     visual_state = "degraded" if problems else "healthy"
-    live_admitted = web_workflow_control.DISPATCH_MODE_LIVE in workflow["dispatch_modes_admitted"]
+    live_admitted = (state.live_dispatch_authorized if desktop else
+                     web_workflow_control.DISPATCH_MODE_LIVE in workflow["dispatch_modes_admitted"])
     mode = "API · Live" if live_admitted else "API · контролируемый"
     if problems:
         message = " ".join(problems)
@@ -17456,9 +17474,15 @@ def build_handler(
         document["packet_kind"] = actor_registry.ACTOR_REGISTRY_PACKET_KIND
         return document
 
+    desktop_providers = None
+    if (workflow_companion is not None and getattr(workflow_companion, "custom", False) is True
+            and workflow_control_state is None):
+        from .custom_providers import DesktopProviders
+
+        desktop_providers = DesktopProviders(workflow_companion.root.parent, _load_workflow_actor_registry)
     handler_workflow_control_state = workflow_control_state or web_workflow_control.WorkflowControlState(
-        registry_loader=_load_workflow_actor_registry,
-        adapter=ApiTransportAdapter(
+        registry_loader=desktop_providers.registry if desktop_providers else _load_workflow_actor_registry,
+        adapter=desktop_providers or ApiTransportAdapter(
             routes_file=workflow_external_paths.routes_file,
             external_models_dir=workflow_external_paths.root_dir,
             managed_dir=owner_paths.managed_dir,

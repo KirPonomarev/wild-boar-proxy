@@ -124,6 +124,46 @@ class WorkflowCompanionTest(unittest.TestCase):
         self.assertIn(receipt["output_text"], calls[1]["input"][0]["text"])
         self.assertNotIn(receipt["output_text"], calls[2]["input"][0]["text"])
 
+    def test_custom_run_only_sends_model_orders_to_confirmed_actors(self):
+        state = self.chat_state()
+        from wild_boar_proxy.kimi_glm_provider_slices import build_kimi_route_definition
+        route = build_kimi_route_definition(enabled=True)
+        first = build_deepseek_route_definition(enabled=True)
+        state = control.WorkflowControlState(
+            registry_document=actor_registry.build_actor_registry_document(
+                default_agent_bindings(primary_model_id="gpt-6-luna", api_route_id=first["route_id"],
+                                       additional_api_routes=[{"route_id": route["route_id"], "display_name": "Kin"}]),
+                route_records=[first, route]),
+            adapter=mock.Mock(), live_dispatch_authorized=True)
+        bot, opened = self.start(state)
+        bot.custom = True
+        bot._delegate_sequence = 1
+        receipts = []
+        order = lambda text: {"output_text": json.dumps({"action": "delegate", "task": text})}
+        def thread(**kwargs):
+            bot._thread = "new"
+            return "test"
+        def received(provider, output):
+            return {"status": "ok", "dispatch_id": provider, "provider": provider,
+                    "live_provider_proven": True, "output_text": output}
+        with (mock.patch.object(bot, "_start_thread", side_effect=thread),
+              mock.patch.object(bot, "_complete_turn", side_effect=[order("one"), order("two"),
+                                                                     {"output_text": "final"}]) as turn,
+              mock.patch.object(control, "run_chat_turn",
+                                side_effect=[received("kimi", "answer-1"), received("deepseek", "answer-2")]) as send):
+            run = bot.coordinate(state, opened["session"], "Codex", "goal",
+                                 [("Kin", "writer"), ("DIP", "reviewer")], 1, "lead", receipts.append)
+            self.assertEqual(run.get("output_text"), "final")
+            self.assertEqual([call.args[2:] for call in send.call_args_list],
+                             [("Kin", "one", "writer"), ("DIP", "two", "reviewer")])
+            self.assertEqual([row["text"] for row in receipts], ["one", "answer-1", "two", "answer-2"])
+            self.assertIn("answer-1", turn.call_args_list[1].args[0])
+            self.assertIn("answer-2", turn.call_args_list[2].args[0])
+            for dest in ([("Kin", "")], [("Unknown", "")], [("DIP", ""), ("DIP", "")]):
+                self.assertEqual(bot.coordinate(state, opened["session"], "Codex", "goal", dest, 1,
+                                                "", receipts.append)["status"], "blocked")
+            self.assertEqual(send.call_count, 2)
+
     def test_luna_rejects_bad_address_and_grants(self):
         state, bot, sid = self.start_luna()
         with mock.patch.object(control, "run_chat_turn") as send:

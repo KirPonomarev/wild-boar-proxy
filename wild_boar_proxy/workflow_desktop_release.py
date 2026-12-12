@@ -99,6 +99,8 @@ def main(argv: list[str]) -> int:
         root, port, authorization = load_deployment(config)
         try:
             companion = load_workflow_companion(root)
+            if companion is not None:
+                companion.custom = True
         except (OSError, ValueError):
             print("Workflow companion binding is unavailable. The API workflow panel remains available.", file=sys.stderr)
             companion = None

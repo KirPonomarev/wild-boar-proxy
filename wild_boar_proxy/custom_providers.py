@@ -1,0 +1,350 @@
+# SPDX-FileCopyrightText: 2026 Kirill Ponomarev
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Desktop-owned API/CLI slots. Endpoints, credentials and identities stay server-side."""
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import dataclass
+import hashlib
+import os
+from pathlib import Path
+import re
+import secrets
+from typing import Any, Callable
+
+from . import actor_registry as registry
+from .api_transport_adapter import ApiTransportAdapter
+from .custom_agent_bindings import default_agent_bindings, _has_mixed_confusable_alias_scripts
+from .custom_local import check_text, directory, read_record, write_record
+from .deepseek_route_profile import build_deepseek_route_definition
+from .external_models import credentials, routes
+from .external_models.http_client import request_json
+from .external_models.paths import ExternalModelsPaths
+from .external_models.validate import _provider_headers
+from .kimi_glm_provider_slices import build_glm_route_definition, build_kimi_route_definition
+from .qwen_provider_slice import build_qwen_route_definition
+from .workflow_companion import CompanionError, _blocked
+
+
+@dataclass(frozen=True)
+class Provider:
+    label: str
+    builder: Callable
+    models: tuple[str, ...]
+    regions: dict[str, str]
+    listing: str = "/models"
+
+
+PROVIDERS = {
+    "deepseek": Provider("DeepSeek", build_deepseek_route_definition,
+                         ("deepseek-flash", "deepseek-pro"), {"Global": "https://api.deepseek.com"}),
+    "kimi": Provider("Kimi", build_kimi_route_definition, ("kimi-k3", "kimi-k2.7-code-highspeed", "kimi-k2.6"),
+                     {"Global": "https://api.moonshot.ai/v1", "China": "https://api.moonshot.cn/v1"}),
+    "glm": Provider("GLM", build_glm_route_definition, ("glm-4.6", "glm-4.7", "glm-5"),
+                    {"Global": "https://api.z.ai/api/paas/v4"}),
+    "qwen": Provider("Qwen", build_qwen_route_definition, ("qwen-plus", "qwen-max", "qwen3-max"),
+                     {"Singapore": "https://dashscope-intl.aliyuncs.com", "Beijing": "https://dashscope.aliyuncs.com"},
+                     "/api/v1/models"),
+    "openrouter": Provider("OpenRouter", build_glm_route_definition, ("deepseek/deepseek-chat",),
+                           {"Global": "https://openrouter.ai/api/v1"}),
+}
+CLI = ("kimi", "qwen")
+_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,143}")
+_SLOT = {"provider", "alias", "transport", "region", "workspace", "model", "thinking"}
+_FACADE_TOOLS = {"kimi": "kimi-cli", "qwen": "qwen-cli"}
+
+
+def _base(provider: str, region: str, workspace: str) -> str:
+    if provider not in PROVIDERS or region not in PROVIDERS[provider].regions:
+        raise ValueError("Invalid provider or region")
+    if workspace:
+        if provider != "qwen" or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,58}", workspace):
+            raise CompanionError("WBP_CUSTOM_WORKSPACE", "Проверьте идентификатор рабочего пространства Qwen.")
+        suffix = "ap-southeast-1" if region == "Singapore" else "cn-beijing"
+        return f"https://{workspace}.{suffix}.maas.aliyuncs.com"
+    return PROVIDERS[provider].regions[region]
+
+
+def _route(slot: dict, index: int) -> dict:
+    key, model = slot["provider"], slot["model"]
+    provider = PROVIDERS[key]
+    base = _base(key, slot["region"], slot["workspace"])
+    if (not _MODEL_ID.fullmatch(model) or ".." in model or "://" in model or
+            slot["thinking"] not in ("off", "high", "max") or
+            (slot["thinking"] != "off" and (key == "openrouter"
+                or (key == "kimi" and not model.startswith(("kimi-k3", "kimi-k2.6")))
+                or (key == "qwen" and model != "qwen3-max")))):
+        raise CompanionError("WBP_CUSTOM_MODEL", "Проверьте название модели и режим рассуждения.")
+    check_text(model, 144)
+    identity = f"{key}|{base}|{model}|{slot['thinking']}"
+    digest = hashlib.sha256(identity.encode()).hexdigest()[:12]
+    record = provider.builder(route_id=f"wbp-custom-{index}-{key}-{digest}", upstream_model=model, enabled=True)
+    record.update(provider=key, base_url=base, display_name=provider.label, lane_role=f"{key}_api_lane")
+    if key == "openrouter":
+        record["auth"] = {"type": "bearer", "secret_ref": "OPENROUTER_API_KEY"}
+        record.pop("thinking", None)
+    if slot["thinking"] != "off":
+        record["thinking"] = {"type": "enabled", "reasoning_effort": slot["thinking"]}
+    routes.validate_route_schema(record)
+    return record
+
+
+def _configuration(slots: list, revision: int, timestamp: str) -> tuple[dict, list[dict]]:
+    if (not isinstance(slots, list) or not 1 <= len(slots) <= 2 or type(revision) is not int
+            or revision < 1 or not isinstance(timestamp, str) or not timestamp):
+        raise ValueError("Invalid desktop roster")
+    records, bindings = [], []
+    names = {"codex", "luna", "луна", "agent 1", "1"}
+    for index, slot in enumerate(slots, 1):
+        if (not isinstance(slot, dict) or set(slot) != _SLOT or not all(isinstance(v, str) for v in slot.values())
+                or slot["provider"] not in PROVIDERS or slot["transport"] not in ("api", "cli")):
+            raise ValueError("Invalid desktop slot")
+        key, alias = slot["provider"], slot["alias"]
+        if (not re.fullmatch(r"[^\W\d_][\w-]{0,29}", alias) or _has_mixed_confusable_alias_scripts(alias)
+                or alias.casefold() in names or (alias.casefold() == "dip" and key != "deepseek")
+                or any(alias.casefold() == other and key != other for other in PROVIDERS)):
+            raise CompanionError("WBP_CUSTOM_ALIAS", "Укажите разные короткие имена без пробелов. DIP закреплено за DeepSeek.")
+        check_text(alias, 30)
+        names.add(alias.casefold())
+        if slot["transport"] == "cli":
+            if key not in CLI or any(slot[field] for field in ("region", "workspace", "model", "thinking")):
+                raise ValueError("Invalid desktop CLI slot")
+            record = {"provider": key, "route_id": f"wbp-cli-{index}-{key}"}
+        else:
+            record = _route(slot, index)
+            records.append(record)
+        bindings.append({"display_name": alias, "aliases": [alias, f"Agent {index + 1}", str(index + 1)],
+                         "route_id": record["route_id"]})
+    raw = default_agent_bindings(primary_model_id="gpt-6-luna", api_route_id=bindings[0]["route_id"],
+                                 additional_api_routes=bindings[1:])
+    raw[1].update(bindings[0])
+    document = registry.build_actor_registry_document(raw, route_records=records)
+    document["registry_revision"] = revision
+    document["updated_at_utc"] = timestamp
+    for i, (binding, actor, assignment) in enumerate(zip(
+            document["slot_bindings"], document["actors"], document["role_assignments"], strict=True)):
+        binding.update(binding_revision=revision, created_at=timestamp, updated_at=timestamp)
+        actor["revision"] = revision
+        assignment["assignment_revision"] = revision
+        if i and slots[i - 1]["transport"] == "cli":
+            actor.update(transport_adapter_id=registry.CLI_ONE_SHOT_ADAPTER, provider_id=slots[i - 1]["provider"])
+    if not registry.validate_actor_registry_document(document).get("valid"):
+        raise ValueError("Rejected desktop registry")
+    return document, records
+
+
+def _initial_route(route: dict) -> dict:
+    provider = route["provider"]
+    spec = PROVIDERS[provider]
+    expected = spec.builder()
+    reference = "OPENROUTER_API_KEY" if provider == "openrouter" else expected["auth"]["secret_ref"]
+    routes.validate_route_schema(route)
+    if (route.get("base_url") not in spec.regions.values() or route["endpoint_path"] != expected["endpoint_path"]
+            or route["auth"] != {"type": "bearer", "secret_ref": reference} or route.get("fallback_eligible")
+            or not _MODEL_ID.fullmatch(route["upstream_model"])):
+        raise ValueError("Unapproved desktop route")
+    return route
+
+
+class DesktopProviders(ApiTransportAdapter):
+    """Atomic slot overlay. The original owner registry and routes are left intact."""
+
+    def __init__(self, root: Path, initial_registry: Callable[[], dict]):
+        self.root = root
+        self.initial_registry = initial_registry
+        self.path = directory(root, "custom-desktop") / "actors.json"
+        self.paths = ExternalModelsPaths.from_root(root / "managed" / "external-models")
+        if self.paths.root_dir != root / "managed" / "external-models":
+            raise ValueError("Invalid desktop store")
+        super().__init__(routes_file=self.paths.routes_file, external_models_dir=self.paths.root_dir,
+                         managed_dir=root / "managed")
+
+    def snapshot(self) -> tuple[dict, list[dict], list[dict]]:
+        if os.path.lexists(self.path):
+            data = read_record(self.path)
+            doc, records = _configuration(data["slots"], data["revision"], data["timestamp"])
+            return doc, records, data["slots"]
+        doc, records, slots = self.initial_registry(), [], []
+        for binding in doc.get("slot_bindings", []):
+            if binding.get("slot_id") == registry.PRIMARY_SLOT_ID or not binding.get("enabled"):
+                continue
+            record = _initial_route(super()._load_routes()[binding["route_id"]])
+            records.append(record)
+            spec = PROVIDERS[record["provider"]]
+            region = next(name for name, base in spec.regions.items() if base == record["base_url"])
+            slots.append({"provider": record["provider"], "alias": binding["aliases"][0], "transport": "api",
+                          "model": record["upstream_model"], "workspace": "", "region": region,
+                          "thinking": (record.get("thinking") or {}).get("reasoning_effort", "off")})
+        return doc, records, slots
+
+    def registry(self) -> dict:
+        return self.snapshot()[0]
+
+    def _load_routes(self) -> dict[str, dict]:
+        return {r["route_id"]: r for r in self.snapshot()[1]}
+
+    def _credential_presence(self, provider_id, route):
+        # This deployment has no ambient Keychain or environment fallback.
+        return (True, "external_models_broker") if self.has_key(provider_id) else (False, "")
+
+    def has_key(self, provider: str) -> bool:
+        if provider not in PROVIDERS:
+            return False
+        credentials.check_native_store(self.paths)
+        return credentials.credential_status(self.paths, provider=provider)["credential_present"] is True
+
+    def build_provider_request(self, *, route, text, model_id="", stream=False):
+        payload, meta = super().build_provider_request(route=route, text=text,
+                                                       model_id=route["upstream_model"], stream=stream)
+        if route["provider"] == "openrouter":
+            payload["provider"] = {"allow_fallbacks": False}
+        if route["provider"] == "kimi" and "k2.6" not in route["upstream_model"]:
+            payload.pop("thinking", None)
+            if route["upstream_model"].startswith("kimi-k3"):
+                payload["reasoning_effort"] = route.get("thinking", {}).get("reasoning_effort", "low")
+        if route["provider"] == "qwen":
+            payload.pop("thinking", None)
+        if route["provider"] == "deepseek" and route.get("thinking", {}).get("type") == "enabled":
+            payload["reasoning_effort"] = route["thinking"]["reasoning_effort"]
+        return payload, meta
+
+    def save(self, slots: list[dict], revision: int) -> None:
+        try:
+            current = self.registry().get("registry_revision", 0)
+        except (ValueError, KeyError, OSError):
+            if os.path.lexists(self.path):
+                raise
+            current = 0
+        if type(revision) is not int or current != revision:
+            raise CompanionError("WBP_CUSTOM_REVISION", "Настройки изменились. Обновите список перед сохранением.")
+        data = {"slots": deepcopy(slots), "revision": current + 1, "timestamp": registry.utc_now()}
+        _configuration(data["slots"], data["revision"], data["timestamp"])
+        for slot in slots:
+            if slot["transport"] == "cli" and not self.cli_ready(slot["provider"]):
+                raise CompanionError("WBP_CUSTOM_CLI", "Сначала подтвердите установку CLI и отдельный вход.")
+            if slot["transport"] == "api" and not self.has_key(slot["provider"]):
+                raise CompanionError("WBP_CUSTOM_KEY", "Сохраните ключ выбранного провайдера перед подключением.")
+        write_record(self.path, data)
+
+    def catalogue(self) -> dict:
+        try:
+            doc, _, slots = self.snapshot()
+        except (ValueError, OSError, KeyError):
+            if os.path.lexists(self.path):
+                raise
+            doc, slots = {}, []
+        return {"revision": doc.get("registry_revision", 0), "slots": slots,
+                "providers": [{"id": key, "label": spec.label, "regions": list(spec.regions),
+                               "models": list(spec.models), "key": self.has_key(key), "cli": key in CLI,
+                               "cliReady": key in CLI and self.cli_ready(key)}
+                              for key, spec in PROVIDERS.items()]}
+
+    def discover(self, provider: str, region: str, workspace: str) -> list[str]:
+        if not self.has_key(provider):
+            raise CompanionError("WBP_CUSTOM_KEY", "Сначала добавьте ключ этого провайдера.")
+        base = _base(provider, region, workspace)
+        spec = PROVIDERS[provider]
+        record = _route({"provider": provider, "region": region, "workspace": workspace,
+                         "model": spec.models[0], "thinking": "off"}, 1)
+        try:
+            response = request_json(url=base + spec.listing, method="GET", headers=_provider_headers(record, self.paths),
+                                    timeout_seconds=18, max_body_bytes=8_000_000)
+        except Exception:
+            raise CompanionError("WBP_CUSTOM_NETWORK", "Каталог недоступен. Проверьте сеть и регион.") from None
+        if response.status_code != 200:
+            raise CompanionError("WBP_CUSTOM_CATALOG", f"Каталог недоступен (HTTP {response.status_code}). Проверьте ключ и регион.")
+        data = response.payload.get("data") or response.payload.get("output") or response.payload.get("models")
+        if isinstance(data, dict):
+            data = data.get("models") or data.get("model_list")
+        names = set()
+        for row in data or ():
+            if isinstance(row, dict):
+                name = row.get("id") or row.get("model") or row.get("model_name")
+                if isinstance(name, str) and _MODEL_ID.fullmatch(name) and not self._contains_secret_shaped_value(name):
+                    names.add(name)
+        if not names:
+            raise CompanionError("WBP_CUSTOM_CATALOG", "Провайдер не вернул список моделей. Проверьте ID вручную.")
+        return sorted(names)[:1500]
+
+    def _facade(self):
+        from .one_shot_cli_runtime import default_production_facade
+
+        facade = default_production_facade()
+        private = self.root / "home" / "Library" / "Application Support" / "WildBoarProxy"
+        if (facade.homes_root != private / "one-shot-homes"
+                or facade.admission_root != private / "one-shot-cli-admission"
+                or any(p != p.resolve() for p in (facade.homes_root, facade.admission_root))):
+            return None
+        return facade
+
+    @staticmethod
+    def _proved_cli(packet: dict, provider: str) -> bool:
+        return (packet.get("status") == "ok" and packet.get("auth_present") is True
+                and packet.get("tool_id") == _FACADE_TOOLS[provider] and packet.get("provider_id") == provider
+                and packet.get("secret_value_exposed") is False and packet.get("repo_write_policy") == "denied"
+                and packet.get("production_admission_revalidated") is True and bool(packet.get("manifest_sha256"))
+                and packet.get("resume_supported") is False)
+
+    def cli_ready(self, provider: str) -> bool:
+        if provider not in CLI:
+            return False
+        facade = self._facade()
+        return bool(facade and self._proved_cli(facade.session(provider), provider))
+
+    def dispatch_cli(self, state, document: dict, actor: dict, text: str, role: str) -> dict:
+        from .kimi_one_shot_cli import _kimi_response_text
+
+        failure = _blocked("WBP_CUSTOM_CLI", "Нет подтверждённого ответа выбранного CLI. Повтор не выполнялся.")
+        key = actor.get("provider")
+        if key not in CLI or state.live_dispatch_authorized is not True:
+            return failure
+        check_text(text, 16_384)
+        check_text(role, 4096, empty=True)
+        request = (f"Роль для этого сообщения. {role}\n\n" if role else "") + text
+        lock = state.writer_lock.acquire("custom-cli")
+        if lock.get("status") != "ok":
+            return _blocked("WBP_CUSTOM_BUSY", "Исполнитель занят.")
+        try:
+            if (state.registry_document() != document or self.registry() != document
+                    or not self.cli_ready(key) or len(request) > 16_384):
+                return failure
+            ref = registry.resolve_binding_reference(document, alias=actor["alias"])
+            matches = [a for a in document["actors"] if a["actor_id"] == ref.get("actor_id")
+                       and a["transport_adapter_id"] == registry.CLI_ONE_SHOT_ADAPTER and a["provider_id"] == key]
+            if len(matches) != 1 or ref.get("slot_id") != actor["slot"]:
+                return failure
+            facade = self._facade()
+            if facade is None:
+                return failure
+            result = facade.run_prompt(_FACADE_TOOLS[key], request)
+            if (not self._proved_cli(result, key) or not result.get("binary_sha256")
+                    or result.get("provider_network_allowed") is not True):
+                return failure
+            parsed = result.get("parsed_output") or {}
+            if key == "kimi":
+                answer = _kimi_response_text(parsed)
+            else:
+                answers = [v.get("result") for v in parsed.get("document") or [] if isinstance(v, dict)
+                           and v.get("type") == "result" and v.get("subtype") == "success" and v.get("is_error") is False]
+                answer = answers[0] if len(answers) == 1 else ""
+            return {"status": "ok", "machine_error_code": "OK", "provider": key,
+                    "live_provider_proven": True, "dispatch_id": secrets.token_hex(16),
+                    "output_text": check_text(answer, 65_536), "transport": "cli"}
+        finally:
+            state.writer_lock.release(fencing_token=str(lock["fencing_token"]))
+
+    def connections(self) -> list[dict]:
+        doc, records, slots = self.snapshot()
+        ids = [b["route_id"] for b in doc["slot_bindings"]
+               if b["slot_id"] != registry.PRIMARY_SLOT_ID and b["enabled"]]
+        output = []
+        for slot, identity in zip(slots, ids, strict=True):
+            key, cli = slot["provider"], slot["transport"] == "cli"
+            if cli:
+                ready = self.cli_ready(key)
+            else:
+                record = next(r for r in records if r["route_id"] == identity)
+                ready = record["enabled"] is True and self.has_key(key)
+            output.append({"alias": slot["alias"], "provider": key, "transport": slot["transport"],
+                           "model": slot["model"] if not cli else "CLI", "ready": ready})
+        return output

@@ -569,9 +569,10 @@ def chat_actors(document: Mapping[str, Any]) -> list[dict[str, Any]]:
         if binding.get("enabled") is not True or actor.get("enabled") is not True:
             continue
         primary = binding["slot_id"] == actor_registry.PRIMARY_SLOT_ID
-        if actor.get("transport_adapter_id") != (
-            actor_registry.NATIVE_PRIMARY_ADAPTER if primary else actor_registry.API_ADAPTER
-        ):
+        adapter = actor.get("transport_adapter_id")
+        cli = (not primary and adapter == actor_registry.CLI_ONE_SHOT_ADAPTER
+               and actor.get("provider_id") in ("kimi", "qwen"))
+        if not cli and adapter != (actor_registry.NATIVE_PRIMARY_ADAPTER if primary else actor_registry.API_ADAPTER):
             continue
         if any(not isinstance(alias, str) or len(alias) > MAX_ALIAS_CHARS for alias in binding["aliases"]):
             return []
@@ -582,6 +583,7 @@ def chat_actors(document: Mapping[str, Any]) -> list[dict[str, Any]]:
         roster.append({
             "primary": primary, "slot": binding["slot_id"], "alias": aliases[0], "aliases": aliases,
             "provider": actor["provider_id"], "role": assignments.get(binding["slot_id"], {}).get("role_label"),
+            **({"transport": "cli"} if cli else {}),
         })
     if sum(not a["primary"] for a in roster) > 2:
         return []
@@ -591,7 +593,15 @@ def chat_actors(document: Mapping[str, Any]) -> list[dict[str, Any]]:
 def run_chat_turn(
     state: WorkflowControlState, registry: Mapping[str, Any], alias: str, text: str, role: str,
 ) -> dict[str, Any]:
-    """Exactly one explicit addressed API request through the normal live writer and receipts."""
+    """Exactly one explicit address. Never bridge the CLI through the browser API."""
+    actor = next((a for a in chat_actors(registry) if a["alias"] == alias), None)
+    if actor and actor.get("transport") == "cli":
+        from .custom_providers import DesktopProviders
+
+        if not isinstance(state.adapter, DesktopProviders):
+            return {"status": "blocked", "machine_error_code": "WBP_CUSTOM_CLI",
+                    "human_message": "Этот исполнитель CLI не подтверждён."}
+        return state.adapter.dispatch_cli(state, registry, actor, text, role)
     packet = _run_packet(state, {
         "execution_mode": DISPATCH_MODE_LIVE,
         "steps": [{"alias": alias, "prompt": text, "role_instruction": role,

@@ -1,0 +1,157 @@
+# SPDX-FileCopyrightText: 2026 Kirill Ponomarev
+# SPDX-License-Identifier: AGPL-3.0-or-later
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+from unittest import TestCase, mock
+
+from wild_boar_proxy import custom_providers as providers
+from wild_boar_proxy import web_workflow_control as control
+from wild_boar_proxy.external_models import credentials, http_client
+from wild_boar_proxy.workflow_companion import WorkflowCompanion, CompanionError
+
+
+def slot(provider="deepseek", alias="DIP", **overrides):
+    spec = providers.PROVIDERS[provider]
+    return {"provider": provider, "alias": alias, "transport": "api", "region": next(iter(spec.regions)),
+            "workspace": "", "model": spec.models[0], "thinking": "off", **overrides}
+
+
+def command(provider, alias):
+    return slot(provider, alias, transport="cli", region="", model="", thinking="")
+
+
+class ProviderTests(TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        managed = self.root / "managed"
+        external = managed / "external-models"
+        external.mkdir(parents=True, mode=0o700)
+        self.enterContext(mock.patch.dict(os.environ, WBP_MANAGED_DIR=str(managed), WBP_EXTERNAL_MODELS_DIR=str(external)))
+        self.providers = providers.DesktopProviders(self.root, lambda: {})
+        self.store = self.providers.paths.secrets_file
+        self.state = control.WorkflowControlState(adapter=self.providers, registry_loader=self.providers.registry,
+                                                   live_dispatch_authorized=True, lease_root=managed / "lease")
+        self.network = self.enterContext(mock.patch.object(http_client, "request_json"))
+        self.network.return_value = SimpleNamespace(status_code=200, payload={
+            "choices": [{"message": {"content": "answer"}}]})
+        self.keychain = self.enterContext(mock.patch("wild_boar_proxy.api_transport_adapter.lookup_keychain_credential",
+                                                     side_effect=AssertionError))
+
+    def allow(self, provider):
+        credentials.admit_native_credential(self.providers.paths, provider=provider, value="unit-only-value", replace=False)
+
+    def test_all_api_providers_through_actual_workflow_adapter(self):
+        for i, key in enumerate(providers.PROVIDERS):
+            with self.subTest(provider=key):
+                self.allow(key)
+                self.providers.save([slot(key, "Answer")], i)
+                doc = self.providers.registry()
+                self.assertEqual(self.state.registry_document(), doc)
+                result = control.run_chat_turn(self.state, doc, "Answer", "Question", "Review")
+                self.assertEqual(result["status"], "ok", result.get("machine_error_code"))
+                self.assertEqual(result["provider"], key)
+                self.assertEqual(result["output_text"], "answer")
+                self.assertEqual(self.network.call_count, i + 1)
+                sent = self.network.call_args.kwargs
+                self.assertEqual(sent["payload"]["model"], providers.PROVIDERS[key].models[0])
+                self.assertIn("Question", sent["payload"]["messages"][0]["content"])
+                self.assertIn("Review", sent["payload"]["messages"][0]["content"])
+                self.assertTrue(sent["url"].endswith("/chat/completions"))
+                self.assertNotIn("unit-only-value", json.dumps(self.providers.catalogue()))
+        self.keychain.assert_not_called()
+
+    def test_two_independent_slots_alias_and_no_fallback(self):
+        self.allow("deepseek")
+        self.allow("kimi")
+        self.providers.save([slot(), slot("kimi", "Kin")], 0)
+        instance = WorkflowCompanion(self.root / "unused", "Separate", "0" * 64, {})
+        self.addCleanup(instance.close)
+        opened = instance.open_chat(self.state, "api_only")
+        self.assertEqual([a["alias"] for a in opened["actors"]], ["DIP", "Kin"])
+        sid = opened["session"]
+        self.assertEqual(instance.message(self.state, sid, "DIP", "Kin: test", "")["status"], "blocked")
+        self.network.return_value = SimpleNamespace(status_code=401, payload={})
+        self.assertEqual(instance.message(self.state, sid, "Kin", "test", "")["status"], "blocked")
+        self.network.assert_called_once()
+        self.assertEqual(self.network.call_args.kwargs["url"], "https://api.moonshot.ai/v1/chat/completions")
+        self.providers.save([slot()], 1)
+        self.assertEqual(instance.message(self.state, sid, "DIP", "test", "")["machine_error_code"],
+                         "WBP_CHAT_REGISTRY_CHANGED")
+        self.network.assert_called_once()
+
+    def test_malformed_or_ambiguous_slot_never_changes_registry(self):
+        self.allow("deepseek")
+        self.providers.save([slot()], 0)
+        before = self.providers.path.read_bytes()
+        for bad in ([slot(), slot(alias="dip")], [slot(alias="Codex")], [slot(region="other")],
+                    [slot(workspace="host")], [slot(alias="Luna")], [slot("qwen", "Qwen")],
+                    [slot(url="other")], [slot(), slot(alias="two"), slot(alias="three")],
+                    [slot("kimi", "DIP")], [command("glm", "GLM")]):
+            with self.assertRaises((ValueError, CompanionError)):
+                self.providers.save(bad, 1)
+        with self.assertRaises(CompanionError):
+            self.providers.save([slot()], 0)
+        self.assertEqual(before, self.providers.path.read_bytes())
+        self.network.assert_not_called()
+
+    def test_credential_rotation_is_explicit_and_never_uses_ambient_values(self):
+        with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "ambient-key"}):
+            self.assertFalse(self.providers.has_key("deepseek"))
+        self.allow("deepseek")
+        self.assertEqual(self.store.stat().st_mode & 0o777, 0o600)
+        for candidate, replace in (("unit-next-value", False), ("one\ntwo=3", True), ("a b c d e f", True)):
+            with self.assertRaises(ValueError):
+                credentials.admit_native_credential(self.providers.paths, provider="deepseek",
+                                                    value=candidate, replace=replace)
+        self.allow("qwen")
+        credentials.admit_native_credential(self.providers.paths, provider="deepseek", value="unit-next-value", replace=True)
+        self.assertTrue(self.providers.has_key("qwen"))
+        self.assertNotIn("DEEPSEEK_API_KEY=unit-only-value", self.store.read_text())
+        self.assertNotIn("unit-next-value", json.dumps(self.providers.catalogue()))
+        self.keychain.assert_not_called()
+        os.link(self.store, self.root / "duplicate")
+        with self.assertRaises(ValueError):
+            self.providers.has_key("qwen")
+
+    def test_discovery_only_allows_fixed_host_and_returns_model_ids(self):
+        self.allow("qwen")
+        with mock.patch.object(providers, "request_json") as fetch:
+            fetch.return_value = SimpleNamespace(status_code=200, payload={
+                "output": {"models": [{"model_name": "qwen-plus"}, {"id": "no space"}, {"id": "qwen-plus"}]}})
+            self.assertEqual(self.providers.discover("qwen", "Singapore", "ws-test"), ["qwen-plus"])
+            self.assertEqual(fetch.call_args.kwargs["url"], "https://ws-test.ap-southeast-1.maas.aliyuncs.com/api/v1/models")
+            with self.assertRaises(CompanionError):
+                self.providers.discover("qwen", "Singapore", "other.invalid/")
+            fetch.assert_called_once()
+
+    def test_cli_must_have_exact_identity_and_proof(self):
+        facade = mock.Mock()
+        self.enterContext(mock.patch.object(self.providers, "_facade", return_value=facade))
+        self.allow("deepseek")
+        for rev, name in enumerate(("kimi", "qwen")):
+            ready = {"status": "ok", "provider_id": name, "tool_id": name + "-cli", "auth_present": True,
+                     "production_admission_revalidated": True, "manifest_sha256": "unit", "secret_value_exposed": False,
+                     "repo_write_policy": "denied", "resume_supported": False}
+            facade.session.return_value = ready
+            self.providers.save([slot(), command(name, "Check")], rev)
+            parsed = {"records": [{"role": "assistant", "content": "result"}],
+                      "document": [{"type": "result", "subtype": "success", "is_error": False, "result": "result"}]}
+            facade.run_prompt.return_value = {**ready, "provider_network_allowed": True,
+                                              "binary_sha256": "unit", "parsed_output": parsed}
+            doc = self.providers.registry()
+            result = control.run_chat_turn(self.state, doc, "Check", "question", "validate")
+            self.assertEqual(result.get("output_text"), "result")
+            self.assertEqual(facade.run_prompt.call_args.args[0], name + "-cli")
+            facade.run_prompt.return_value["provider_id"] = "other"
+            self.assertEqual(control.run_chat_turn(self.state, doc, "Check", "question", "")["status"], "blocked")
+            self.network.assert_not_called()
+        facade.session.return_value = {"status": "blocked"}
+        with self.assertRaises(CompanionError):
+            self.providers.save([command("kimi", "K")], 2)
