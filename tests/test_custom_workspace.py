@@ -560,6 +560,33 @@ class WorkspaceTests(TestCase):
         self.assertEqual(rows[-1]["delivery"]["operation"], "review")
         self.assertIn("New Model", json.dumps(rows, ensure_ascii=False))
 
+    def test_reopening_the_same_team_focuses_one_window_and_never_switches_a_profile(self):
+        _, intent = self._open_three_actor_team()
+        panel = custom_client.NativeClient(self.base, self.state)
+        panel.workspace = self.workspace
+        panel.process = mock.Mock()
+        panel.process.poll.return_value = None
+        panel.configuration = ("chatgpt_plus_api", intent["choices"])
+        panel.window = {"status": "ok", "window": 101}
+        revision = panel.desktop_metadata()["launch_revision"]
+        with (mock.patch.object(panel, "_emit") as focus,
+              mock.patch.object(custom_client, "_packaged_helper") as launch):
+            packet = panel.launch(*panel.configuration, launch_revision=revision)
+            self.assertTrue(packet["reused"])
+            self.assertEqual(packet["window"], 101)
+            focus.assert_called_once_with(panel.process, {"event": "focus"})
+            other = dict(intent["choices"], DIP="tester")
+            self.assertEqual(panel.launch("chatgpt_plus_api", other, launch_revision=revision)["status"], "blocked")
+            write_record(self.workspace.profiles.selector, {"profile": self.alternate_profile()})
+            self.assertEqual(panel.launch(*panel.configuration, launch_revision=revision)["machine_error_code"],
+                             "WBP_CUSTOM_LAUNCH_CHANGED")
+            new_revision = panel.desktop_metadata()["launch_revision"]
+            self.assertEqual(panel.launch(*panel.configuration, launch_revision=new_revision)["machine_error_code"],
+                             "WBP_CUSTOM_PROFILE_CHANGED")
+            launch.assert_not_called()
+            self.assertEqual(focus.call_count, 1)
+            self.network.assert_not_called()
+
     def test_partial_team_failure_never_dispatches_remaining_recipients(self):
         turns, intent = self._open_three_actor_team()
         self.network.side_effect = [self.network.return_value, SimpleNamespace(status_code=401, payload={})]
