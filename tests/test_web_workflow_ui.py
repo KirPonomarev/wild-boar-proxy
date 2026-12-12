@@ -30,6 +30,57 @@ class _IdCollector(HTMLParser):
 
 
 class WebWorkflowUiTests(unittest.TestCase):
+    def test_release_start_groups_each_role_with_its_profile_and_keeps_rehearsal_in_diagnostics(self):
+        start = self.html.split('class="workflow-release-only launch-desk">', 1)[1].split(
+            '<div id="quickStartBanner"', 1
+        )[0]
+        self.assertNotIn('id="originalCheck"', start)
+        self.assertNotIn('data-ui-action="refresh_health_detail"', start)
+        self.assertEqual(self.html.count('data-workflow-health="quick-start"'), 1)
+        diagnostics = self.html.split('id="diagnosticsScreen"', 1)[1].split('id="diagnosticsBanner"', 1)[0]
+        self.assertIn('id="originalCheck"', diagnostics)
+        render = self.js.split("function configureChat(profile)", 1)[1].split("async function desktopControl", 1)[0]
+        self.assertIn("title.append(name, provider)", render)
+        self.assertIn("label.append(title, select)", render)
+        self.assertIn('select.setAttribute("aria-label", "Роль " + actor.alias)', render)
+
+    def test_launch_mode_limits_visible_rows_and_fee_warning_to_selected_participants(self):
+        node = os.environ.get("WBP_NODE_BIN") or shutil.which("node")
+        if not node:
+            self.skipTest("node runtime unavailable for launch mode probe")
+        modes = self.js.split("function activeChatActors(mode)", 1)[1].split("function configureChat(", 1)[0]
+        program = """
+          const assert = require("node:assert/strict");
+          const actors = [{alias: "Codex", primary: true}, {alias: "DIP", provider: "deepseek"}];
+          const chatProfile = {actors, desktop_settings: true, launch_revision: "one", live_admitted: true,
+            connections: [{alias: "DIP", provider: "deepseek", ready: true}]};
+          const rows = actors.map(({alias}) => ({dataset: {alias}}));
+          const fields = {chatMode: {}, startChat: {}, workflowOpenCompanion: {}};
+          const document = {getElementById: id => fields[id], querySelectorAll: () => rows};
+          const text = (id, value) => fields[id] = value;
+          const chatRole = () => ({preset: ""});
+          const WORKFLOW_ROLE_PRESETS = new Map(), openingCustom = false;
+          let chatApiReady = true;
+          function activeChatActors(mode)""" + modes + """
+          function check(mode, hidden, paid, disabled) {
+            fields.chatMode.value = mode;
+            updateChatMode();
+            assert.deepEqual(rows.map(row => row.hidden), hidden);
+            assert.equal(fields.chatHint.includes("платные"), paid);
+            assert.equal(fields.startChat.disabled, disabled);
+            assert.equal(fields.workflowOpenCompanion.disabled, disabled);
+          }
+          check("chatgpt_plus_api", [false, false], true, false);
+          check("api_only", [true, false], true, false);
+          check("chatgpt_only", [false, true], false, false);
+          chatApiReady = false;
+          check("chatgpt_plus_api", [false, false], false, true);
+          check("chatgpt_only", [false, true], false, false);
+          chatProfile.launch_revision = "";
+          check("chatgpt_only", [false, true], false, true);
+        """
+        subprocess.run([node, "-e", program], check=True)
+
     def test_release_number_is_dynamic_and_launch_follows_the_role_picker(self):
         self.assertIn("attr(data-desktop-version)", self.css)
         self.assertNotRegex(self.css, r"LOCAL DESKTOP\s+\d+\.\d+")

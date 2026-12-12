@@ -97,6 +97,7 @@
                 Главный пульт: подключения, выбранный маршрут и запуск Codex Custom
                 подтверждаются только серверными пакетами.
               </span>
+              <span class="workflow-release-only quick-start-only" data-workflow-health="quick-start" role="status" hidden>Проверяю настройки…</span>
             </div>
           </div>
           <div class="header-actions">
@@ -140,46 +141,25 @@
 
         <section id="quickStartScreen" class="screen quick-start-screen" data-screen="quick-start" data-quick-start-mode="daily-control-panel">
           <section class="workflow-release-only launch-desk">
-            <div class="launch-columns">
-              <section>
-                <small>Connections</small>
-                <h2>Подключения</h2>
-                <div id="chatConnections" role="status">Загружаю список участников…</div>
-                <div class="launch-tools">
-                  <button class="button live-action" type="button" data-ui-action="refresh_health_detail">Проверить статус</button>
-                  <button class="launch-link" type="button" data-screen-link="api-connections">Настроить API ↗</button>
-                  <button class="launch-link" type="button" id="customPreferences" hidden>Профили и провайдеры ↗</button>
-                </div>
-              </section>
-              <section id="chatSettings" hidden>
-                <small>Workspace</small>
-                <h2>Рабочий маршрут</h2>
-                <label class="launch-row">Режим
-                  <select id="chatMode" aria-label="Режим чата">
-                    <option value="chatgpt_plus_api">Codex + API</option>
-                    <option value="chatgpt_only">Только Codex</option>
-                    <option value="api_only">Только API</option>
-                  </select>
-                </label>
-                <div id="chatAssignments"></div>
-                <div class="launch-primary">
-                  <button id="startChat" class="button primary" type="button" aria-describedby="chatHint" hidden>Открыть Codex Custom</button>
-                  <div id="startChatStatus" role="status"></div>
-                  <p class="secondary" id="chatHint"></p>
-                </div>
-              </section>
-            </div>
-            <section class="launch-check">
-              <div class="launch-summary">
-                <h2>Проверка запуска</h2>
-                <a href="?screen=workflows" data-screen-link="workflows">Открыть воркфлоу ↗</a>
+            <div id="chatConnections" role="status">Загружаю участников…</div>
+            <section id="chatSettings" aria-label="Команда" hidden>
+              <label class="launch-row">Режим
+                <select id="chatMode" aria-label="Режим чата">
+                  <option value="chatgpt_plus_api">Codex + API</option>
+                  <option value="chatgpt_only">Только Codex</option>
+                  <option value="api_only">Только API</option>
+                </select>
+              </label>
+              <div id="chatAssignments"></div>
+              <div class="launch-primary">
+                <button class="button" type="button" id="customPreferences" hidden>
+                  <img class="ui-icon button-icon" src="assets/icons/phosphor/gear.png" alt="">
+                  Профили и провайдеры
+                </button>
+                <button id="startChat" class="button primary" type="button" aria-describedby="chatHint" hidden>Открыть Codex Custom</button>
               </div>
-              <p data-workflow-health="quick-start" role="status">Проверяю локальную настройку…</p>
-              <div id="originalControl" hidden>
-                <span>Основной Codex</span>
-                <button id="originalCheck" type="button">Проверить откат без запуска</button>
-                <span id="originalResult" role="status"></span>
-              </div>
+              <p class="secondary" id="chatHint"></p>
+              <div id="startChatStatus" role="status"></div>
             </section>
           </section>
           <div id="quickStartBanner" class="fixture-banner blue">
@@ -2210,6 +2190,11 @@
             <h2 class="card-title">Состояние локальной настройки</h2>
             <p class="secondary" data-workflow-health="diagnostics" role="status">Проверяю локальную настройку…</p>
             <button class="button live-action" type="button" data-ui-action="refresh_health_detail">Проверить статус</button>
+            <div id="originalControl" hidden>
+              <span>Основной Codex</span>
+              <button id="originalCheck" type="button">Проверить откат без запуска</button>
+              <span id="originalResult" role="status"></span>
+            </div>
           </section>
           <div id="diagnosticsBanner" class="fixture-banner neutral">
             Демо-режим диагностики. Сигналы показаны как ограниченная сводка, не как runtime health.

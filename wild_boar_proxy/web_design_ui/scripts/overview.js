@@ -954,11 +954,9 @@ function updateChatMode() {
     btn.textContent = openingCustom ? "Запускаю…" : "Открыть Codex Custom";
   }
   text("chatHint", !allowed ? "Проверьте подключения или выберите другой режим."
-    : [mode !== "api_only" ? "Профиль проверяется при запуске." : "",
+    : [mode === "api_only" ? "Без входа в Codex." : "",
       actors.some(a => !a.primary && a.transport !== "cli") ? "Запросы к API платные." : "",
-      actors.some(a => a.transport === "cli") ? "Каждый вызов CLI запускается отдельно." : "",
-      mode === "chatgpt_plus_api" && actors.some(a => a.alias === "DIP" && a.provider === "deepseek")
-        ? "Для поручений выберите общую вкладку с DIP." : ""].filter(Boolean).join(" "));
+      actors.some(a => a.transport === "cli") ? "Каждый вызов CLI запускается отдельно." : ""].filter(Boolean).join(" "));
   text("workflowCompanionStatus", actors.map(a => a.alias + " · " +
     (WORKFLOW_ROLE_PRESETS.get(chatRole(a).preset)?.label || (chatRole(a).preset ? "Своя роль" : "Без роли"))).join(" / "));
 }
@@ -986,8 +984,8 @@ function configureChat(profile) {
   connections.replaceChildren();
   assignments.replaceChildren();
   if (!profile) {
-    connections.textContent = actionPhase === "workflow_only" ? "Панель API. Отдельный профиль Codex не подключён."
-      : "Не удалось получить список участников. Нажмите «Обновить».";
+    connections.textContent = actionPhase === "workflow_only" ? "Отдельный профиль Codex не подключён. Для работы с API откройте «Воркфлоу»."
+      : "Не удалось загрузить участников. Нажмите «Проверить статус».";
     text("chatHint", "");
     return;
   }
@@ -996,20 +994,16 @@ function configureChat(profile) {
   const cli = profile.actors.some(actor => actor.transport === "cli");
   mode.options[0].text = cli ? "Codex + агенты" : "Codex + API";
   mode.options[2].text = cli ? "Только агенты" : "Только API";
-  if (!profile.actors.length) connections.textContent = "Проверьте реестр участников, затем нажмите «Обновить».";
+  if (!profile.actors.length) connections.textContent = "Добавьте участников и проверьте статус.";
   for (const actor of profile.actors) {
-    const row = document.createElement("div");
-    row.className = "launch-row";
-    const title = document.createElement("div");
+    const title = document.createElement("span");
     const name = document.createElement("strong");
     name.textContent = actor.alias;
-    const aliases = document.createElement("span");
-    aliases.className = "secondary";
-    aliases.textContent = actor.aliases.slice(1).join(" · ");
-    title.append(name, aliases);
-    const provider = document.createElement("strong");
+    name.title = actor.aliases.slice(1).join(" · ");
+    const provider = document.createElement("span");
+    provider.className = "secondary";
     const names = { deepseek: "DeepSeek", kimi: "Kimi", qwen: "Qwen", glm: "GLM", openrouter: "OpenRouter" };
-    provider.textContent = actor.primary ? profile.label : (names[actor.provider] || actor.provider) +
+    provider.textContent = actor.primary ? "Отдельный профиль · " + profile.label : (names[actor.provider] || actor.provider) +
       (actor.transport === "cli" ? " · CLI" : "");
     if (profile.desktop_settings && !actor.primary) {
       const connection = profile.connections?.find(item =>
@@ -1022,16 +1016,19 @@ function configureChat(profile) {
       const detail = document.createElement("span");
       detail.className = "secondary";
       detail.textContent = connection?.transport === "api" ? connection.model + " · " + state : state;
-      provider.append(detail);
+      if (connection?.transport === "api" && connection.model) provider.append(" · " + connection.model);
+      if (!connection?.ready) {
+        provider.append(" · " + state);
+        provider.classList.add("launch-warning");
+      }
       const line = document.createElement("div");
       line.className = "launch-row";
       const title = document.createElement("strong");
       title.textContent = actor.alias + " · " + (names[actor.provider] || actor.provider);
-      line.append(title, detail.cloneNode(true));
+      line.append(title, detail);
       customRows.append(line);
     }
-    row.append(title, provider);
-    connections.append(row);
+    title.append(name, provider);
 
     const editor = document.createElement("div");
     editor.dataset.alias = actor.alias;
@@ -1058,7 +1055,7 @@ function configureChat(profile) {
       if (!custom.hidden) custom.focus();
       updateChatMode();
     };
-    label.append("Роль " + actor.alias, select);
+    label.append(title, select);
     editor.append(label, custom);
     assignments.append(editor);
   }
@@ -1080,7 +1077,7 @@ async function desktopControl(button, action, output) {
     });
     const packet = await response.json();
     const success = response.ok && packet.status === "ok";
-    text(output, success && packet.window > 0 ? "Настройки открыты в Codex Custom." :
+    text(output, action === "open_custom_settings" && success && packet.window > 0 ? "Настройки открыты в Codex Custom." :
       packet.human_message || "Проверка не подтверждена.");
   } catch {
     text(output, "Панель не ответила. Проверьте статус WBP.");
@@ -13504,7 +13501,7 @@ function setSourceCopy(source) {
   const screen = currentScreen();
   if (workflowDesktopRelease()) {
     const subtitles = {
-      "quick-start": "Выберите участников и назначьте роли перед запуском.",
+      "quick-start": "",
       overview: "",
       "api-connections": "Маршруты и ключи провайдеров.",
       workflows: "Агенты, роли и результаты шагов.",
@@ -13621,7 +13618,8 @@ function setRefreshButtonText(label) {
     return;
   }
   const labelNode = refresh.lastElementChild || refresh;
-  labelNode.textContent = label;
+  labelNode.textContent = label === "Обновить" && workflowDesktopRelease() && currentScreen() === "quick-start"
+    ? "Проверить статус" : label;
 }
 
 function setRefreshButtonFeedback(state, label, options = {}) {
@@ -16414,7 +16412,7 @@ function setScreen(screen, updateUrl = false, settingsSection = null) {
     hub: "Настройки"
   };
   const screenTitles = {
-    "quick-start": "Быстрый старт",
+    "quick-start": release ? "Команда" : "Быстрый старт",
     overview: "Обзор",
     accounts: "Аккаунты",
     "api-connections": "API-подключения",
@@ -18323,12 +18321,19 @@ function renderSnapshot(snapshot) {
 
   const healthSummary = document.querySelector(`[data-workflow-health="${currentScreen()}"]`);
   if (workflowDesktopRelease() && healthSummary) {
+    const localReady = safeSnapshot.workflow_health?.live_configuration_ready === true
+      && safeSnapshot.primary_truth_ok === true && safeSnapshot.status === "ok" && visualState === "healthy";
     if (chatProfile) {
-      chatApiReady = safeSnapshot.workflow_health?.live_configuration_ready === true;
+      chatApiReady = localReady;
       updateChatMode();
     }
     const route = runtime.endpoint === "unknown" || runtime.endpoint === "—" ? "" : `${runtime.endpoint}. `;
-    healthSummary.textContent = route + runtime.human_message;
+    if (currentScreen() === "quick-start") {
+      healthSummary.dataset.ready = String(localReady);
+      healthSummary.textContent = localReady ? "Локальные настройки проверены" : runtime.human_message;
+    } else {
+      healthSummary.textContent = route + runtime.human_message;
+    }
     return;
   }
 
@@ -18402,6 +18407,14 @@ async function setLiveReadonly(updateUrl = false) {
   sourceTransitionAbortController = typeof AbortController === "function" ? new AbortController() : null;
   const signal = sourceTransitionAbortController?.signal;
   setLiveReadonlyPendingUi();
+  if (workflowDesktopRelease() && currentScreen() === "quick-start") {
+    const status = document.querySelector('[data-workflow-health="quick-start"]');
+    status.dataset.ready = "false";
+    status.textContent = "Проверяю настройки…";
+    if (!openingCustom) text("startChatStatus", "");
+    chatApiReady = false;
+    if (chatProfile) updateChatMode();
+  }
   if (currentScreen() === "overview") {
     renderOverviewLivePendingState();
   }
