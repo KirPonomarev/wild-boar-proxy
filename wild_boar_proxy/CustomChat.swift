@@ -69,13 +69,16 @@ struct ChatRoute {
                 return
             }
         }
+        let directive = #"^(?:забрифуй|поручи|спроси|попроси|передай|делегируй|ask|brief|delegate)\s+(?:у\s+)?"#
         var instruction = body.lowercased()
-        if let greeting = instruction.range(of: #"^(?:луна|luna|сол|sol|codex|кодекс)(?=$|[,\s.!?])"#, options: .regularExpression) {
+        if let greeting = instruction.range(of: #"^(?:луна|luna|сол|sol|codex|кодекс)(?=[,\s])"#, options: .regularExpression) {
+            // A plain mention such as "Codex CLI fails" belongs to the selected tab.
+            let rest = String(instruction[greeting.upperBound...]).clean
+            guard rest.hasPrefix(",") || rest.range(of: directive, options: .regularExpression) != nil else { return }
             guard primary, model.names.contains(String(instruction[greeting])) else { warning = unavailable; return }
             active = 0
-            instruction = String(instruction[greeting.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: ", \n\t"))
+            instruction = rest.hasPrefix(",") ? String(rest.dropFirst()).clean : rest
         }
-        let directive = #"^(?:забрифуй|поручи|спроси|попроси|передай|делегируй|ask|brief|delegate)\s+(?:у\s+)?"#
         guard let match = instruction.range(of: directive, options: .regularExpression) else { return }
         var rest = String(instruction[match.upperBound...])
         func refers(_ alias: String) -> Bool {

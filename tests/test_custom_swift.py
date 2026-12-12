@@ -44,6 +44,16 @@ import Foundation
         precondition(route("4: hi", roster: external, delegate: false).active == 2)
         precondition(route("Codex: hello", tab: 3).active == 0)
         precondition(route("Кодекс, привет", tab: 4).active == 0)
+        // A product name used as a subject is not a request to change tabs.
+        for text in ["Codex CLI fails on startup", "Codex.config", "Luna model limits", "Sol не отвечает"] {
+            let subject = route(text, tab: 2, model: luna)
+            precondition(subject.active == 2 && subject.warning.isEmpty && subject.body == text)
+            let externalOnly = route(text, tab: 1, roster: external, delegate: false)
+            precondition(externalOnly.active == 1 && externalOnly.warning.isEmpty && externalOnly.body == text)
+        }
+        let directed = route("Codex ask DIP to review", tab: 2)
+        precondition(directed.warning.isEmpty && directed.active == 4 && directed.namedOrder == ["DIP"])
+        precondition(!route("Codex ask DIP to review", roster: external, delegate: false).warning.isEmpty)
         precondition(route("Sol, привет", tab: 1, model: sol).active == 0)
         precondition(route("Луна, попроси DIP проверить", tab: 1, model: luna).active == 4)
         let task = route("Луна, попроси DIP, проверь расчёт", model: luna)
