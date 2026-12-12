@@ -169,6 +169,52 @@ import Foundation
             let externalOnly = route(text, tab: 1, roster: external, delegate: false)
             precondition(externalOnly.active == 1 && externalOnly.warning.isEmpty && externalOnly.body == text)
         }
+        // A familiar spoken name must not send a private question to a stale tab.
+        for (text, index, task) in [
+            ("ГПТ глянь мой код", 0, "глянь мой код"), ("ГПТ а как это работает?", 0, "а как это работает?"),
+            ("Кодекс как мне запустить проект?", 0, "как мне запустить проект?"),
+            ("Луна что ты думаешь?", 0, "что ты думаешь?"), ("GPT — проверь решение", 0, "проверь решение"),
+            ("Кодекс\nПроверь код", 0, "Проверь код"), ("GPT! Посмотри", 0, "Посмотри"),
+            ("GPT help me", 0, "help me"), ("Скаут глянь баг", 1, "глянь баг"),
+            ("Кодекс. Глянь, что вышло", 0, "Глянь, что вышло"), ("Дип. Проверь текст", 1, "Проверь текст"),
+            ("Агент 2. Проверь текст", 1, "Проверь текст"), ("Кими。Проверь ответ", 2, "Проверь ответ"),
+            ("Дип давай сравним", 1, "давай сравним"), ("Дип - глянь", 1, "глянь"),
+            ("Дип — посчитай 7+5", 1, "посчитай 7+5"), ("Deep what do you think?", 1, "what do you think?"),
+            ("Дип \r\nПроверь план", 1, "Проверь план"), ("DIP：你好", 1, "你好"),
+            ("@Дип，привет", 1, "привет"), ("Agent 2 – сделай вот что", 1, "сделай вот что"),
+            ("Агент 2 смотри, что вышло", 1, "смотри, что вышло"), ("Кими почему тест упал?", 2, "почему тест упал?"),
+            ("Агент 3\nвыполни задачу", 2, "выполни задачу"), ("Qwen — проверь код", 3, "проверь код")] {
+            for tab in 0...7 {
+                let r = route(text, tab: tab, roster: renamed, model: luna)
+                precondition(r.warning.isEmpty && r.active == index && r.body == task && r.namedOrder.isEmpty, text)
+            }
+        }
+        for label in ["DIP", "Дип", "Deep", "Agent 2", "Агент 3", "ГПТ", "ЛУНА", "Скаут", "GPT!", "Кими?", "DIP."] {
+            let r = route(label, tab: 3, roster: renamed, model: luna)
+            precondition(r.body.isEmpty || !r.warning.isEmpty, label)
+        }
+        for input in ["Кодекс\n@Кими привет", "GPT! Дип: вопрос", "DIP или Кими проверьте",
+                      "DIP or Kimi: hello", "Агент 9\nПроверь код", "Дипп — посмотри код", "Sol как дела?",
+                      "Скауту проверь код", "DIP — @Кими проверь", "ГПТ — Кими: привет",
+                      "DIP → GPT: задача", "DIP→GPT→Deep проверьте", "DIP -> GPT: задача", "@DIP → @GPT проверьте"] {
+            precondition(!route(input, tab: 1, model: luna).warning.isEmpty, input)
+        }
+        precondition(route("Луна — попроси Дипа проверить", tab: 2, model: luna).namedOrder == ["DIP"])
+        precondition(route("ГПТ\nпопроси Дипа и Кими проверить", tab: 1).namedOrder == ["DIP","Kim"])
+        precondition(!route("ГПТ глянь код", tab: 1, roster: external, delegate: false).warning.isEmpty)
+        for text in ["Луна — это спутник Земли", "Кодекс - это приложение", "Кодекс как продукт удобен",
+                     "DIP — старое название", "Deep learning is useful", "2", "2\n3", "2 - 1", "GPT CLI how to run it?"] {
+            let literal = route(text, tab: 2, model: luna)
+            precondition(literal.warning.isEmpty && literal.active == 2 && literal.body == text, text)
+            precondition(literal.possibleMention.isEmpty == text.hasPrefix("2"), text)
+        }
+        precondition(route("Codex.config", tab: 2).possibleMention.isEmpty)
+        precondition(route("Кодекс. Книга о законах", tab: 1).possibleMention == "Кодекс")
+        precondition(route("Фрагмент упоминает GPT", tab: 1).possibleMention.isEmpty)
+        precondition(route("DIP: текст упоминает GPT", tab: 2).possibleMention.isEmpty)
+        precondition(route("DIP в проекте", tab: 1).possibleMention.isEmpty)
+        precondition(route("DIP в проекте", tab: 2).possibleMention == "DIP")
+        precondition(route("DIP в проекте", tab: 7).possibleMention == "DIP")
         let directed = route("Codex ask DIP to review", tab: 2)
         precondition(directed.warning.isEmpty && directed.active == 4 && directed.namedOrder == ["DIP"])
         precondition(!route("Codex ask DIP to review", roster: external, delegate: false).warning.isEmpty)

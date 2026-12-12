@@ -257,7 +257,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if page is CommandList { showChat() }
         else if page === chat { chat.showCommands() }
     }
-    func confirm(_ prompt: String, _ description: String, _ action: String) -> Bool {
+    func confirm(_ prompt: String, _ description: String, _ action: String, cancelFirst: Bool = false) -> Bool {
 #if CUSTOM_CONTROL_TESTS
         ControlFixture.confirmations.append(prompt)
         return ControlFixture.accept
@@ -265,9 +265,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let dialog = NSAlert()
         dialog.messageText = prompt
         dialog.informativeText = description
-        dialog.addButton(withTitle: action)
-        dialog.addButton(withTitle: "Отмена")
-        return dialog.runModal() == .alertFirstButtonReturn
+        dialog.addButton(withTitle: cancelFirst ? "Отмена" : action)
+        dialog.addButton(withTitle: cancelFirst ? action : "Отмена")
+        return dialog.runModal() == (cancelFirst ? .alertSecondButtonReturn : .alertFirstButtonReturn)
 #endif
     }
     func request(_ packet: Packet) {

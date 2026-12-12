@@ -87,8 +87,10 @@ struct ChatAddress {
         "предложи", "проанализируй", "рассчитай", "продолжай", "продолжи", "собери",
         "поищи", "придумай", "переведи", "уточни", "добавь", "поправь", "сформулируй",
         "забрифуй", "спроси", "попроси", "передай", "поручи", "делегируй",
-        "ты", "привет", "сколько", "можешь", "пожалуйста",
-        "ask", "brief", "delegate", "please", "review", "write", "check", "explain", "reply", "answer", "calculate"
+        "ты", "привет", "сколько", "можешь", "пожалуйста", "глянь", "погляди", "смотри", "чекни",
+        "давай", "погнали", "проведи", "выполни", "сверь", "доделай", "обнови", "сделаем", "помнишь",
+        "ask", "brief", "delegate", "please", "review", "write", "check", "explain", "reply", "answer",
+        "calculate", "help", "compare", "summarize", "show", "fix", "look"
     ]
 
     static func protected(_ name: String) -> Bool {
@@ -146,9 +148,32 @@ struct ChatAddress {
 
     static func multiple(_ prefix: String) -> Bool {
         let token = #"@?(?:(?:agent|агент)\s+\d+|[\w.-]+)"#
-        let join = #"(?:\s+(?:и|and)\s+|\s*[+&/]\s*)"#
-        return prefix.range(of: "^" + token + join + token + "(?=\\s|$)",
+        let join = #"(?:\s+(?:и|and|или|or)\s+|\s*(?:[+&/→]|->)\s*)"#
+        return prefix.range(of: "^" + token + join + token + "(?=\\s|[:,：，→]|->|$)",
                             options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    // Keep numbers in ordinary arithmetic. Only @2, 2: or an actual numbered
+    // label can act as an address. Never use a partial name to choose a slot.
+    static func leading(_ value: String) -> Range<String.Index>? {
+        value.range(of: #"^(?:(?:agent|агент)[ \t]+\d+|\p{L}(?:[\w-]|\.(?=[\w-]))*)(?=\s|[+&/!?！？—–.。→]|->|$)"#,
+                    options: [.regularExpression, .caseInsensitive])
+    }
+
+    static func spokenRequest(_ task: String) -> Bool {
+        let verb = task.prefix { $0.isLetter }.lowercased()
+        if requests.contains(verb) { return true }
+        // A question like "как мне запустить?" is distinct from a subject
+        // like "Кодекс как инструмент". Keep the original question intact.
+        let question = #"^(?:(?:а|ну|так)\s+)?(?:как|что|где|почему|зачем|когда|куда|кто|чем|можно|what|how|why|where|when|who)\b"#
+        let lower = task.lowercased()
+        if let match = lower.range(of: question, options: .regularExpression) {
+            let rest = String(lower[match.upperBound...]).clean
+            return task.contains("?") || task.contains("？") ||
+                rest.range(of: #"^(?:мне|нам|мы|ты|это|у|дела|думаешь|do|does|can|would|is|are)\b"#,
+                           options: .regularExpression) != nil
+        }
+        return lower.range(of: #"^(?:can|could|would) you\b"#, options: .regularExpression) != nil
     }
 
     // A close spelling can only stop a send. It never picks an actor.
@@ -171,42 +196,49 @@ struct ChatAddress {
     static func prefix(_ value: String, names: Set<String>) -> (name: String, task: String, strict: Bool)? {
         if value.hasPrefix("@") {
             let raw = String(value.dropFirst())
-            guard let match = raw.range(of: #"^(?:(?:agent|агент)\s+\d+|[\w.-]+)(?=\s|[:,]|$)"#,
+            guard let match = raw.range(of: #"^(?:(?:agent|агент)[ \t]+\d+|[\w.-]+)(?=\s|[:,：，]|$)"#,
                                         options: [.regularExpression, .caseInsensitive]) else { return ("", "", true) }
             let name = normalized(raw[match])
             let tail = String(raw[match.upperBound...]).clean
-            let task = tail.hasPrefix(":") || tail.hasPrefix(",") ? String(tail.dropFirst()).clean : tail
+            let task = tail.first.map { ":,：，".contains($0) } == true ? String(tail.dropFirst()).clean : tail
             return (name, task, true)
         }
         // A spoken address needs a clear request. "GPT дай совет" must not
         // charge another selected participant. "Codex CLI fails" is prose.
-        if let match = value.range(of: #"^(?:(?:agent|агент)[ \t]+\d+|\p{L}[\w.-]*)(?=[ \t+&/])"#,
-                                   options: [.regularExpression, .caseInsensitive]) {
+        if let match = leading(value) {
             let first = normalized(value[match])
-            let task = String(value[match.upperBound...]).clean
+            let tail = value[match.upperBound...]
+            var task = String(tail).clean
             let known = names.contains(first) || protected(first)
             if known && multiple(value) { return ("", "", true) }
-            let verb = task.prefix { $0.isLetter }.lowercased()
-            let request = requests.contains(verb) || task.range(of: #"^(?:can|could) you\b"#,
-                                                                options: [.regularExpression, .caseInsensitive]) != nil
-            if request && (known || possibleTypo(first, names.union(reserved))) {
+            let line = tail.prefix(while: { $0.isWhitespace }).contains(where: { $0.isNewline })
+            let call = task.first.map { "!?！？".contains($0) } == true
+            if call {
+                task = String(task.drop(while: { "!?！？".contains($0) })).clean
+            } else if let pause = task.range(of: #"^(?:[—–。]|[.-](?=\s|$))"#, options: .regularExpression) {
+                task = String(task[pause.upperBound...]).clean
+                if known && (task.hasPrefix("@") || multiple(task)) { return ("", "", true) }
+            }
+            if (task.isEmpty || call || line || spokenRequest(task)) &&
+                (known || possibleTypo(first, names.union(reserved))) {
                 return (first, task, true)
             }
             // A second label after a name needs explicit punctuation.
-            if known && !verb.isEmpty && task.dropFirst(verb.count).first == ":" {
+            let verb = task.prefix { $0.isLetter }
+            if known && !verb.isEmpty && task.dropFirst(verb.count).first.map({ ":：".contains($0) }) == true {
                 return ("", "", true)
             }
         }
-        guard let separator = value.firstIndex(where: { $0 == ":" || $0 == "," }) else { return nil }
+        guard let separator = value.firstIndex(where: { ":,：，".contains($0) }) else { return nil }
         let name = normalized(value[..<separator])
         let tail = value[value.index(after: separator)...]
         if !name.isEmpty && name.allSatisfy({ $0.isNumber }) {
             // A decimal comma, ratio or clock time must not select a paid actor.
-            if value[separator] == "," { return nil }
+            if ",，".contains(value[separator]) { return nil }
             if tail.first?.isNumber == true { return ("", "", true) }
         }
         let task = String(tail).clean
-        return (name, task, protected(name) || (value[separator] == ":" && looksAddressed(name)))
+        return (name, task, protected(name) || (":：".contains(value[separator]) && looksAddressed(name)))
     }
 }
 
@@ -217,6 +249,7 @@ struct ChatRoute {
     var body: String
     var namedOrder: [String] = []
     var warning = ""
+    var possibleMention = ""
 
     init(_ text: String, selected: Int, actors: [Packet], model: NativeModel, delegate: Bool, orchestrator: Bool) {
         body = text.clean
@@ -255,6 +288,15 @@ struct ChatRoute {
                 ChatAddress.possibleTypo(addressed.name, Set(roster.flatMap { $0 } + ChatAddress.native + ["dip", "scout", "скаут"])) {
                 warning = "Имя в сообщении не совпадает с адресатом. Запрос не отправлен."
                 return
+            }
+        }
+        // A product name can be the subject of ordinary prose. Preserve it,
+        // but never send it to a different participant without confirmation.
+        if body == text.clean, let head = ChatAddress.leading(body) {
+            let first = ChatAddress.normalized(body[head])
+            if knownNames.contains(first) || ChatAddress.protected(first) {
+                let matches = roster.indices.filter { roster[$0].contains(first) }
+                if matches != [active] { possibleMention = String(body[head]) }
             }
         }
         let directive = #"^(?:забрифуй|поручи|спроси|попроси|передай|делегируй|ask|brief|delegate)\s+(?:(?:у|задачу)\s+)?"#
@@ -398,6 +440,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
     var historyRecipient = ""
     var namedOrder: [String] = []
     var body = "", lastReply = "", warning = ""
+    private var possibleMention = ""
     var activeRows: [NSRange] = []
     private var phases: [String] = []
     private var phase = 0
@@ -853,6 +896,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         active = route.active
         namedOrder = route.namedOrder
         body = route.body
+        possibleMention = route.possibleMention
         warning = hasModel ? route.warning : "Выберите подтверждённую модель для этого профиля."
         if needsRecipient && warning.isEmpty {
             warning = active != selected ? "Обращение и вкладка не совпадают. Выберите вкладку адресата." :
@@ -948,6 +992,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         if busy { progressStatus() }
         else if !mentions.isHidden { setStatus("↑ ↓  Выбор      Enter  Подставить имя      Esc  Закрыть") }
         else if !warning.isEmpty { setStatus(warning, error: true) }
+        else if !possibleMention.isEmpty { setStatus("«\(possibleMention)» в начале текста. Перед отправкой уточним адресата.") }
         else if !reconnect.isHidden && status.textColor == .systemRed { }
         else if !project.s("change").isEmpty { setStatus("Правки готовы к просмотру. Исходные файлы ещё не изменены.") }
         else if !attached.isEmpty { setStatus("К сообщению будут приложены выбранные файлы.") }
@@ -1132,6 +1177,12 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
                 return
             }
             values[name] = choice(name)
+        }
+        if !possibleMention.isEmpty {
+            let heading = targets.isEmpty ? "Отправить участнику \(actorTitle(current))?" : "Отправить задание команде?"
+            let explanation = "«\(possibleMention)» останется частью текста. Для обращения к участнику начните с @имя.\n\n"
+            guard app.confirm(heading, explanation + destination.stringValue,
+                              "Отправить", cancelFirst: true) else { return }
         }
         let receivers = attached.isEmpty ? [] : current.b("primary") ? targets : [current.s("alias")]
         if !receivers.isEmpty {

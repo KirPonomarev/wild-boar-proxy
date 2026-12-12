@@ -40,6 +40,7 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         let tests = NativeChecks(app: host, initial: input)
         tests.reset(input)
         tests.chatControls()
+        tests.spokenAddresses()
         tests.draftControls()
         tests.mentionControls()
         tests.commandControls()
@@ -315,6 +316,54 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         finish(["chat":data])
         check(chat.input.string == "draft")
     }
+    func spokenAddresses() {
+        reset(initial)
+        click(chat.tabs[1])
+        for line in ["ГПТ", "Кодекс!", "Агент 2", "Дип", "Луна?", "Дипп — проверь", "Луна — @Кими проверь"] {
+            type(line)
+            check(!chat.send.isEnabled && ControlFixture.packets.isEmpty, line)
+        }
+        let before = ControlFixture.confirmations.count
+        let text = "Кодекс как продукт удобен"
+        type(text)
+        check(chat.active == 1 && chat.send.isEnabled && chat.destination.stringValue.contains("DIP"))
+        ControlFixture.accept = false
+        chat.input.submit?()
+        check(ControlFixture.confirmations.count == before+1 && ControlFixture.packets.isEmpty)
+        check(ControlFixture.confirmations.last?.contains("DIP") == true && !app.busyNow && chat.input.string == text)
+        ControlFixture.accept = true
+        click(chat.send)
+        let confirmed = expect("send")
+        check(confirmed.s("alias") == "DIP" && confirmed.s("text") == text)
+        finish()
+        let count = ControlFixture.confirmations.count
+        for (spoken, receiver, question) in [
+                ("ГПТ глянь мой код", "Codex", "глянь мой код"),
+                ("Кодекс\nПроверь код", "Codex", "Проверь код"),
+                ("Кими почему тест упал?", "Kim", "почему тест упал?"),
+                ("Скаут — давай сравним", "DIP", "давай сравним"),
+                ("Квен! Смотри, что у меня", "Check", "Смотри, что у меня"),
+                ("DIP: Кодекс как продукт удобен", "DIP", text),
+                ("Дип - это имя", "DIP", "Дип - это имя")] {
+            type(spoken)
+            check(chat.send.isEnabled && chat.current.s("alias") == receiver, spoken)
+            chat.input.submit?()
+            let sent = expect("send")
+            check(sent.s("alias") == receiver && sent.s("text") == question && sent.strings("targets").isEmpty)
+            finish()
+        }
+        check(ControlFixture.confirmations.count == count && ControlFixture.packets.isEmpty)
+        ControlFixture.accept = false
+        type("Кодекс посмотри вот это")
+        choose(chat.model, 1)
+        type("Луна глянь задачу")
+        check(!chat.send.isEnabled && ControlFixture.packets.isEmpty)
+        type("Луна завтра")
+        chat.input.submit?()
+        check(ControlFixture.packets.isEmpty && !app.busyNow)
+        reset(initial)
+    }
+
     func draftControls() {
         reset(initial)
         type("@Scout do one thing")
