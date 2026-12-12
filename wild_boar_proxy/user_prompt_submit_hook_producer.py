@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import argparse
 import base64
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -327,6 +328,29 @@ def _extract_hook_current_hash(
     return "", ""
 
 
+@contextmanager
+def _hook_connection(
+    process: subprocess.Popen[bytes], socket_path: Path, deadline: float,
+) -> Iterator[socket.socket | None]:
+    # bind() can publish the path before listen(). Retry only the initial
+    # connection to this child. Never replay a handshake or a command.
+    while (remaining := deadline - time.monotonic()) > 0 and process.poll() is None:
+        if socket_path.exists():
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(min(remaining, 2.0))
+                try:
+                    sock.connect(str(socket_path))
+                except (ConnectionRefusedError, FileNotFoundError):
+                    pass
+                else:
+                    yield sock
+                    return
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(0.05, remaining))
+    yield None
+
+
 def _probe_codex_hook_current_hash(
     *,
     paths: RuntimePaths,
@@ -369,18 +393,13 @@ def _probe_codex_hook_current_hash(
             stderr=subprocess.DEVNULL,
         )
         deadline = time.monotonic() + timeout_seconds
-        while time.monotonic() < deadline:
-            if socket_path.exists():
-                break
-            if process.poll() is not None:
-                metadata["codex_hook_current_hash_error_code"] = "codex_app_server_exited"
+        with _hook_connection(process, socket_path, deadline) as sock:
+            if sock is None:
+                metadata["codex_hook_current_hash_error_code"] = (
+                    "codex_app_server_exited" if process.poll() is not None
+                    else "codex_app_server_socket_timeout"
+                )
                 return metadata
-            time.sleep(0.05)
-        if not socket_path.exists():
-            metadata["codex_hook_current_hash_error_code"] = "codex_app_server_socket_timeout"
-            return metadata
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.connect(str(socket_path))
             if not _websocket_upgrade(sock, timeout_seconds=2.0):
                 metadata["codex_hook_current_hash_error_code"] = "websocket_upgrade_failed"
                 return metadata
