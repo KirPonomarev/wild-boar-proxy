@@ -70,7 +70,7 @@ The first UI implementation may bind buttons only to existing command surfaces.
 | Switch Stable | `mode set stable --json` | Required | `status --json` | Desired mode change does not prove effective mode. |
 | Switch Managed | `mode set managed --json` | Required | `status --json` | Desired mode change does not prove managed health. |
 | Run Managed Sync | `sync --json` | Required | `status --json`, `accounts list --json` | Sync result must not be treated as full runtime proof without status evidence. |
-| Launch Client | `launch client --json` | Required | `status --json` | Success means bounded dispatch truth, not full host-client session success. |
+| Launch Client | `launch client --client-path <path> --json` | Required | `status --json` | Success confirms bounded dispatch only. A host session requires independent confirmation. |
 | Smoke Test | `launch smoke --json` | Required | `status --json` | Bounded runtime smoke evidence only. |
 | Stable Repair Dry Run | `stable repair --dry-run --json` | Not required | `status --json` | Non-mutating recovery planning surface. |
 | Stable Repair Apply | `stable repair --apply --json` | Required | `status --json` | Mutates only command-owned stable repair target surfaces. |

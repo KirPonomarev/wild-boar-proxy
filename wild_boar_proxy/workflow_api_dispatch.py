@@ -249,6 +249,7 @@ def run_registry_bound_api_workflow(
     live_dispatch_authorized: bool = False,
     lease_root: Path | str | None = None,
     workflow_run_id: str | None = None,
+    single_chat_turn: bool = False,
 ) -> dict[str, Any]:
     """Run a workflow through the canonical API transport boundary.
 
@@ -311,6 +312,7 @@ def run_registry_bound_api_workflow(
         dispatch_with_context=dispatcher,
         lease_root=lease_root,
         workflow_run_id=workflow_run_id,
+        single_chat_turn=single_chat_turn,
     )
     packet["execution_mode"] = execution_mode
     packet["controlled"] = execution_mode == EXECUTION_MODE_CONTROLLED

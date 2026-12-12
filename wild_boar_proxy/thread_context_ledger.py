@@ -99,6 +99,41 @@ def canonical_bytes(obj: Any) -> bytes:
     ).encode("utf-8")
 
 
+def valid_delivery(data: Any) -> bool:
+    """The optional receipt contains bounded facts only. Never persist raw RPC fields."""
+    digests = {"run", "dispatch", "context", "assignment"}
+    counters = {"step", "total", "from", "duration_ms", "files", "history"}
+    required = digests | counters | {"transport", "provider", "model", "role", "operation", "policy"}
+    if not isinstance(data, dict) or set(data) not in (required, required | {"rule", "accepted"}):
+        return False
+    if not all(isinstance(data[k], str) and re.fullmatch(r"[a-f0-9]{64}", data[k]) for k in digests):
+        return False
+    if not all(type(data[k]) is int and data[k] >= 0 for k in counters):
+        return False
+    if "rule" in data and (
+        data["operation"] != "sequence" or type(data["accepted"]) is not bool
+        or data["rule"] not in ("line", "json", "contains", "carry", "same")
+        or (data["rule"] in ("contains", "carry", "same") and (not data["from"] or data["policy"] != "prior"))
+    ):
+        return False
+    transport, provider = data["transport"], data["provider"]
+    model = data["model"]
+    return bool(
+        0 <= data["from"] < data["step"] <= data["total"] <= 8
+        and data["files"] <= 16 and data["history"] <= 24 and data["duration_ms"] <= 86_400_000
+        and ((transport == "codex" and provider == "chatgpt")
+             or (transport == "api" and provider in ("deepseek", "kimi", "glm", "qwen", "openrouter",
+                                                      "mistral", "groq", "cerebras", "gemini"))
+             or (transport == "cli" and provider in ("kimi", "qwen")))
+        and isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,143}", model)
+        and redact_text(model) == model and not model.lower().startswith(("sk-", "ghp_", "github_pat_", "eyj"))
+        and data["role"] in ("", "orchestrator", "scanner", "developer", "reviewer", "tester",
+                             "reasoner", "researcher", "planner", "custom")
+        and data["operation"] in ("direct", "proposal", "sequence", "brief", "handoff", "review")
+        and data["policy"] in ("fresh", "continue", "shared", "prior", "brief", "results")
+    )
+
+
 def context_digest(entries: Iterable["LedgerEntry"]) -> str:
     """Order-sensitive digest of the canonical visible content of entries.
 
@@ -138,9 +173,13 @@ class LedgerEntry:
     actor_id: str = ""
     binding_revision: int | None = None
     assignment_revision: int | None = None
+    delivery: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return dataclasses.asdict(self)
+        packet = dataclasses.asdict(self)
+        if not valid_delivery(self.delivery):
+            packet.pop("delivery", None)
+        return packet
 
 
 class ThreadContextLedger:
@@ -169,7 +208,12 @@ class ThreadContextLedger:
         self._status = STATUS_OK
         self._last_error = ""
         self._recovered = False
-        self._load()
+        fd = self._acquire_lock()
+        try:
+            self._load()
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
 
     def _ensure_owned_root(self) -> None:
         # Per-thread isolation: the thread root must stay under the approved
@@ -187,7 +231,7 @@ class ThreadContextLedger:
 
     def _acquire_lock(self):
         lock_path = self.ledger_root / "ledger.lock"
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX)
         return fd
 
@@ -264,14 +308,24 @@ class ThreadContextLedger:
         # Recovery: enforce monotonic revision ordering; drop non-monotonic
         # tail. Malformed or out-of-order entries mark the ledger degraded
         # until the atomic compaction rewrites the file.
+        # A compacted/expired ledger can legitimately start at revision > 1.
+        # Never mistake this intact suffix for a broken tail on reopening.
+        generation = document.get("generation")
+        revision = document.get("revision")
+        if type(generation) is int and generation > 0:
+            self.generation = max(self.generation, generation)
+        offset = 0
+        if self.generation > 1 and type(revision) is int and revision >= len(loaded):
+            if not loaded or (loaded[-1].revision == revision and loaded[0].revision == revision - len(loaded) + 1):
+                offset = revision - len(loaded)
         ordered: list[LedgerEntry] = []
         for entry in loaded:
-            if entry.revision == len(ordered) + 1:
+            if entry.thread_id == self.thread_id and entry.revision == offset + len(ordered) + 1:
                 ordered.append(entry)
             else:
                 recovered = True
         self._entries = ordered
-        self._revision = len(ordered)
+        self._revision = offset + len(ordered)
         self._recovered = recovered
         if self._status == STATUS_OK and recovered:
             self._status = STATUS_DEGRADED
@@ -289,13 +343,14 @@ class ThreadContextLedger:
             "entries": [entry.as_dict() for entry in self._entries],
             "updated_at_utc": utc_now(),
         }
-        tmp = self.ledger_root / ".ledger.tmp"
-        with open(tmp, "wb") as f:
-            f.write(canonical_bytes(document))
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, self.ledger_path)
+        with tempfile.NamedTemporaryFile(dir=self.ledger_root, delete=False) as f:
+            try:
+                f.write(canonical_bytes(document))
+                f.flush()
+                os.fsync(f.fileno())
+                os.replace(f.name, self.ledger_path)
+            finally:
+                Path(f.name).unlink(missing_ok=True)
         dir_fd = os.open(self.ledger_root, os.O_RDONLY)
         try:
             os.fsync(dir_fd)
@@ -360,6 +415,8 @@ class ThreadContextLedger:
         actor_id: str = "",
         binding_revision: int | None = None,
         assignment_revision: int | None = None,
+        delivery: dict[str, Any] | None = None,
+        expected_revision: int | None = None,
     ) -> dict[str, Any]:
         """Append one entry transactionally. Idempotent on entry_id."""
         if kind not in ENTRY_KINDS:
@@ -368,17 +425,30 @@ class ThreadContextLedger:
             return self._packet(STATUS_FAILED, "ledger_entry_id_missing")
         if not isinstance(context_digest, str) or not context_digest:
             return self._packet(STATUS_DEGRADED, "ledger_context_digest_missing")
+        if delivery is not None and (not valid_delivery(delivery)
+                or kind not in (ENTRY_NATIVE_ANSWER, ENTRY_EXTERNAL_OUTPUT)
+                or (delivery["transport"] == "codex") != (kind == ENTRY_NATIVE_ANSWER)):
+            return self._packet(STATUS_FAILED, "ledger_delivery_invalid")
         redacted = redact_text(content)
         if len(redacted.encode("utf-8")) > self.max_entry_bytes:
             return self._packet(STATUS_DEGRADED, "ledger_entry_too_large")
         fd = self._acquire_lock()
         try:
+            if self._status == STATUS_FAILED:
+                return self._packet(STATUS_FAILED, self._last_error)
             # R03: reread disk state under lock to prevent lost updates.
             # Read the file directly (not _load which would reset
             # generation and re-enforce revision monotonicity from 1).
             self._reconcile_from_disk_locked()
+            if self._status == STATUS_FAILED:
+                return self._packet(STATUS_FAILED, self._last_error)
             if any(entry.entry_id == entry_id for entry in self._entries):
                 return self._packet(STATUS_OK, "ledger_entry_duplicate_rejected", duplicate=True)
+            if expected_revision is not None and (type(expected_revision) is not int or expected_revision != self._revision):
+                return self._packet(STATUS_DEGRADED, "ledger_revision_mismatch")
+            if delivery and any((entry.delivery or {}).get("dispatch") == delivery["dispatch"]
+                                for entry in self._entries if valid_delivery(entry.delivery)):
+                return self._packet(STATUS_FAILED, "ledger_delivery_duplicate")
             entry = LedgerEntry(
                 entry_id=entry_id,
                 thread_id=self.thread_id,
@@ -392,6 +462,7 @@ class ThreadContextLedger:
                 actor_id=actor_id,
                 binding_revision=binding_revision,
                 assignment_revision=assignment_revision,
+                delivery=dict(delivery) if delivery else None,
             )
             self._entries.append(entry)
             self._revision += 1
@@ -409,7 +480,15 @@ class ThreadContextLedger:
         """Read-only ledger snapshot with bounded entry projections."""
         if self._status == STATUS_FAILED:
             return self._packet(STATUS_FAILED, self._last_error)
-        pruned = self._prune_expired_locked() if self._entries else 0
+        fd = self._acquire_lock()
+        try:
+            self._reconcile_from_disk_locked()
+            if self._status == STATUS_FAILED:
+                return self._packet(STATUS_FAILED, self._last_error)
+            pruned = self._prune_expired_locked() if self._entries else 0
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
         visible = [entry.as_dict() for entry in self._entries]
         return {
             "schema_version": LEDGER_SCHEMA_VERSION,

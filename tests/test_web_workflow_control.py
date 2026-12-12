@@ -129,6 +129,56 @@ class WebWorkflowControlTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
 
+    def test_chat_roster_and_untrusted_aliases(self):
+        roster = wwc.chat_actors(self.registry)
+        self.assertEqual([a["alias"] for a in roster], ["Codex", "DIP", "Kimi"])
+        self.assertEqual([a["primary"] for a in roster], [True, False, False])
+        self.assertTrue(all(set(a) == {"primary", "alias", "aliases", "role", "provider", "slot"} for a in roster))
+        for aliases in (["codex"], [], [None], ["a" * 81]):
+            self.registry["slot_bindings"][1]["aliases"] = aliases
+            self.assertEqual(wwc.chat_actors(self.registry), [])
+
+    def test_chat_requires_one_bound_live_receipt_and_sends_only_current_text(self):
+        ref = actor_registry.resolve_binding_reference(self.registry, alias="DIP")
+        receipt = dict(
+            status="ok", live_provider_proven=True, delivered=True, actor_substitution_used=False,
+            fallback_used=False, provider="deepseek", binding_id=ref["binding_id"],
+            output_text="answer", dispatch_id="d",
+        )
+        packet = dict(status="ok", machine_error_code="OK", live_provider_proven=True, dispatched_steps=1,
+                      execution_mode="live", all_steps_delivered=True, receipts=[receipt])
+        with patch.object(wwc, "_run_packet", return_value=packet) as run:
+            answer = wwc.run_chat_turn(self.state, self.registry, "DIP", "test", "review")
+            self.assertEqual(answer["output_text"], "answer")
+            run.assert_called_once_with(self.state, {
+                "execution_mode": "live", "steps": [{"alias": "DIP", "prompt": "test",
+                "role_instruction": "review", "context_policy": "fresh", "repo_touching": False}],
+            }, expected_registry=self.registry)
+            for change in ({"binding_id": "other"}, {"provider": "kimi"}, {"live_provider_proven": False},
+                           {"fallback_used": True}, {"actor_substitution_used": True}, {"output_text": ""},
+                           {"dispatch_id": None}, {"delivered": False}):
+                run.return_value = dict(packet, receipts=[{**receipt, **change}])
+                blocked = wwc.run_chat_turn(self.state, self.registry, "DIP", "test", "review")
+                self.assertEqual(blocked["machine_error_code"], "WBP_CHAT_UNPROVEN")
+                self.assertNotIn("output_text", blocked)
+            for change in ({"receipts": [receipt, receipt]}, {"execution_mode": "controlled"}, {"dispatched_steps": 2}):
+                run.return_value = {**packet, **change}
+                self.assertEqual(wwc.run_chat_turn(self.state, self.registry, "DIP", "test", "")["status"], "blocked")
+
+    def test_panel_receipts_omit_transcript_even_on_nested_errors(self):
+        receipt = {"dispatch_id": "d", "output_text": "private", "prompt": "private",
+                   "status": "blocked", "provider": "deepseek", "machine_error_code": {"private": "data"}}
+        self.assertEqual(wwc.receipt_metadata([receipt]), [
+            {"dispatch_id": "d", "status": "blocked", "provider": "deepseek"}])
+        self.assertIn("output_text", receipt)
+
+    def test_chat_rechecks_registry_under_writer(self):
+        obsolete = dict(self.registry, registry_revision=0)
+        with patch.object(wad, "run_registry_bound_api_workflow") as send:
+            answer = wwc.run_chat_turn(self.state, obsolete, "DIP", "question", "")
+            self.assertEqual(answer["machine_error_code"], wwc.WC_REGISTRY_UNAVAILABLE)
+            send.assert_not_called()
+
     def _handle(
         self,
         method: str,

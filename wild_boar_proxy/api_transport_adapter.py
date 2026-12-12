@@ -112,10 +112,6 @@ def canonical_payload_digest(payload: object) -> str:
     ).hexdigest()
 
 
-def _admitted_provider(provider_id: str) -> bool:
-    return provider_id in RELEASE_PROVIDERS or provider_id in COMPATIBILITY_PROVIDERS
-
-
 class ApiTransportAdapter:
     def __init__(
         self,
@@ -126,15 +122,19 @@ class ApiTransportAdapter:
     ) -> None:
         self.external_models_dir = Path(
             external_models_dir
-            or ExternalModelsPaths().external_models_dir
+            or ExternalModelsPaths.from_env().root_dir
         )
         self.routes_file = Path(
-            routes_file or ExternalModelsPaths(external_models_dir=self.external_models_dir).routes_file
+            routes_file or self._external_models_paths().routes_file
         )
         self.managed_dir = Path(managed_dir) if managed_dir else None
         self._sessions: dict[str, str] = {}  # binding_id -> transport_session_id
 
     # -- route admission ---------------------------------------------------
+
+    @staticmethod
+    def _admitted_provider(provider_id: str) -> bool:
+        return provider_id in RELEASE_PROVIDERS or provider_id in COMPATIBILITY_PROVIDERS
 
     def _load_routes(self) -> dict[str, dict[str, Any]]:
         try:
@@ -162,7 +162,7 @@ class ApiTransportAdapter:
         provider_id = str(dispatch_plan.get("provider_id") or "")
         route_id = str(dispatch_plan.get("route_id") or "")
         model_id = str((dispatch_plan.get("model_policy") or {}).get("model_id") or "")
-        if not _admitted_provider(provider_id):
+        if not self._admitted_provider(provider_id):
             return self._admission_packet(
                 "blocked", "PROVIDER_NOT_ADMITTED", dispatch_plan,
                 reason=f"provider {provider_id} not in release/compatibility set",
@@ -249,7 +249,7 @@ class ApiTransportAdapter:
             return True, "route_auth_none"
         try:
             status = external_credentials.credential_status(
-                self.external_models_dir,
+                self._external_models_paths(),
                 provider=provider_id,
             )
         except Exception:  # noqa: BLE001 - presence probe must never crash
@@ -583,6 +583,10 @@ class ApiTransportAdapter:
             model_id=model_id,
         )
 
+    def _completion_options(self) -> dict[str, Any]:
+        """Transport-owned wait policy. Never take options from the dispatch payload."""
+        return {}
+
     def _live_dispatch(self, **kwargs: Any) -> dict[str, Any]:
         """B07_LIVE seam: real provider HTTP dispatch (credential-gated).
 
@@ -634,6 +638,7 @@ class ApiTransportAdapter:
                 method="POST",
                 headers=headers,
                 payload=kwargs["payload"],
+                **self._completion_options(),
             )
         except Exception as exc:  # noqa: BLE001 - request may have been delivered
             return self._dispatch_failure_packet(
@@ -675,10 +680,27 @@ class ApiTransportAdapter:
                 provider_http_status=status_code,
                 upstream_error_code=error_code,
             )
+        upstream = getattr(response, "payload", None)
+        choices = upstream.get("choices") if isinstance(upstream, dict) else None
+        if (isinstance(choices, list) and choices and isinstance(choices[0], dict)
+                and "finish_reason" in choices[0]
+                and choices[0]["finish_reason"] not in ("stop", "end_turn", "completed")):
+            # Even valid JSON or source code can be an unfinished prefix.
+            return self._dispatch_failure_packet(
+                dispatch_plan=kwargs["dispatch_plan"], request=kwargs["request"],
+                dispatch_id=kwargs["dispatch_id"], error_code=ERR_STREAM_INCOMPLETE,
+                controlled=False, dispatch_attempted=True, response_observed=True,
+                live_provider_called=True, provider_http_status=status_code,
+                upstream_error_code=ERR_STREAM_INCOMPLETE,
+            )
         try:
             response_text, _ = external_transforms.extract_check_response(
                 kwargs["route"], response.payload
             )
+            # A provider may echo an opaque credential with no familiar prefix.
+            bearer = headers.get("Authorization", "").removeprefix("Bearer ")
+            if bearer and bearer in response_text:
+                raise ValueError("Invalid upstream content")
         except Exception:  # noqa: BLE001 - raw provider body is never emitted
             return self._dispatch_failure_packet(
                 dispatch_plan=kwargs["dispatch_plan"],

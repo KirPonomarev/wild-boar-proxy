@@ -51,6 +51,15 @@ It does not override the product/runtime canon above.
 - `UI_READINESS_SPEC.md` is a readiness/spec boundary, not permission to outrun
   execution-core repair.
 
+## Workflow-Only Desktop
+
+When an operator runs the local panel with `--workflow-only`, use the API
+workflow surfaces for WBP work. This profile authorizes no desktop launch,
+app copy, native control, or account onboarding, regardless of the owner
+phrase. Keep any operator-approved Codex profile in its separate launcher
+and credential store. Verify its identity before use. Do not copy auth,
+tokens, logs, or history between instances.
+
 ## Custom Codex Agent Aliases
 
 When running inside a Wild Boar Proxy Custom Codex profile and `WBP_PROFILE_DIR`

@@ -343,6 +343,14 @@ attempt rather than treating a stale artifact as authoritative truth.
 `custom-agent-bindings.json` is the canonical multi-actor registry truth
 (schema v2, `AGENT_BINDINGS_SCHEMA_VERSION = 2`).
 
+The local desktop overlay in `custom-desktop/actors.json` stores a revision,
+timestamp and one to three ordered external slots. It projects these into
+the registry as Agent 2 through Agent 4. Agent 1 is the native participant.
+The overlay leaves the primary model unset. The verified profile supplies
+the model catalogue, default and reasoning efforts at launch. A role does
+not confer any account access or grant permission to run a provider.
+The original registry remains available when the overlay is reset.
+
 The canonical entity separation is non-negotiable:
 
 - actor definition != slot binding != role assignment != permission grant
@@ -417,8 +425,10 @@ in validation.
 Migration rule:
 
 - schema v1 (legacy `agent_bindings` document) migrates to v2 through the
-  explicit `actors migrate --json` owner surface using the snapshot/stage/
+  explicit `actors migrate --apply --json` owner surface using the snapshot/stage/
   verify/switch/rollback transaction model
+- `actors migrate --dry-run --json` validates the migration without creating
+  the backup directory or changing the registry
 - backups are written to `<managed_dir>/actor-registry-backups/` before the
   switch; rollback restores the backup file
 - migration never touches credentials or auth material
@@ -449,7 +459,7 @@ hardcoded agent ids.
   stable-runtime consumer activation path
 - `custom-agent-bindings.json` (actor registry, schema v2) may be mutated only
   by the serialized agent-bindings write path or the explicit
-  `actors migrate --json` owner surface
+  `actors migrate --apply --json` owner surface
 
 Every mutating path must declare which of these surfaces it writes before the
 write begins.

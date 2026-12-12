@@ -7,6 +7,9 @@ from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
 
+WORKFLOW_DESKTOP_RELEASE_VERSION = "0.6.2"
+
+
 class PackagingPaths(Protocol):
     pass
 
@@ -43,11 +46,13 @@ def run_package_launchable_build(
     *,
     runtime_executable_raw: str | None,
     dependencies: PackagingDependencies,
+    workflow_release: bool = False,
 ) -> dict[str, Any]:
     return dependencies.run_package_launchable_build_impl(
         paths,
         output_dir_raw,
         runtime_executable_raw=runtime_executable_raw,
+        **({"workflow_release": True} if workflow_release else {}),
     )
 
 
@@ -56,5 +61,8 @@ def run_package_launchable_verify(
     manifest_raw: str,
     *,
     dependencies: PackagingDependencies,
+    workflow_release: bool = False,
 ) -> dict[str, Any]:
-    return dependencies.run_package_launchable_verify_impl(paths, manifest_raw)
+    return dependencies.run_package_launchable_verify_impl(
+        paths, manifest_raw, **({"workflow_release": True} if workflow_release else {}),
+    )

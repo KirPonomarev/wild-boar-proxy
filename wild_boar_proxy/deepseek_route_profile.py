@@ -26,7 +26,7 @@ from .runtime import build_command_payload
 DEEPSEEK_PROVIDER_ID = "deepseek"
 DEEPSEEK_DEFAULT_BASE_URL = "https://api.deepseek.com"
 DEEPSEEK_DEFAULT_ENDPOINT_PATH = "/v1/chat/completions"
-DEEPSEEK_DEFAULT_UPSTREAM_MODEL = "deepseek-chat"
+DEEPSEEK_DEFAULT_UPSTREAM_MODEL = "deepseek-flash"
 DEEPSEEK_DEFAULT_ROUTE_ID = "wbp-deepseek-chat"
 DEEPSEEK_CREDENTIAL_REF = "DEEPSEEK_API_KEY"
 DEEPSEEK_PROVIDER_DASHBOARD_URL = "https://platform.deepseek.com/api_keys"
@@ -97,7 +97,7 @@ DEEPSEEK_CAPABILITIES = DeepSeekCapabilityMatrix(
 def build_deepseek_route_definition(
     *,
     route_id: str = DEEPSEEK_DEFAULT_ROUTE_ID,
-    display_name: str = "DeepSeek Chat",
+    display_name: str = "DeepSeek Flash",
     upstream_model: str = DEEPSEEK_DEFAULT_UPSTREAM_MODEL,
     base_url: str = DEEPSEEK_DEFAULT_BASE_URL,
     endpoint_path: str = DEEPSEEK_DEFAULT_ENDPOINT_PATH,

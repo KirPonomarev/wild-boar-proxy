@@ -2042,7 +2042,7 @@ if (node("codexCustomRecoveryChip").lastElementChild.textContent !== "dry-run on
         self.assertIn('id="quickStartChatModelSelect"', section)
         self.assertIn("<option value=\"\" selected>codex-auto-review</option>", section)
         self.assertIn('id="quickStartApiModelSelect"', section)
-        self.assertIn("<option value=\"\" selected>WBP deepseek-chat</option>", section)
+        self.assertIn("<option value=\"\" selected>DeepSeek Flash</option>", section)
         self.assertIn('id="quickStartApiReasoningOptionSelect"', section)
         self.assertIn("Мышление DeepSeek", section)
         self.assertIn("<option value=\"\" selected>по каталогу</option>", section)

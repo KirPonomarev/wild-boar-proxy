@@ -6,6 +6,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Wild Boar Proxy - предпросмотр операторского интерфейса</title>
+  <link rel="preload" href="scripts/overview.js" as="script">
   <link rel="stylesheet" href="styles/overview.css">
 </head>
 <body>
@@ -96,6 +97,7 @@
                 Главный пульт: подключения, выбранный маршрут и запуск Codex Custom
                 подтверждаются только серверными пакетами.
               </span>
+              <span class="workflow-release-only quick-start-only" data-workflow-health="quick-start" role="status" hidden>Проверяю настройки…</span>
             </div>
           </div>
           <div class="header-actions">
@@ -135,7 +137,31 @@
           </div>
         </div>
 
+        <div id="workflowReleaseReceipt" class="fixture-banner workflow-release-only" role="status" hidden></div>
+
         <section id="quickStartScreen" class="screen quick-start-screen" data-screen="quick-start" data-quick-start-mode="daily-control-panel">
+          <section class="workflow-release-only launch-desk">
+            <div id="chatConnections" role="status">Загружаю участников…</div>
+            <section id="chatSettings" aria-label="Команда" hidden>
+              <label class="launch-row">Режим
+                <select id="chatMode" aria-label="Режим чата">
+                  <option value="chatgpt_plus_api">Codex + API</option>
+                  <option value="chatgpt_only">Только Codex</option>
+                  <option value="api_only">Только API</option>
+                </select>
+              </label>
+              <div id="chatAssignments"></div>
+              <div class="launch-primary">
+                <button class="button" type="button" id="customPreferences" hidden>
+                  <img class="ui-icon button-icon" src="assets/icons/phosphor/gear.png" alt="">
+                  Профили и провайдеры
+                </button>
+                <button id="startChat" class="button primary" type="button" aria-describedby="chatHint" hidden>Открыть Codex Custom</button>
+              </div>
+              <p class="secondary" id="chatHint"></p>
+              <div id="startChatStatus" role="status"></div>
+            </section>
+          </section>
           <div id="quickStartBanner" class="fixture-banner blue">
             Упрощённый режим показывает только итоговые статусы и безопасные действия.
           </div>
@@ -279,7 +305,7 @@
                 <label>
                   <span>API</span>
                   <select id="quickStartApiModelSelect" aria-label="Quick Start API model">
-                    <option value="" selected>WBP deepseek-chat</option>
+                    <option value="" selected>DeepSeek Flash</option>
                   </select>
                 </label>
                 <label>
@@ -473,7 +499,8 @@
               <div id="desiredMode">-</div>
               <div>Фактический режим</div>
               <div id="effectiveMode">-</div>
-              <div>Адрес подключения</div>
+              <div class="legacy-desktop-only">Адрес подключения</div>
+              <div class="workflow-release-only">Маршрут</div>
               <div id="endpoint" class="mono-value">-</div>
               <div>Последняя ошибка</div>
               <div id="lastError" class="last-error">-</div>
@@ -495,21 +522,21 @@
                 <img class="ui-icon button-icon" src="assets/icons/phosphor/pulse.png" alt="" aria-hidden="true">
                 <span>Диагностика</span>
               </button>
-              <button id="repairPlanAction" class="button ghost live-action overview-only" type="button" data-ui-action="stable_repair_plan">
+              <button id="repairPlanAction" class="button ghost live-action overview-only legacy-desktop-only" type="button" data-ui-action="stable_repair_plan">
                 <img class="ui-icon button-icon" src="assets/icons/phosphor/wrench.png" alt="" aria-hidden="true">
                 <span>План ремонта</span>
               </button>
-              <button id="managedModeAction" class="button ghost live-action overview-only" type="button" data-ui-action="set_mode_managed">
+              <button id="managedModeAction" class="button ghost live-action overview-only legacy-desktop-only" type="button" data-ui-action="set_mode_managed">
                 <img class="ui-icon button-icon" src="assets/icons/phosphor/sliders-horizontal.png" alt="" aria-hidden="true">
                 <span>Управляемый</span>
               </button>
             </div>
             <div class="action-row">
-              <button id="syncAction" class="action-tile secondary-action-tile live-action" type="button" data-ui-action="sync_runtime">
+              <button id="syncAction" class="action-tile secondary-action-tile live-action legacy-desktop-only" type="button" data-ui-action="sync_runtime">
                 <img class="ui-icon tile-icon" src="assets/icons/phosphor/arrows-clockwise.png" alt="" aria-hidden="true">
                 <span>Сверка</span>
               </button>
-              <button id="smokeAction" class="action-tile secondary-action-tile live-action" type="button" data-ui-action="launch_smoke">
+              <button id="smokeAction" class="action-tile secondary-action-tile live-action legacy-desktop-only" type="button" data-ui-action="launch_smoke">
                 <img class="ui-icon tile-icon" src="assets/icons/phosphor/check-circle.png" alt="" aria-hidden="true">
                 <span>Проверить работу</span>
               </button>
@@ -517,7 +544,7 @@
                 <img class="ui-icon tile-icon" src="assets/icons/phosphor/pulse.png" alt="" aria-hidden="true">
                 <span>Открыть диагностику</span>
               </a>
-              <button id="stableModeAction" class="action-tile secondary-action-tile live-action quiet-mode-action" type="button" data-ui-action="set_mode_stable" hidden>
+              <button id="stableModeAction" class="action-tile secondary-action-tile live-action quiet-mode-action legacy-desktop-only" type="button" data-ui-action="set_mode_stable" hidden>
                 <img class="ui-icon tile-icon" src="assets/icons/phosphor/shield-check.png" alt="" aria-hidden="true">
                 <span>Стабильный режим</span>
               </button>
@@ -1893,6 +1920,15 @@
         </section>
 
         <section id="apiConnectionsScreen" class="screen" data-screen="api-connections" data-api-connections-mode="readonly-registry" hidden>
+          <section id="customRoster" class="card" hidden>
+            <h2 class="card-title">Подключения Codex Custom</h2>
+            <div id="customRosterRows"></div>
+            <div class="launch-tools">
+              <button id="manageCustomRoster" type="button" class="button">Настроить в Codex Custom</button>
+              <span id="customRosterStatus" role="status" class="secondary"></span>
+            </div>
+            <p class="secondary">Ниже — базовые маршруты WBP. Отключение маршрута блокирует эту модель и в Custom. Ответ модели проверяется только отправкой запроса.</p>
+          </section>
           <div id="apiConnectionsBanner" class="fixture-banner neutral">
             Демо-режим. Маршруты показаны как ограниченная сводка, не как runtime config truth.
           </div>
@@ -1992,7 +2028,7 @@
             </div>
             <div class="pagination">
               <span id="apiConnectionsPagination">Строки 0-0 из 0</span>
-              <span>удаление только для disabled route · подключение только server-owned</span>
+              <span class="legacy-desktop-only">удаление только для disabled route · подключение только server-owned</span>
             </div>
           </section>
 
@@ -2006,6 +2042,12 @@
             </div>
             <span class="chip blue"><span class="dot"></span>server-owned</span>
             <button id="apiRouteConnectAction" class="button small api-route-action api-route-connect-action" type="button" data-ui-action="api_route_connect" data-route-state-requirement="any" title="Подключить server-owned API route без browser secrets, paths или route_id.">Подключить API</button>
+          </section>
+
+          <section class="card workflow-release-only">
+            <h2 class="card-title">Ключ провайдера</h2>
+            <p class="secondary">Проверка ищет ключ в локальном хранилище WBP.</p>
+            <button id="workflowReleaseCredentialCheck" class="button api-route-action" type="button" data-ui-action="api_route_credential_check" data-route-state-requirement="any">Проверить ключ</button>
           </section>
 
           <section id="apiConnectionsCredentialLane" class="card api-credential-lane neutral" aria-label="Owner credential setup для API" hidden>
@@ -2075,6 +2117,10 @@
                 <span id="workflowStepCount" class="mini-pill blue">0 шагов</span>
               </div>
 
+              <div id="workflowCompanionBar" hidden>
+                <button id="workflowOpenCompanion" class="button primary" type="button">Открыть Codex Custom</button>
+                <span id="workflowCompanionStatus" class="secondary" role="status"></span>
+              </div>
               <fieldset class="workflow-mode-control">
                 <legend>Режим исполнения</legend>
                 <label>
@@ -2140,6 +2186,16 @@
         </section>
 
         <section id="diagnosticsScreen" class="screen" data-screen="diagnostics" hidden>
+          <section class="card workflow-release-only">
+            <h2 class="card-title">Состояние локальной настройки</h2>
+            <p class="secondary" data-workflow-health="diagnostics" role="status">Проверяю локальную настройку…</p>
+            <button class="button live-action" type="button" data-ui-action="refresh_health_detail">Проверить статус</button>
+            <div id="originalControl" hidden>
+              <span>Основной Codex</span>
+              <button id="originalCheck" type="button">Проверить откат без запуска</button>
+              <span id="originalResult" role="status"></span>
+            </div>
+          </section>
           <div id="diagnosticsBanner" class="fixture-banner neutral">
             Демо-режим диагностики. Сигналы показаны как ограниченная сводка, не как runtime health.
           </div>
@@ -2409,6 +2465,14 @@
         </section>
 
         <section id="settingsScreen" class="screen" data-screen="settings" hidden>
+          <section class="card workflow-release-only">
+            <h2 class="card-title">Локальная конфигурация</h2>
+            <p class="secondary" data-workflow-health="settings" role="status">Проверяю локальную настройку…</p>
+            <div class="action-row">
+              <a class="button" href="?screen=api-connections" data-screen-link="api-connections">API-подключения</a>
+              <a class="button" href="?screen=diagnostics" data-screen-link="diagnostics">Диагностика</a>
+            </div>
+          </section>
           <div id="settingsBanner" class="fixture-banner neutral">
             Демо-режим настроек. Значения показывают admitted layout, не runtime config truth.
           </div>

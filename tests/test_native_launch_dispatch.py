@@ -559,20 +559,31 @@ class NativeLaunchDispatchTests(unittest.TestCase):
 
     def test_window_observation_wait_polls_after_process_before_failing(self) -> None:
         process_inventory = {
+            "root_app_pids": [],
+            "custom_process_lines": [],
+        }
+        refreshed_inventory = {
             "root_app_pids": [222],
             "custom_process_lines": [
                 "222 /Applications/Codex.app/Contents/MacOS/Codex --user-data-dir=/tmp/custom/electron-user-data"
             ],
         }
-        with mock.patch(
-            "wild_boar_proxy.native_window_probe._window_observation_via_ax",
-            side_effect=[
-                {"window_observed": False, "blocked_reason_class": "pid_visible_but_accessible_window_absent"},
-                {"window_observed": True, "observed_pid": 222, "blocked_reason_class": ""},
-            ],
-        ) as observe:
+        with (
+            mock.patch(
+                "wild_boar_proxy.native_window_probe.collect_codex_process_inventory",
+                return_value=refreshed_inventory,
+            ) as collect,
+            mock.patch(
+                "wild_boar_proxy.native_window_probe._window_observation_via_ax",
+                side_effect=[
+                    {"window_observed": False, "blocked_reason_class": "custom_process_pid_not_observed"},
+                    {"window_observed": True, "observed_pid": 222, "blocked_reason_class": ""},
+                ],
+            ) as observe,
+        ):
             packet = native_probe._wait_for_window_observation_via_ax(
                 process_inventory,
+                custom_user_data_dir="/tmp/custom/electron-user-data",
                 timeout_seconds=0.01,
                 poll_seconds=0,
             )
@@ -580,7 +591,8 @@ class NativeLaunchDispatchTests(unittest.TestCase):
         self.assertTrue(packet["window_observed"])
         self.assertEqual(packet["observed_pid"], 222)
         self.assertEqual(packet["window_observation_attempt_count"], 2)
-        self.assertGreaterEqual(observe.call_count, 2)
+        collect.assert_called_once_with(custom_user_data_dir="/tmp/custom/electron-user-data")
+        self.assertEqual(observe.call_args_list, [mock.call(process_inventory), mock.call(refreshed_inventory)])
 
     def test_window_usability_does_not_promote_cg_only_window_to_input_capable(self) -> None:
         with (
@@ -6839,6 +6851,7 @@ class NativeLaunchDispatchTests(unittest.TestCase):
         wait_for_window.assert_called_once_with(
             launch_result["stability_inventory"],
             profile_dir=layout.profile_dir,
+            custom_user_data_dir=str(layout.custom_user_data_dir),
         )
 
     def test_live_custom_native_launch_focuses_root_pid_when_window_not_yet_observed(

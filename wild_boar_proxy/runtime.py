@@ -8,6 +8,7 @@ import http.client
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -49,6 +50,7 @@ from .command_effects import (
     EFFECT_REPAIR,
 )
 from .core import packets as command_packets
+from .official_codex_app import BUNDLED_CODEX_CLI_PATHS
 from .process_runner import (
     BoundedProcessResult,
     PROCESS_FAILED,
@@ -100,6 +102,10 @@ LEGACY_REPO_MANAGED_DEFAULT_LAUNCHER_DIGESTS = {
     "b5b2fd89bff542687d957456712c9ba5e573efb795ac47ac802597476b9ffc8b",
     # Repo-owned v1 launcher before OS-account home resolution and terminating signal traps.
     "e9603694b16317124b2b79ce0081f50ef0cd625fa68d72650307ad1d74b4b509",
+    # Repo-owned v1 launcher before discovery of the nested desktop CLI.
+    "054f8c1a9daddad993e398f31e65f5d85675b92d076aff01e6959ab59e44d240",
+    # Repo-owned v1 launcher before the profile-scoped workspace launch.
+    "950aa032eed347753decd609e0367dbb1fd646f344f91d08576da333fa5c8e23",
 }
 REPO_MANAGED_OWNER_HELPER_MARKER = "# WBP_REPO_MANAGED_OWNER_HELPER=v1"
 REPO_MANAGED_OWNER_HELPER_KIND_PREFIX = "# WBP_REPO_MANAGED_OWNER_HELPER_KIND="
@@ -284,9 +290,11 @@ EXPERIMENTAL_PACKAGE_EXCLUDED_STEM_TOKENS = {
     "token",
 }
 EXPERIMENTAL_PACKAGE_SOURCE_TOKEN_ALLOWED_PATHS = {
+    "wild_boar_proxy/custom_codex_auth_session_readiness.py",
     "wild_boar_proxy/review_bridge_session_store.py",
     "wild_boar_proxy/state_temp_prefix.py",
     "wild_boar_proxy/token_command.py",
+    "wild_boar_proxy/web_design_ui/assets/icons/phosphor/key.png",
     "wild_boar_proxy/web_token.py",
 }
 SERIALIZED_LOCK_LOCAL_OWNERS: dict[str, dict[str, int]] = {}
@@ -1467,6 +1475,9 @@ def repo_managed_default_launcher_marker_present(path: Path) -> bool:
 
 def build_repo_owned_default_launcher_script_payload() -> str:
     python_bin = get_repo_owned_python_bin()
+    bundled_cli_resources = tuple(
+        path.relative_to("Contents/Resources").as_posix() for path in BUNDLED_CODEX_CLI_PATHS
+    )
     return "\n".join(
         [
             "set -eu",
@@ -1606,11 +1617,18 @@ def build_repo_owned_default_launcher_script_payload() -> str:
             "features_seen = False",
             "workspace_flag_seen = False",
             "toml_section = ''",
+            "cli_candidates = (",
+            *(f"    resource_root / {name!r}," for name in bundled_cli_resources),
+            ")",
+            "cli_path = next(",
+            "    (path for path in cli_candidates if path.is_file() and os.access(path, os.X_OK)),",
+            "    resource_root / 'codex',",
+            ")",
             "runtime_paths = {",
             "    'command': resource_root / 'cua_node/bin/node_repl',",
             "    'NODE_REPL_NODE_MODULE_DIRS': resource_root / 'cua_node/lib/node_modules',",
             "    'NODE_REPL_NODE_PATH': resource_root / 'cua_node/bin/node',",
-            "    'CODEX_CLI_PATH': resource_root / 'codex',",
+            "    'CODEX_CLI_PATH': cli_path,",
             "}",
             "for line in lines:",
             "    stripped = line.strip()",
@@ -1727,135 +1745,58 @@ def build_repo_owned_default_launcher_script_payload() -> str:
             "    fi",
             "  fi",
             '  cd "$CODEX_APP_RESOURCES"',
-            "  launchctl_setenv() {",
-            '    /bin/launchctl setenv "$1" "$2" 2>> "$APP_STDERR_LOG"',
-            "  }",
-            "  launchctl_unsetenv() {",
-            '    /bin/launchctl unsetenv "$1" 2>> "$APP_STDERR_LOG" || true',
-            "  }",
-            '  LAUNCH_ENV_LOCK_DIR="${WBP_LAUNCH_ENV_LOCK_DIR:-$OWNER_HOME/.codex-custom-cli/managed/launch-locks/launch-env.lock}"',
-            "  acquire_launch_env_lock() {",
-            '    case "$LAUNCH_ENV_LOCK_DIR" in /*.lock) ;; *) exit 9 ;; esac',
-            "    umask 077",
-            '    lock_parent="$(/usr/bin/dirname "$LAUNCH_ENV_LOCK_DIR")"',
-            '    if [ ! -e "$lock_parent" ]; then',
-            '      /bin/mkdir -p "$lock_parent" || exit 9',
-            '      /bin/chmod 700 "$lock_parent" || exit 9',
-            "    fi",
-            '    [ -d "$lock_parent" ] && [ ! -L "$lock_parent" ] || exit 9',
-            '    lock_parent_owner="$(/usr/bin/stat -f %u "$lock_parent" 2>/dev/null || printf unknown)"',
-            '    lock_parent_mode="$(/usr/bin/stat -f %Lp "$lock_parent" 2>/dev/null || printf unknown)"',
-            '    [ "$lock_parent_owner" = "$(id -u)" ] && [ "$lock_parent_mode" = "700" ] || exit 9',
-            '    [ ! -L "$LAUNCH_ENV_LOCK_DIR" ] || exit 9',
-            '    exec 9<>"$LAUNCH_ENV_LOCK_DIR"',
-            '    lock_fd_type="$(/usr/bin/stat -f %HT /dev/fd/9 2>/dev/null || printf unknown)"',
-            '    lock_fd_owner="$(/usr/bin/stat -f %u /dev/fd/9 2>/dev/null || printf unknown)"',
-            '    lock_fd_inode="$(/usr/bin/stat -f %i /dev/fd/9 2>/dev/null || printf unknown)"',
-            '    lock_path_inode="$(/usr/bin/stat -f %i "$LAUNCH_ENV_LOCK_DIR" 2>/dev/null || printf missing)"',
-            '    [ "$lock_fd_type" = "Regular File" ] || exit 9',
-            '    [ "$lock_fd_owner" = "$(id -u)" ] || exit 9',
-            '    [ -f "$LAUNCH_ENV_LOCK_DIR" ] && [ ! -L "$LAUNCH_ENV_LOCK_DIR" ] || exit 9',
-            '    [ "$lock_fd_inode" = "$lock_path_inode" ] || exit 9',
-            '    /usr/bin/lockf -s -t 40 9 || exit 9',
-            "  }",
-            "  release_launch_env_lock() {",
-            "    exec 9>&-",
-            "  }",
-            "  LAUNCH_ENV_KEYS=\"CODEX_HOME WBP_PROFILE_DIR WBP_MANAGED_DIR WBP_EXTERNAL_MODELS_DIR WBP_STABLE_CONFIG WBP_ACTIVE_PROJECT_ROOT HOME XDG_CONFIG_HOME XDG_CACHE_HOME TMPDIR CODEX_ELECTRON_USER_DATA_PATH CODEX_SPARKLE_ENABLED WBP_PYTHON_BIN PATH OPENAI_API_KEY HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy\"",
-            '  LAUNCH_ENV_BACKUP_DIR="$APP_TMP_DIR/launcher-env.$$"',
-            "  save_launch_env() {",
-            '    rm -rf "$LAUNCH_ENV_BACKUP_DIR"',
-            '    mkdir -p "$LAUNCH_ENV_BACKUP_DIR"',
-            "    for key in $LAUNCH_ENV_KEYS; do",
-            '      /bin/launchctl getenv "$key" > "$LAUNCH_ENV_BACKUP_DIR/$key" 2>> "$APP_STDERR_LOG" || :',
-            "    done",
-            "  }",
-            "  restore_launch_env() {",
-            '    [ -d "$LAUNCH_ENV_BACKUP_DIR" ] || return 0',
-            "    for key in $LAUNCH_ENV_KEYS; do",
-            '      if [ -s "$LAUNCH_ENV_BACKUP_DIR/$key" ]; then',
-            '        launchctl_setenv "$key" "$(/bin/cat "$LAUNCH_ENV_BACKUP_DIR/$key")"',
-            "      else",
-            '        launchctl_unsetenv "$key"',
-            "      fi",
-            "    done",
-            '    rm -rf "$LAUNCH_ENV_BACKUP_DIR"',
-            "  }",
-            "  set_launch_env() {",
-            "    acquire_launch_env_lock",
-            "    save_launch_env",
-            '    launchctl_setenv CODEX_HOME "$PROFILE_DIR"',
-            '    launchctl_setenv WBP_PROFILE_DIR "$PROFILE_DIR"',
-            '    launchctl_setenv WBP_MANAGED_DIR "$PROFILE_DIR/managed"',
-            '    launchctl_setenv WBP_EXTERNAL_MODELS_DIR "$OWNER_EXTERNAL_MODELS_DIR"',
-            '    launchctl_setenv WBP_STABLE_CONFIG "$OWNER_STABLE_CONFIG"',
-            '    if [ -n "${WBP_ACTIVE_PROJECT_ROOT:-}" ]; then',
-            '      launchctl_setenv WBP_ACTIVE_PROJECT_ROOT "$WBP_ACTIVE_PROJECT_ROOT"',
-            "    else",
-            '      launchctl_unsetenv WBP_ACTIVE_PROJECT_ROOT',
-            "    fi",
-            '    launchctl_setenv HOME "$APP_HOME"',
-            '    launchctl_setenv XDG_CONFIG_HOME "$APP_HOME/.config"',
-            '    launchctl_setenv XDG_CACHE_HOME "$APP_HOME/.cache"',
-            '    launchctl_setenv TMPDIR "$APP_RUNTIME_TMPDIR"',
-            '    launchctl_setenv CODEX_ELECTRON_USER_DATA_PATH "$APP_USER_DATA_DIR"',
-            '    launchctl_setenv CODEX_SPARKLE_ENABLED "$CODEX_SPARKLE_ENABLED"',
-            '    launchctl_setenv WBP_PYTHON_BIN "$APP_PYTHON_BIN"',
-            '    launchctl_setenv PATH "$PATH"',
-            '    if [ -n "${OPENAI_API_KEY:-}" ]; then',
-            '      launchctl_setenv OPENAI_API_KEY "$OPENAI_API_KEY"',
-            "    else",
-            "      launchctl_unsetenv OPENAI_API_KEY",
-            "    fi",
-            '    if [ -n "${WBP_CURRENT_PROXY_URL:-}" ]; then',
-            '      launchctl_setenv HTTP_PROXY "$WBP_CURRENT_PROXY_URL"',
-            '      launchctl_setenv HTTPS_PROXY "$WBP_CURRENT_PROXY_URL"',
-            '      launchctl_setenv ALL_PROXY "$WBP_CURRENT_PROXY_URL"',
-            '      launchctl_setenv http_proxy "$WBP_CURRENT_PROXY_URL"',
-            '      launchctl_setenv https_proxy "$WBP_CURRENT_PROXY_URL"',
-            '      launchctl_setenv all_proxy "$WBP_CURRENT_PROXY_URL"',
-            "    else",
-            "      for key in HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; do",
-            '        launchctl_unsetenv "$key"',
-            "      done",
-            "    fi",
-            "  }",
-            "  find_launched_pid() {",
-            '    /bin/ps axww -o pid=,args= | /usr/bin/awk -v app="$CODEX_APP_BIN" -v ud="--user-data-dir=$APP_USER_DATA_DIR" \'index($0, app) && index($0, ud) { pid=$1 } END { if (pid) print pid }\'',
-            "  }",
-            "  cleanup_launch_env() {",
-            "    restore_launch_env",
-            "    release_launch_env_lock",
-            "  }",
-            "  terminate_launch_env() {",
-            '    signal_exit_code="$1"',
-            "    cleanup_launch_env",
-            "    trap - EXIT HUP INT TERM",
-            '    exit "$signal_exit_code"',
-            "  }",
-            "  trap cleanup_launch_env EXIT",
-            "  trap 'terminate_launch_env 129' HUP",
-            "  trap 'terminate_launch_env 130' INT",
-            "  trap 'terminate_launch_env 143' TERM",
+            '  export WBP_PROFILE_DIR="$PROFILE_DIR"',
+            '  export WBP_MANAGED_DIR="$PROFILE_DIR/managed"',
+            '  export WBP_STABLE_CONFIG="$OWNER_STABLE_CONFIG"',
+            "  unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy",
+            '  if [ -n "${WBP_CURRENT_PROXY_URL:-}" ]; then',
+            '    export HTTP_PROXY="$WBP_CURRENT_PROXY_URL" HTTPS_PROXY="$WBP_CURRENT_PROXY_URL" ALL_PROXY="$WBP_CURRENT_PROXY_URL"',
+            '    export http_proxy="$WBP_CURRENT_PROXY_URL" https_proxy="$WBP_CURRENT_PROXY_URL" all_proxy="$WBP_CURRENT_PROXY_URL"',
+            "  fi",
             "  launch_codex_app() {",
-            "    set_launch_env",
-            '    /usr/bin/open -n "$CODEX_APP_PATH" --args'
+            '    launched_pid="$(',
+            '      "$APP_PYTHON_BIN" -c \'',
+            "import os",
+            "import sys",
+            "",
+            "keys = (",
+            '    "HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE",',
+            '    "XDG_CONFIG_HOME", "XDG_CACHE_HOME",',
+            '    "CODEX_HOME", "CODEX_ELECTRON_USER_DATA_PATH", "CODEX_SPARKLE_ENABLED",',
+            '    "WBP_PROFILE_DIR", "WBP_MANAGED_DIR", "WBP_EXTERNAL_MODELS_DIR",',
+            '    "WBP_STABLE_CONFIG", "WBP_ACTIVE_PROJECT_ROOT", "WBP_PYTHON_BIN",',
+            '    "OPENAI_API_KEY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",',
+            '    "http_proxy", "https_proxy", "all_proxy", "NO_PROXY", "no_proxy",',
+            ")",
+            "environment = {key: os.environ[key] for key in keys if key in os.environ}",
+            'executable = "/usr/bin/osascript"',
+            'os.execve(executable, [executable, "-l", "JavaScript", "-", *sys.argv[1:]], environment)',
+            '      \' "$CODEX_APP_PATH"'
             ' "$CODEX_RENDERER_ACCESSIBILITY_FLAG"'
             ' "--remote-debugging-address=$CODEX_REMOTE_DEBUGGING_ADDRESS"'
             ' "--remote-debugging-port=$CODEX_REMOTE_DEBUGGING_PORT"'
             ' "--user-data-dir=$APP_USER_DATA_DIR"'
-            ' "$@"'
-            ' >> "$APP_STDOUT_LOG" 2>> "$APP_STDERR_LOG"',
-            "    sleep 2",
-            "    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do",
-            '      launched_pid="$(find_launched_pid)"',
-            '      if [ -n "$launched_pid" ]; then',
-            '        printf "%s\\n" "$launched_pid" > "$APP_PID_FILE"',
-            "        return 0",
-            "      fi",
-            "      sleep 1",
-            "    done",
-            "    return 9",
+            ' "$@" 2>> "$APP_STDERR_LOG" <<\'JXA\'',
+            "ObjC.import('AppKit');",
+            "",
+            "function run(argv) {",
+            "    const configuration = $.NSMutableDictionary.dictionary;",
+            "    configuration.setObjectForKey(",
+            "        $.NSProcessInfo.processInfo.environment, $.NSWorkspaceLaunchConfigurationEnvironment,",
+            "    );",
+            "    configuration.setObjectForKey($(argv.slice(1)), $.NSWorkspaceLaunchConfigurationArguments);",
+            "    const options = $.NSWorkspaceLaunchNewInstance | $.NSWorkspaceLaunchWithoutAddingToRecents;",
+            "    const app = $.NSWorkspace.sharedWorkspace.launchApplicationAtURLOptionsConfigurationError(",
+            "        $.NSURL.fileURLWithPath(argv[0]), options, configuration, Ref(),",
+            "    );",
+            "    const pid = Number(app.processIdentifier || 0);",
+            "    if (!Number.isInteger(pid) || pid <= 1) throw new Error('Codex launch returned no PID');",
+            "    return String(pid);",
+            "}",
+            "JXA",
+            '    )" || return 9',
+            '    case "$launched_pid" in ""|*[!0-9]*) return 9 ;; esac',
+            '    printf "%s\\n" "$launched_pid" > "$APP_PID_FILE"',
             "  }",
             "  shift || true",
             '  WORKSPACE_PATH="${1:-}"',
@@ -6529,7 +6470,10 @@ def get_experimental_package_source_root() -> Path:
 def is_experimental_package_root_file_allowed(relative_path: Path) -> bool:
     return (
         len(relative_path.parts) == 1
-        and relative_path.suffix.lower() in EXPERIMENTAL_PACKAGE_ALLOWED_ROOT_SUFFIXES
+        and (
+            relative_path.suffix.lower() in EXPERIMENTAL_PACKAGE_ALLOWED_ROOT_SUFFIXES
+            or relative_path.name == "wbp_codex_auth_command.py"
+        )
     )
 
 
@@ -6724,8 +6668,18 @@ def probe_runtime_tk_support(runtime_executable: Path) -> dict[str, Any]:
     }
 
 
-def render_launchable_package_info_plist() -> str:
-    return """<?xml version="1.0" encoding="UTF-8"?>
+def render_launchable_package_info_plist(
+    *, workflow_release: bool = False, release_version: str | None = None
+) -> str:
+    if workflow_release:
+        from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
+
+        identifier_suffix = "workflow"
+        version = release_version or WORKFLOW_DESKTOP_RELEASE_VERSION
+    else:
+        identifier_suffix = "experimental"
+        version = "0.0-experimental"
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -6734,18 +6688,32 @@ def render_launchable_package_info_plist() -> str:
   <key>CFBundleExecutable</key>
   <string>WildBoarProxy</string>
   <key>CFBundleIdentifier</key>
-  <string>com.kirponomarev.wildboarproxy.experimental</string>
+  <string>com.kirponomarev.wildboarproxy.{identifier_suffix}</string>
   <key>CFBundleName</key>
   <string>Wild Boar Proxy</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.0-experimental</string>
+  <string>{version}</string>
 </dict>
 </plist>"""
 
 
-def render_launchable_package_launcher_script(runtime_executable: Path) -> str:
+def render_launchable_package_launcher_script(
+    runtime_executable: Path, *, workflow_release: bool = False
+) -> str:
+    if workflow_release:
+        bootstrap = (
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "from wild_boar_proxy.workflow_desktop_release import main; "
+            "raise SystemExit(main(sys.argv[2:]))"
+        )
+        return (
+            "#!/bin/sh\nset -eu\n"
+            'APP_ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"\n'
+            f"exec {shlex.quote(str(runtime_executable))} -I -B -c {shlex.quote(bootstrap)} "
+            '"$APP_ROOT/Resources/app" "$@"'
+        )
     return "\n".join(
         [
             "#!/bin/sh",
@@ -7092,7 +7060,8 @@ def is_launchable_package_bundle_entry_allowed(relative_path: Path) -> bool:
 
 
 def run_package_launchable_build(
-    paths: RuntimePaths, output_dir_raw: str, *, runtime_executable_raw: str | None
+    paths: RuntimePaths, output_dir_raw: str, *, runtime_executable_raw: str | None,
+    workflow_release: bool = False,
 ) -> dict[str, Any]:
     from .packaging import run_package_launchable_build as _run_package_launchable_build
 
@@ -7100,12 +7069,14 @@ def run_package_launchable_build(
         paths,
         output_dir_raw,
         runtime_executable_raw=runtime_executable_raw,
+        **({"workflow_release": True} if workflow_release else {}),
         dependencies=_packaging_dependencies(),
     )
 
 
 def _run_package_launchable_build_impl(
-    _paths: RuntimePaths, output_dir_raw: str, *, runtime_executable_raw: str | None
+    _paths: RuntimePaths, output_dir_raw: str, *, runtime_executable_raw: str | None,
+    workflow_release: bool = False,
 ) -> dict[str, Any]:
     output_dir = Path(output_dir_raw).expanduser().resolve()
     try:
@@ -7139,11 +7110,16 @@ def _run_package_launchable_build_impl(
             destination = resources_root / relative_path
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(file_path, destination)
-        write_text_atomic(plist_path, render_launchable_package_info_plist().rstrip("\n"))
+        write_text_atomic(plist_path, render_launchable_package_info_plist(workflow_release=workflow_release).rstrip("\n"))
         write_executable_text_atomic(
             executable_path,
-            render_launchable_package_launcher_script(runtime_executable),
+            render_launchable_package_launcher_script(runtime_executable, workflow_release=workflow_release),
         )
+        if workflow_release and sys.platform == "darwin":
+            from .custom_client import build_helper
+            from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
+
+            build_helper(artifact_path, WORKFLOW_DESKTOP_RELEASE_VERSION)
         artifact_digest = hash_directory_files(artifact_path)
         metadata = {
             "schema_version": LAUNCHABLE_PACKAGE_SCHEMA_VERSION,
@@ -7178,6 +7154,14 @@ def _run_package_launchable_build_impl(
             ],
             **read_experimental_repository_metadata(source_root),
         }
+        if workflow_release:
+            from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
+
+            metadata["workflow_release"] = True
+            metadata["version"] = WORKFLOW_DESKTOP_RELEASE_VERSION
+            metadata["desktop_shell_entrypoint"] = "wild_boar_proxy.workflow_desktop_release"
+            metadata.pop("source_root", None)
+            metadata.pop("legacy_tk_shell_entrypoint", None)
         write_json_artifact(metadata_path, metadata)
         metadata_sha256 = hash_file(metadata_path)
         manifest = {
@@ -7228,7 +7212,8 @@ def _run_package_launchable_build_impl(
                     boundary_verified=False,
                 ),
                 "desktop_shell_strategy": LAUNCHABLE_PACKAGE_DESKTOP_SHELL_STRATEGY,
-                "desktop_shell_entrypoint": LAUNCHABLE_PACKAGE_DESKTOP_SHELL_ENTRYPOINT,
+                "desktop_shell_entrypoint": metadata["desktop_shell_entrypoint"],
+                **({"workflow_release": True, "version": metadata["version"]} if workflow_release else {}),
                 "default_desktop_surface": "web_design_live_server",
                 "local_only_bind_required": True,
                 "public_bind_allowed": False,
@@ -7238,19 +7223,20 @@ def _run_package_launchable_build_impl(
 
 
 def run_package_launchable_verify(
-    paths: RuntimePaths, manifest_raw: str
+    paths: RuntimePaths, manifest_raw: str, *, workflow_release: bool = False
 ) -> dict[str, Any]:
     from .packaging import run_package_launchable_verify as _run_package_launchable_verify
 
     return _run_package_launchable_verify(
         paths,
         manifest_raw,
+        **({"workflow_release": True} if workflow_release else {}),
         dependencies=_packaging_dependencies(),
     )
 
 
 def _run_package_launchable_verify_impl(
-    _paths: RuntimePaths, manifest_raw: str
+    _paths: RuntimePaths, manifest_raw: str, *, workflow_release: bool = False
 ) -> dict[str, Any]:
     manifest_path = Path(manifest_raw).expanduser().resolve()
     if not manifest_path.is_file():
@@ -7375,10 +7361,27 @@ def _run_package_launchable_verify_impl(
             operator_action="user_action",
         )
     violating_entries: list[str] = []
+    from .custom_client import HELPER, HELPER_FILES, verify_helper
+    from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
+
+    native = metadata.get("workflow_release") is True and (artifact_path / HELPER).exists()
+    if native:
+        try:
+            if sys.platform == "darwin":
+                verify_helper(artifact_path / HELPER)
+            if not all((artifact_path / entry).is_file() for entry in HELPER_FILES):
+                violating_entries.append("Codex Custom incomplete")
+        except (OSError, subprocess.SubprocessError):
+            violating_entries.append("Codex Custom signature")
+    elif (metadata.get("workflow_release") is True and sys.platform == "darwin"
+          and metadata.get("version") in {"0.3.8", "0.4.0", WORKFLOW_DESKTOP_RELEASE_VERSION}):
+        violating_entries.append("Codex Custom missing")
     for file_path in list_launchable_package_entries(artifact_path):
         relative_path = file_path.relative_to(artifact_path)
         if file_path.is_symlink():
             violating_entries.append(relative_path.as_posix())
+            continue
+        if native and relative_path in HELPER_FILES:
             continue
         if not is_launchable_package_bundle_entry_allowed(relative_path):
             violating_entries.append(relative_path.as_posix())
@@ -7409,6 +7412,26 @@ def _run_package_launchable_verify_impl(
         violating_entries.append("Contents/Info.plist")
     if not executable_path.is_file() or not os.access(executable_path, os.X_OK):
         violating_entries.append(f"Contents/MacOS/{LAUNCHABLE_PACKAGE_EXECUTABLE_NAME}")
+    is_workflow_release = metadata.get("workflow_release") is True
+    if workflow_release or is_workflow_release:
+        version = metadata.get("version")
+        version_valid = (
+            isinstance(version, str)
+            and re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", version) is not None
+        )
+        if not is_workflow_release or not version_valid:
+            violating_entries.append("workflow-release metadata")
+        if executable_path.is_file() and not executable_path.is_symlink() and (
+            not Path(runtime_executable).is_absolute()
+            or executable_path.read_text(encoding="utf-8", errors="replace")
+            != render_launchable_package_launcher_script(Path(runtime_executable), workflow_release=True) + "\n"
+        ):
+            violating_entries.append("workflow-release launcher")
+        if version_valid and plist_path.is_file() and not plist_path.is_symlink() and (
+            plist_path.read_text(encoding="utf-8", errors="replace")
+            != render_launchable_package_info_plist(workflow_release=True, release_version=version).rstrip("\n") + "\n"
+        ):
+            violating_entries.append("workflow-release Info.plist")
     if violating_entries:
         return build_command_payload(
             ok=False,
@@ -7466,6 +7489,7 @@ def _run_package_launchable_verify_impl(
                 "metadata_sha256_observed": observed_metadata_sha256,
                 "metadata_checksum_match": True,
                 "boundary_check": {"status": "passed", "violating_entries": []},
+                **({"workflow_release": True} if is_workflow_release else {}),
                 "runtime_executable": runtime_executable,
                 "runtime_path_exists": runtime_path_exists,
                 "runtime_path_executable": runtime_path_executable,
@@ -18934,7 +18958,7 @@ def _run_onboard_impl(
 
 
 def export_diagnostics(paths: RuntimePaths) -> dict[str, Any]:
-    registry = read_json(paths.registry_file)
+    registry = read_json(paths.registry_file, required=False)
     state = read_json(paths.state_file, required=False)
     export_dir = Path(tempfile.mkdtemp(prefix="wild-boar-proxy-diagnostics-"))
     redacted_registry = redact_evidence_value(registry)
@@ -18957,7 +18981,12 @@ def export_diagnostics(paths: RuntimePaths) -> dict[str, Any]:
     )
     (export_dir / "metadata.json").write_text(
         json.dumps(
-            {"generated_at_utc": now_iso(), "attestation_source": "diagnostics export --json"},
+            {
+                "generated_at_utc": now_iso(),
+                "attestation_source": "diagnostics export --json",
+                "runtime_registry_present": paths.registry_file.is_file(),
+                "runtime_state_present": paths.state_file.is_file(),
+            },
             indent=2,
             ensure_ascii=True,
         )

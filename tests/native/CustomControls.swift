@@ -1,0 +1,880 @@
+// SPDX-FileCopyrightText: 2026 Kirill Ponomarev
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Unit target only. The actual controls are laid out in an unordered window.
+// No app lookup, UI automation permissions, production pipes or network.
+import AppKit
+
+enum ControlFixture {
+    static var packets = [Packet]()
+    static var confirmations = [String]()
+    static var accept = false
+    static var rename = "Local name"
+    static var folder = "/synthetic/project"
+    static var controls = Set<String>()
+    static var offered = Set<String>()
+    static var targets = 0
+    static var clicks = 0
+    static var turns = [Packet]()
+    static var displays = [String]()
+    static var catalogues = [String]()
+}
+
+func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int = #line) {
+    if !condition() {
+        FileHandle.standardError.write(Data("Control test failed at \(line) \(why)\n".utf8))
+        exit(1)
+    }
+}
+
+@main struct NativeChecks {
+    let app: Application
+    let initial: Packet
+    var chat: Chat { app.chat }
+    let project: Packet = ["project":"Sample", "files":["a.py", "other.swift"], "selected":[], "writable":true]
+
+    static func main() throws {
+        let local = NSApplication.shared
+        _ = local.setActivationPolicy(.prohibited)
+        let input = try JSONSerialization.jsonObject(with: Data(readLine()!.utf8)) as! Packet
+        let host = Application(input)
+        let tests = NativeChecks(app: host, initial: input)
+        tests.reset(input)
+        tests.chatControls()
+        tests.spokenAddresses()
+        tests.draftControls()
+        tests.mentionControls()
+        tests.commandControls()
+        tests.sequenceControls()
+        tests.fileControls()
+        tests.configurationControls()
+        tests.catalogueControls()
+        tests.modes()
+        check(!host.window.isVisible)
+        check(ControlFixture.packets.isEmpty)
+        let report: Packet = ["controls":ControlFixture.controls.sorted(), "clicks":ControlFixture.clicks,
+                              "offered":ControlFixture.offered.sorted(), "targets":ControlFixture.targets,
+                              "turns":ControlFixture.turns, "confirmations":ControlFixture.confirmations.count,
+                              "catalogues":ControlFixture.catalogues,
+                              "visible":host.window.isVisible, "displays":ControlFixture.displays]
+        FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: report))
+    }
+
+    func reset(_ input: Packet) {
+        check(!app.busyNow && ControlFixture.packets.isEmpty)
+        app.setup = input
+        app.chat = Chat(app, input)
+        app.showChat()
+        layout()
+    }
+    func layout() {
+        app.window.contentView?.layoutSubtreeIfNeeded()
+        check(!app.window.isVisible)
+        if let page = app.window.contentView { census(page) }
+    }
+    // Take the union across states, including buttons inside scroll views.
+    // Ignore AppKit's private children and fields that take text, not clicks.
+    func census(_ view: NSView) {
+        guard !view.isHidden else { return }
+        if let control = view as? NSControl, control is NSButton || control is NSComboBox {
+            let id = control.accessibilityIdentifier()
+            if !id.isEmpty && control.isEnabled { ControlFixture.offered.insert(id) }
+            return
+        }
+        for child in view.subviews { census(child) }
+    }
+    // performClick can activate an obscured control. First check whether
+    // AppKit would route a hit at its centre to the control or its children.
+    func reachable(_ control: NSControl, line: Int) {
+        layout()
+        let id = control.accessibilityIdentifier()
+        _ = control.scrollToVisible(control.bounds)
+        layout()
+        guard let content = app.window.contentView, let parent = content.superview else {
+            check(false, "unmounted \(id)", line: line)
+            return
+        }
+        let center = NSPoint(x:control.bounds.midX, y:control.bounds.midY)
+        let hit = content.hitTest(control.convert(center, to: parent))
+        check(control.visibleRect.contains(center), "clipped \(id)", line: line)
+        check(hit === control || hit?.isDescendant(of:control) == true, "covered \(id)", line: line)
+        ControlFixture.targets += 1
+    }
+    func click(_ v: NSButton, line: Int = #line) {
+        reachable(v, line: line)
+        let id = v.accessibilityIdentifier()
+        check(!v.isHiddenOrHasHiddenAncestor && v.isEnabled && v.window === app.window, "unavailable \(id)", line: line)
+        check(v.frame.width > 0 && v.frame.height > 0, "empty \(id)", line: line)
+        check(!id.isEmpty && v.target != nil && v.action != nil, "unbound \(id)", line: line)
+        ControlFixture.controls.insert(id)
+        ControlFixture.clicks += 1
+        v.performClick(nil)
+        layout()
+    }
+    func choose(_ menu: NSPopUpButton, _ i: Int, line: Int = #line) {
+        reachable(menu, line: line)
+        let id = menu.accessibilityIdentifier()
+        check(!menu.isHiddenOrHasHiddenAncestor && menu.isEnabled && menu.window === app.window, id, line: line)
+        check(menu.itemArray.indices.contains(i) && menu.itemArray[i].isEnabled, id, line: line)
+        menu.selectItem(at: i)
+        if let action = menu.action, let target = menu.target {
+            check(menu.sendAction(action, to: target), id, line: line)
+        }
+        check(menu.indexOfSelectedItem == i || id == "context", id, line: line)
+        ControlFixture.controls.insert(id)
+        layout()
+    }
+    func type(_ text: String) {
+        chat.input.string = text
+        chat.textDidChange(Notification(name: NSText.didChangeNotification, object: chat.input))
+        layout()
+    }
+    func selectModel(_ combo: NSComboBox, _ i: Int, line: Int = #line) {
+        reachable(combo, line: line)
+        let id = combo.accessibilityIdentifier()
+        check(!combo.isHiddenOrHasHiddenAncestor && combo.isEnabled && combo.window === app.window, id, line: line)
+        check(combo.objectValues.indices.contains(i) && !id.isEmpty, id, line: line)
+        combo.selectItem(at: i)
+        combo.stringValue = combo.objectValues[i] as! String
+        check(combo.target != nil && combo.sendAction(combo.action!, to: combo.target), id, line: line)
+        ControlFixture.controls.insert(id)
+        ControlFixture.clicks += 1
+        layout()
+    }
+    @discardableResult
+    func expect(_ action: String, line: Int = #line) -> Packet {
+        let actual = ControlFixture.packets
+        check(actual.count == 1 && actual[0].s("action") == action, "expected \(action) got \(actual.map { $0.s("action") })", line: line)
+        ControlFixture.packets.removeAll()
+        return actual[0]
+    }
+    func finish(_ more: Packet = [:]) {
+        check(app.busyNow)
+        var reply: Packet = ["event":"result", "action":app.busy, "status":"ok"]
+        reply.merge(more) { _, rhs in rhs }
+        app.receive(reply)
+        layout()
+    }
+    func chatControls() {
+        check(chat.profile.stringValue == "Test Free" && !chat.send.isEnabled)
+        check(!chat.plain.isEnabled && !chat.details.isEnabled && chat.fork.isHidden)
+        choose(chat.model, 1)
+        check(chat.selectedModel.id == "test-alt" && chat.effortName == "low")
+        choose(chat.model, 0)
+        check(chat.selectedModel.id == "test-luna" && chat.roles.indexOfSelectedItem == 0)
+        for i in chat.efforts.indices { choose(chat.effort, i); check(chat.effortName == chat.efforts[i]) }
+        for i in chat.tabs.indices {
+            click(chat.tabs[i])
+            check(chat.active == i)
+            if !chat.targets.isEmpty {
+                for j in 0...chat.targets.count {
+                    let role = chat.subviews.first { $0.accessibilityIdentifier() == "teamRole-\(j)" } as! Click
+                    click(role)
+                    check(chat.roleTarget == (j == 0 ? "Codex" : chat.targets[j-1]))
+                    choose(chat.roles, j == 0 ? 0 : j)
+                }
+            }
+        }
+        for (i, actor) in chat.actors.enumerated() {
+            click(chat.tabs[i])
+            for (j, option) in chat.options.enumerated() {
+                let name = actor.s("alias")
+                let role = option.s("id")
+                choose(chat.roles, j)
+                type("unit test \(i) \(j)")
+                if role == "custom" {
+                    check(!chat.custom.isHidden && !chat.send.isEnabled)
+                    chat.custom.stringValue = "Role for \(name)"
+                    chat.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: chat.custom))
+                }
+                check(chat.choices[name] == role && chat.send.isEnabled)
+                click(chat.send)
+                let packet = expect("send")
+                check(packet.s("alias") == name && packet.strings("targets").isEmpty)
+                check(packet.p("choices").s(name) == role || (role == "custom" && packet.p("choices").p(name).s("custom") == "Role for \(name)"))
+                ControlFixture.turns.append(packet)
+                finish()
+                check(chat.input.string.isEmpty)
+            }
+            choose(chat.roles, i == 0 ? 0 : 5)
+        }
+        click(chat.tabs[2])
+        let names = [
+            ("Codex", ["GPT: hi", "гПт: hi", "Кодекс, hi", "@Codex hi", "ЛУНА: hi", "Luna: hi",
+                       "@Agent 1 hi", "1: hi", "primary: hi"]),
+            ("DIP", ["ДИП: hi", "Scout: hi", "@скаут hi", "Deep, hi", "Дипсик: hi", "@DeepSeek hi",
+                     "Agent 2: hi", "Агент 2: hi", "2: hi", "@2 hi", "agent_1: hi"]),
+            ("Kim", ["@kim hi", "Кими, hi", "Kimi: hi", "агент 3: hi", "@3 hi", "agent_2: hi"]),
+            ("Check", ["@Check hi", "Qwen: hi", "Квен, hi", "Agent 4: hi", "4: hi", "agent_3: hi"])
+        ]
+        for (alias, addresses) in names {
+            for phrase in addresses {
+                type(phrase)
+                click(chat.send)
+                let packet = expect("send")
+                check(packet.s("alias") == alias && packet.s("text") == "hi" && packet.strings("targets").isEmpty)
+                ControlFixture.turns.append(packet)
+                finish()
+            }
+        }
+        for (name, alias) in [("GPT","Codex"),("Луна","Codex"),("Deep","DIP"),("Скаут","DIP"),
+                              ("Агент 3","Kim"),("Кими","Kim"),("Qwen","Check"),("agent_3","Check")] {
+            type(name + " ответь кратко")
+            click(chat.send)
+            let packet = expect("send")
+            check(packet.s("alias") == alias && packet.s("text") == "ответь кратко" && packet.strings("targets").isEmpty)
+            ControlFixture.turns.append(packet)
+            finish()
+        }
+        for text in ["Ghost: hi","Дипп: hi","@unknown hi","/typo","/test extra","DIP: Kimi: text",
+                     "Луна спроси Дипа / Кими о тесте","ГПТ и Кими помогите","Дипп ответь кратко"] {
+            type(text)
+            check(!chat.send.isEnabled && !chat.warning.isEmpty && ControlFixture.packets.isEmpty, text)
+        }
+        type("Кодекс, попроси Скаут и Кими проверить")
+        check(chat.targets == ["DIP","Kim"])
+        ControlFixture.accept = false
+        click(chat.send)
+        check(!app.busyNow && ControlFixture.packets.isEmpty)
+        ControlFixture.accept = true
+        click(chat.send)
+        let delegated = expect("send")
+        check(delegated.s("alias") == "Codex" && delegated.strings("targets") == ["DIP","Kim"])
+        click(chat.send)
+        expect("stop")
+        check(!chat.send.isEnabled)
+        finish(["status":"blocked","human_message":"Test interrupted"])
+        check(!chat.reconnect.isHidden && !chat.input.string.isEmpty)
+        click(chat.reconnect)
+        expect("reconnect")
+        finish(["setup":initial])
+        check(!chat.input.string.isEmpty)
+        type("")
+        choose(chat.policy, 1)
+        check(chat.policy.indexOfSelectedItem == 1)
+        ControlFixture.accept = false
+        choose(chat.policy, 2)
+        check(chat.policy.indexOfSelectedItem == 0)
+        ControlFixture.accept = true
+        choose(chat.policy, 2)
+        check(chat.policy.indexOfSelectedItem == 2)
+        click(chat.tabs[1])
+        check(chat.policy.indexOfSelectedItem == 0)
+        choose(chat.policy, 2)
+        type("one message")
+        click(chat.send)
+        check(expect("send").s("policy") == "shared")
+        finish()
+        check(chat.policy.indexOfSelectedItem == 0)
+        click(chat.archived)
+        check(chat.archiveMode)
+        click(chat.archived)
+        check(!chat.archiveMode)
+        type("draft")
+        click(chat.create)
+        expect("openThread")
+        var data: Packet = ["thread":"other", "revision":2,
+            "threads":[["title":"Other","id":"other"],["title":"Test","id":"t"]],
+            "messages":[["id":"m1","user":true,"text":"Question","author":"Test"],
+                        ["id":"m2","text":"**Answer**","author":"DIP","delivery":["role":"tester","model":"test-provider"]]]]
+        finish(["chat":data])
+        check(chat.input.string.isEmpty && chat.history.string.contains("Answer"))
+        click(chat.details)
+        check(chat.history.string.contains("test-provider"))
+        click(chat.plain)
+        check(chat.history.string.contains("**Answer**"))
+        click(chat.quote)
+        check(chat.input.string.contains("> **Answer**"))
+        click(chat.rename)
+        check(expect("rename").s("title") == ControlFixture.rename)
+        finish(["chat":data])
+        click(chat.archive)
+        check(expect("archive").b("archived"))
+        finish(["chat":data])
+        click(chat.fork)
+        check(expect("fork").s("id") == "m2")
+        finish(["chat":data])
+        click(chat.commands)
+        let menu = app.page as! CommandList
+        click(menu.rows[menu.filtered.firstIndex { $0.id == "fork" }!])
+        check(expect("fork").s("id") == "m2")
+        finish(["chat":data])
+        click(chat.threadItems.subviews[1] as! Click)
+        check(expect("openThread").s("id") == "t")
+        data["thread"] = "t"
+        finish(["chat":data])
+        check(chat.input.string == "draft")
+        click(chat.threadItems.subviews[0] as! Click)
+        check(expect("openThread").s("id") == "other")
+        data["thread"] = "other"
+        finish(["chat":data])
+        chat.search.stringValue = "Test"
+        chat.controlTextDidChange(Notification(name:NSControl.textDidChangeNotification, object:chat.search))
+        check(chat.threadItems.subviews.count == 1)
+        click(chat.threadItems.subviews[0] as! Click)
+        check(expect("openThread").s("id") == "t")
+        data["thread"] = "t"
+        finish(["chat":data])
+        check(chat.input.string == "draft")
+    }
+    func spokenAddresses() {
+        reset(initial)
+        click(chat.tabs[1])
+        for line in ["ГПТ", "Кодекс!", "Агент 2", "Дип", "Луна?", "Дипп — проверь", "Луна — @Кими проверь"] {
+            type(line)
+            check(!chat.send.isEnabled && ControlFixture.packets.isEmpty, line)
+        }
+        let before = ControlFixture.confirmations.count
+        let text = "Кодекс как продукт удобен"
+        type(text)
+        check(chat.active == 1 && chat.send.isEnabled && chat.destination.stringValue.contains("DIP"))
+        ControlFixture.accept = false
+        chat.input.submit?()
+        check(ControlFixture.confirmations.count == before+1 && ControlFixture.packets.isEmpty)
+        check(ControlFixture.confirmations.last?.contains("DIP") == true && !app.busyNow && chat.input.string == text)
+        ControlFixture.accept = true
+        click(chat.send)
+        let confirmed = expect("send")
+        check(confirmed.s("alias") == "DIP" && confirmed.s("text") == text)
+        finish()
+        let count = ControlFixture.confirmations.count
+        for (spoken, receiver, question) in [
+                ("ГПТ глянь мой код", "Codex", "глянь мой код"),
+                ("Кодекс\nПроверь код", "Codex", "Проверь код"),
+                ("Кими почему тест упал?", "Kim", "почему тест упал?"),
+                ("Скаут — давай сравним", "DIP", "давай сравним"),
+                ("Квен! Смотри, что у меня", "Check", "Смотри, что у меня"),
+                ("DIP: Кодекс как продукт удобен", "DIP", text),
+                ("Дип - это имя", "DIP", "Дип - это имя")] {
+            type(spoken)
+            check(chat.send.isEnabled && chat.current.s("alias") == receiver, spoken)
+            chat.input.submit?()
+            let sent = expect("send")
+            check(sent.s("alias") == receiver && sent.s("text") == question && sent.strings("targets").isEmpty)
+            finish()
+        }
+        check(ControlFixture.confirmations.count == count && ControlFixture.packets.isEmpty)
+        ControlFixture.accept = false
+        type("Кодекс посмотри вот это")
+        choose(chat.model, 1)
+        type("Луна глянь задачу")
+        check(!chat.send.isEnabled && ControlFixture.packets.isEmpty)
+        type("Луна завтра")
+        chat.input.submit?()
+        check(ControlFixture.packets.isEmpty && !app.busyNow)
+        reset(initial)
+    }
+
+    func draftControls() {
+        reset(initial)
+        type("@Scout do one thing")
+        check(chat.active == 1 && chat.send.isEnabled)
+        click(chat.tabs[2])
+        check(!chat.send.isEnabled && !chat.warning.isEmpty && chat.input.string == "@Scout do one thing")
+        click(chat.tabs[1])
+        check(chat.send.isEnabled)
+        click(chat.commands)
+        let commands = app.page as! CommandList
+        click(commands.rows[commands.filtered.firstIndex { $0.id == "to-3" }!])
+        check(!chat.send.isEnabled && !chat.warning.isEmpty)
+        type("")
+        type("private draft")
+        check(chat.send.isEnabled && chat.active == 3)
+        type("DIP: saved draft")
+        var changed = initial
+        changed["teamRevision"] = "changed"
+        let previous = chat
+        let plan = ChatRecovery(action:"reconnect", previous:initial, thread:"t",
+                                updated:changed, model:"test-luna", effort:"medium")!
+        reset(changed)
+        chat.restore(previous, plan)
+        check(chat.input.string == "DIP: saved draft" && !chat.send.isEnabled)
+        click(chat.tabs[0])
+        check(!chat.send.isEnabled && !chat.warning.isEmpty)
+        click(chat.tabs[1])
+        check(chat.send.isEnabled && chat.active == 1 && ControlFixture.packets.isEmpty)
+        type("DIP и Kim: task")
+        check(!chat.send.isEnabled)
+    }
+    func mentionControls() {
+        reset(initial)
+        func key(_ command: Selector) { check(chat.textView(chat.input, doCommandBy: command)) }
+        for i in chat.actors.indices {
+            type("@")
+            check(!chat.mentions.isHidden && chat.mentions.rows.count == 4 && !chat.send.isEnabled)
+            check(chat.empty.isHidden && chat.intro.isHidden && chat.hint.isHidden)
+            check(chat.mentions.frame.minY > chat.line.frame.maxY && chat.mentions.frame.maxY < chat.composer.frame.minY)
+            click(chat.mentions.rows[i])
+            check(chat.active == i && chat.mentions.isHidden && !chat.send.isEnabled)
+            check(!chat.empty.isHidden && !chat.intro.isHidden && !chat.hint.isHidden)
+            check(chat.input.string == "@" + chat.actors[i].s("alias") + ": ")
+            check(ControlFixture.packets.isEmpty)
+        }
+        type("@")
+        key(#selector(NSResponder.moveDown(_:)))
+        chat.input.submit?()
+        check(chat.input.string == "@DIP: " && ControlFixture.packets.isEmpty)
+        type("@")
+        key(#selector(NSResponder.moveUp(_:)))
+        key(#selector(NSResponder.insertTab(_:)))
+        check(chat.active == 3 && ControlFixture.packets.isEmpty)
+        type("@агент 3")
+        key(#selector(NSResponder.insertNewline(_:)))
+        check(chat.active == 2 && chat.input.string == "@агент 3: ")
+        type("@Ска")
+        check(chat.mentions.rows.count == 1)
+        key(#selector(NSResponder.cancelOperation(_:)))
+        check(chat.mentions.isHidden && chat.input.string == "@Ска" && !chat.send.isEnabled)
+        type("@Скау")
+        chat.input.submit?()
+        check(chat.active == 1 && chat.input.string == "@Скаут: ")
+        type("В задаче есть @Scout")
+        check(chat.mentions.isHidden && chat.body == chat.input.string)
+        type("@Nobody")
+        check(chat.mentions.isHidden && !chat.send.isEnabled)
+        type("@Кими test input")
+        check(chat.mentions.isHidden && chat.active == 2 && chat.send.isEnabled)
+        chat.input.submit?()
+        check(expect("send").s("alias") == "Kim")
+        chat.input.submit?()
+        check(app.busyNow && ControlFixture.packets.isEmpty)
+        finish()
+    }
+
+    func commandControls() {
+        reset(initial)
+        type("unchanged")
+        click(chat.commands)
+        let menu = app.page as! CommandList
+        check(!menu.rows.isEmpty)
+        for (i, section) in menu.groups.enumerated() {
+            click(menu.selectors[i])
+            check(menu.filtered.allSatisfy { section.isEmpty || $0.group == section })
+        }
+        click(menu.selectors[0])
+        menu.search.stringValue = "скаут"
+        menu.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object:menu.search))
+        check(menu.filtered.count == 1)
+        click(menu.rows[0])
+        check(app.page === chat && chat.active == 1 && chat.input.string == "unchanged")
+        click(chat.commands)
+        let picker = app.page as! CommandList
+        picker.search.stringValue = "агент 3"
+        picker.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object:picker.search))
+        check(picker.filtered.count == 1)
+        for key in [#selector(NSResponder.moveDown(_:)), #selector(NSResponder.moveUp(_:)),
+                    #selector(NSResponder.insertNewline(_:))] {
+            check(picker.control(picker.search, textView: chat.input, doCommandBy: key))
+        }
+        check(app.page === chat && chat.active == 2 && chat.input.string == "unchanged")
+        click(chat.commands)
+        let cancel = app.page as! CommandList
+        check(cancel.control(cancel.search, textView:chat.input, doCommandBy:#selector(NSResponder.cancelOperation(_:))))
+        check(app.page === chat && ControlFixture.packets.isEmpty)
+        type("/")
+        click(chat.send)
+        check(app.page is CommandList && ControlFixture.packets.isEmpty)
+        click((app.page as! CommandList).close)
+        check(chat.input.string.isEmpty)
+        for command in chat.catalogue {
+            // Switching to a model with fewer efforts changes the available
+            // menu. Exercise each command against the snapshot that offered it.
+            if chat.model.indexOfSelectedItem != 0 { choose(chat.model, 0) }
+            click(chat.commands)
+            let current = app.page as! CommandList
+            guard let index = current.filtered.firstIndex(where: { $0.id == command.id }) else { check(false, command.id); return }
+            if !command.problem.isEmpty {
+                check(!current.rows[index].isEnabled)
+                click(current.close)
+                continue
+            }
+            click(current.rows[index])
+            switch command.action {
+            case .show(let section):
+                check((app.page as? CommandList)?.category == section)
+                app.showCommands()
+            case .participant(let i): check(chat.active == i)
+            case .role(let i): check(chat.roles.indexOfSelectedItem == i)
+            case .model(let i): check(chat.model.indexOfSelectedItem == i)
+            case .effort(let i): check(chat.effort.indexOfSelectedItem == i)
+            case .template(let steps):
+                check(app.sequences?.steps.count == steps.count && !app.sequences!.validate())
+                click(app.sequences!.back)
+            case .workflow:
+                check(app.sequences != nil)
+                click(app.sequences!.back)
+            case .new:
+                expect("openThread")
+                finish()
+            case .project, .files:
+                expect("project")
+                finish(["status":"blocked"])
+            case .settings:
+                expect("settings")
+                finish(initial.p("settings"))
+                click(app.settings!.back)
+            case .history, .search: check(app.page === chat)
+            case .diff, .fork: check(false, "disabled command")
+            }
+            check(ControlFixture.packets.isEmpty && app.page === chat, command.id)
+        }
+        type("/review")
+        click(chat.send)
+        check(chat.choices[chat.roleTarget] == "reviewer" && ControlFixture.packets.isEmpty)
+        type("/build")
+        click(chat.send)
+        check(app.sequences!.steps.map { $0.payload().s("alias") } == ["DIP","Kim","Codex"])
+        check(app.sequences!.list.documentVisibleRect.contains(app.sequences!.steps[0].frame))
+        click(app.sequences!.back)
+        type("/status")
+        click(chat.send)
+        check((app.page as? CommandList)?.category == "Участники")
+        app.back()
+    }
+
+    func sequenceControls() {
+        reset(initial)
+        click(chat.flow)
+        let seq = app.sequences!
+        check(seq.steps.count == 1 && !seq.steps.first!.remove.isEnabled)
+        click(seq.addStep)
+        click(seq.steps[0].remove)
+        check(seq.steps.count == 1 && seq.steps[0].position == 0 && !seq.steps[0].remove.isEnabled)
+        click(seq.run)
+        check(!seq.note.stringValue.isEmpty && ControlFixture.packets.isEmpty)
+        let a = seq.steps[0]
+        a.task.string = "compute"
+        choose(a.target, 1)
+        choose(a.role, 1)
+        for _ in 1...7 { click(seq.addStep) }
+        check(seq.steps.count == 8 && !seq.addStep.isEnabled)
+        for (i, step) in seq.steps.enumerated() {
+            choose(step.target, (i + 1) % initial.rows("actors").count)
+            choose(step.role, 1)
+            for j in 0...i {
+                choose(step.context, j)
+                check(step.payload()["from"] as? Int == j)
+                check(step.rule.itemArray.last!.isEnabled == (j > 0))
+            }
+            choose(step.rule, 1)
+            check(step.ruleID == Step.checks[1])
+            choose(step.rule, 0)
+        }
+        for _ in 0..<5 { click(seq.steps.last!.remove) }
+        click(seq.steps.last!.remove)
+        check(seq.steps.count == 2)
+        click(seq.addStep)
+        let b = seq.steps[1], c = seq.steps[2]
+        b.task.string = "second"
+        c.task.string = "third"
+        choose(b.target, 2)
+        choose(b.role, chat.options.count-1)
+        b.instruction.stringValue = "private role"
+        choose(b.target, 1)
+        check(b.instruction.stringValue.isEmpty)
+        choose(b.target, 2)
+        check(b.instruction.stringValue == "private role")
+        choose(c.context, 2)
+        for i in Step.checks.indices { choose(c.rule, i); check(c.ruleID == Step.checks[i]) }
+        click(b.remove)
+        check(c.missingInput && !seq.validate())
+        choose(c.context, 1)
+        check(!c.missingInput && seq.validate())
+        seq.name.stringValue = "Sample"
+        click(seq.save)
+        let steps = expect("saveSequence").rows("steps")
+        check(steps.count == 2 && steps[1].s("rule") == "same")
+        finish(["sequences":["Sample":steps]])
+        choose(seq.choose, 1)
+        check(seq.steps[1].payload().s("rule") == "same")
+        ControlFixture.accept = false
+        click(seq.delete)
+        check(ControlFixture.packets.isEmpty)
+        ControlFixture.accept = true
+        click(seq.delete)
+        expect("removeSequence")
+        finish(["sequences":Packet()])
+        check(seq.steps.count == 1)
+        seq.loadTemplate(steps)
+        ControlFixture.accept = false
+        click(seq.run)
+        check(ControlFixture.packets.isEmpty)
+        ControlFixture.accept = true
+        click(seq.run)
+        check(expect("sequence").rows("steps").count == 2 && app.page === chat)
+        finish()
+    }
+
+    func fileControls() {
+        reset(initial)
+        click(chat.folder)
+        check(expect("project").s("path") == ControlFixture.folder)
+        finish(["project":project])
+        let files = app.files!
+        click(files.folder)
+        expect("project")
+        finish(["project":project])
+        click(files.reload)
+        expect("files")
+        finish(["project":project])
+        click(files.entries.subviews[1] as! Click)
+        check(expect("preview").s("file") == "other.swift")
+        finish(["file":"other.swift","contents":"print(2)"])
+        check(files.contents.string == "print(2)")
+        files.search.stringValue = "py"
+        files.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object:files.search))
+        check(files.entries.subviews.count == 1)
+        click(files.entries.subviews.first as! Click)
+        check(expect("preview").s("file") == "a.py")
+        finish(["file":"a.py","contents":"print(1)"])
+        check(files.contents.string == "print(1)")
+        click(files.select)
+        let paths = expect("attach").strings("files")
+        check(paths == ["a.py"])
+        var attached = project
+        attached["selected"] = paths
+        finish(["project":attached])
+        click(files.clear)
+        check(expect("attach").strings("files").isEmpty)
+        finish(["project":project])
+        click(files.select)
+        expect("attach")
+        finish(["project":attached])
+        click(files.back)
+        click(chat.tabs[1])
+        type("test selected")
+        ControlFixture.accept = false
+        click(chat.send)
+        check(ControlFixture.packets.isEmpty)
+        ControlFixture.accept = true
+        click(chat.code)
+        click(chat.send)
+        let coded = expect("send")
+        check(coded.b("coding") && coded.strings("fileRecipients") == ["DIP"] && coded.strings("attachments") == paths)
+        var change = attached
+        change["diff"] = "+print(2)"
+        change["change"] = "proposal"
+        finish(["project":change])
+        check(app.files!.mode == "diff")
+        click(app.files!.back)
+        click(chat.commands)
+        let menu = app.page as! CommandList
+        click(menu.rows[menu.filtered.firstIndex { $0.id == "diff" }!])
+        let pending = app.files!
+        check(pending.mode == "diff" && pending.contents.string.contains("+print(2)"))
+        for (i, name) in pending.recipes.enumerated() {
+            choose(pending.recipe, i)
+            click(pending.run)
+            check(expect("check").s("recipe") == name)
+            if i == 0 { click(pending.run); expect("stop") }
+            finish(["check":["exit":0,"files":1,"output":"pass","preview":true]])
+            check(!pending.apply.isEnabled)
+            click(pending.diff)
+        }
+        ControlFixture.accept = false
+        click(pending.apply)
+        check(ControlFixture.packets.isEmpty)
+        ControlFixture.accept = true
+        click(pending.apply)
+        check(expect("apply").s("change") == "proposal")
+        var undo = project
+        undo["undo"] = true
+        finish(["project":undo])
+        click(pending.undo)
+        expect("undo")
+        finish(["project":project])
+        click(pending.run)
+        expect("check")
+        finish(["check":["exit":1,"files":1,"output":"synthetic failure"]])
+        click(pending.quote)
+        check(chat.input.string.contains("synthetic failure"))
+        chat.project = change
+        chat.refresh()
+        click(chat.files)
+        click(app.files!.discard)
+        expect("discard")
+        finish(["project":project])
+        click(app.files!.unlink)
+        expect("closeProject")
+        finish(["project":Packet()])
+        check(app.page === chat && chat.project.isEmpty)
+    }
+    func configurationControls() {
+        reset(initial)
+        click(chat.prefs)
+        expect("settings")
+        finish(initial.p("settings"))
+        let settings = app.settings!
+        click(settings.links[0])
+        let first = settings.slots[0], second = settings.slots[1], third = settings.slots[2]
+        check(first.alias.stringValue == "DIP, Scout, Скаут")
+        click(third.enabled)
+        click(second.enabled)
+        check(!third.enabled.isEnabled)
+        click(second.enabled)
+        expect("discover")
+        finish(["status":"blocked"])
+        click(third.enabled)
+        expect("discover")
+        finish(["status":"blocked"])
+        choose(second.transport, 1)
+        check(second.isCLI && !second.model.isEnabled)
+        choose(second.transport, 0)
+        expect("discover")
+        finish(["status":"blocked"])
+        choose(second.region, 1)
+        expect("discover")
+        finish(["status":"blocked"])
+        choose(first.thinking, 2)
+        click(settings.apply)
+        let slots = expect("saveSlots").rows("slots")
+        check(slots.count == 3 && slots[0].s("thinking") == "max" && slots[0].strings("nicknames") == ["Scout","Скаут"])
+        finish(initial.p("settings"))
+        ControlFixture.accept = true
+        click(settings.restore)
+        check(expect("resetSlots").s("defaults") == "defaults")
+        finish(initial.p("settings"))
+        for i in settings.use.indices {
+            click(settings.links[1])
+            if app.busyNow { expect("discover"); finish(["status":"blocked"]) }
+            choose(settings.provider, i)
+            let lookup = expect("discover")
+            var result = lookup
+            result["available"] = ["sample-\(i)"]
+            finish(result)
+            check(settings.list.stringValue == "sample-\(i)")
+            click(settings.discover)
+            expect("discover")
+            finish(result)
+            click(settings.use[i])
+            check(settings.index == 0 && settings.slots[i].model.stringValue == "sample-\(i)")
+        }
+        click(settings.links[1])
+        if app.busyNow { expect("discover"); finish(["status":"blocked"]) }
+        // No real key is ever supplied; no credential pipe exists in this target.
+        settings.secret.stringValue = ""
+        click(settings.saveKey)
+        check(ControlFixture.packets.isEmpty && !settings.status.stringValue.isEmpty)
+        click(settings.links[2])
+        click(settings.login)
+        check(ControlFixture.packets.isEmpty)
+        settings.loginName.stringValue = "Fixture"
+        click(settings.login)
+        check(expect("enroll").s("label") == "Fixture")
+        click(settings.login)
+        expect("stop")
+        finish(["status":"blocked"])
+        choose(settings.chosen, 1)
+        ControlFixture.accept = false
+        click(settings.activate)
+        check(ControlFixture.packets.isEmpty)
+        ControlFixture.accept = true
+        click(settings.activate)
+        check(expect("activate").s("profile") == "synthetic-b")
+        finish(["status":"blocked"])
+        click(settings.back)
+        check(app.page === chat)
+    }
+
+    func catalogueControls() {
+        reset(initial)
+        click(chat.prefs)
+        expect("settings")
+        finish(initial.p("settings"))
+        let settings = app.settings!
+        click(settings.links[0])
+        let providers = initial.p("settings").rows("providers")
+        for (index, slot) in settings.slots.enumerated() {
+            for (providerIndex, provider) in providers.enumerated() {
+                choose(slot.provider, providerIndex)
+                let key = provider.s("id")
+                let regions = provider.strings("regions")
+                let models = provider.strings("models")
+                check(slot.selected.s("id") == key && !slot.isCLI)
+                let first = slot.region.indexOfSelectedItem
+                for regionIndex in [first] + regions.indices.filter({ $0 != first }) {
+                    if regionIndex != first { choose(slot.region, regionIndex) }
+                    var reply = expect("discover")
+                    check(reply.s("provider") == key && reply.s("region") == regions[regionIndex])
+                    check(Set(reply.keys) == Set(["action","provider","region","workspace"]))
+                    reply["available"] = models
+                    finish(reply)
+                    check(!slot.model.stringValue.isEmpty && slot.workspace.isHidden == (key != "qwen"))
+                    check(settings.apply.isEnabled && settings.apply.alphaValue == 1)
+                    ControlFixture.catalogues.append("\(index)/\(key)/\(regions[regionIndex])")
+                }
+                for i in models.indices {
+                    selectModel(slot.model, i)
+                    check(slot.payload().s("model") == models[i] && slot.payload().s("provider") == key)
+                    if slot.thinking.isEnabled {
+                        for level in slot.thinking.itemArray.indices {
+                            choose(slot.thinking, level)
+                            check(slot.payload().s("thinking") == ["off","high","max"][level])
+                        }
+                    }
+                }
+                if provider.b("cli") {
+                    choose(slot.transport, 1)
+                    let offline = slot.payload()
+                    check(offline.s("transport") == "cli" && offline.s("model").isEmpty &&
+                          offline.s("thinking").isEmpty && offline.s("region").isEmpty &&
+                          offline.s("workspace").isEmpty && ControlFixture.packets.isEmpty)
+                    choose(slot.transport, 0)
+                    check(expect("discover").s("provider") == key)
+                    finish(["status":"blocked"])
+                } else {
+                    check(!slot.transport.isEnabled)
+                }
+            }
+        }
+        click(settings.links[1])
+        if app.busyNow { expect("discover"); finish(["status":"blocked"]) }
+        for (i, provider) in providers.enumerated() {
+            choose(settings.provider, i)
+            let key = provider.s("id")
+            var reply = expect("discover")
+            check(reply.s("provider") == key)
+            reply["available"] = provider.strings("models")
+            finish(reply)
+            selectModel(settings.list, 0)
+            if settings.region.numberOfItems > 1 {
+                choose(settings.region, (settings.region.indexOfSelectedItem + 1) % settings.region.numberOfItems)
+                var other = expect("discover")
+                check(other.s("provider") == key && other.s("region") != reply.s("region"))
+                other["available"] = provider.strings("models")
+                finish(other)
+            }
+        }
+        click(settings.back)
+        check(app.page === chat)
+    }
+
+    func modes() {
+        for native in [true, false] {
+            var input = initial
+            input["actors"] = initial.rows("actors").filter { $0.b("primary") == native }
+            input["delegate"] = false
+            if !native { input["models"] = [Packet](); input["plan"] = ""; input["label"] = "Только API" }
+            reset(input)
+            check(chat.tabs.count == (native ? 1 : 3))
+            type(native ? "DIP: task" : "GPT: task")
+            check(!chat.send.isEnabled)
+            type(native ? "GPT: task" : "agent_1: task")
+            click(chat.send)
+            check(expect("send").s("alias") == (native ? "Codex" : "DIP"))
+            finish()
+            check(chat.model.isHidden == !native)
+        }
+        reset(initial)
+        for size in [NSSize(width:976,height:628), NSSize(width:1190,height:800)] {
+            app.window.setContentSize(size)
+            click(chat.tabs.last!)
+            choose(chat.roles, chat.options.count-1)
+            layout()
+            check(chat.composer.frame.maxY <= size.height)
+            check(chat.send.frame.minX > chat.quote.frame.maxX)
+            check(chat.line.frame.minY > chat.custom.frame.maxY)
+            check(chat.tabs.allSatisfy { $0.frame.maxX < chat.roles.frame.minX })
+            ControlFixture.displays.append("\(Int(size.width))x\(Int(size.height))")
+        }
+    }
+}

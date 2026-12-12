@@ -27,8 +27,9 @@ The project does not replace the proxy engine. It owns the control layer:
 
 ## Current status
 
-**Version 0.2.1** — multi-actor control, sequential workflows, and strict
-production evidence boundaries.
+The Python package is version **0.2.1**. The separate local macOS workflow
+build is **0.6.2**. Its [desktop instructions](#local-desktop-build-and-rollback)
+cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
 
@@ -37,7 +38,8 @@ This is an experimental project in active development. The codebase includes:
 - Baseline CI: make check + test-core + test-custom-stability + test-web-e2e
 - Canonical actor registry with actor, slot binding, dynamic role assignment,
   permission, and session revisions
-- Primary ChatGPT lane plus two external actor slots with strict alias routing
+- Primary ChatGPT lane and named external actors. The local Custom client
+  supports up to three external participants.
 - DeepSeek, Kimi, GLM, and Qwen API transport adapters with credential
   provenance, request identity, typed errors, and no silent fallback
 - Qwen and Kimi one-shot CLI production adapters with isolated homes,
@@ -107,6 +109,288 @@ Repository truth is limited to canon, contracts, implementation, tests, and
 completed evidence.
 
 ## Local development quick start
+
+### Local desktop build and rollback
+
+The macOS workflow release 0.6.2 opens the Wild Boar Proxy panel from
+Applications. **Открыть Codex Custom** launches the separate native workspace
+with the profile and participants shown on **Старт**. The regular ChatGPT
+desktop stays untouched. Keep the existing private deployment for this local
+build. Its account files and keys are excluded from the package.
+
+1. In **Старт**, **Проверить статус** refreshes the team and checks local
+   readiness. Each active participant appears next to their role.
+   **Загрузить модели** in **Профили и провайдеры → Провайдеры** checks
+   provider access. Only a completed live response confirms delivery.
+   If WBP restarts while the page is open, click **Перезагрузить панель**
+   and confirm the profile and roles again. A stale page cannot replay the
+   previous launch. Reload pages from older builds with **⌘R**.
+2. Select **Codex + API**, **Только Codex** or **Только API**. When CLI
+   participants are configured, the menu refers to agents. Select a role
+   for each participant, then press **Открыть Codex Custom**. Repeating
+   the same launch focuses one window. Close it before changing modes.
+3. In Custom, select a primary model and reasoning effort from the active
+   account's catalogue. Custom uses the default reported by Codex. The role
+   stays assigned to Codex when you switch models. Choose a participant tab
+   or address one by name, e.g.
+   `DIP: Ответь ровно pong`. Check the recipient and fee indication.
+   Enter sends and Shift + Enter inserts a line break.
+   **Переподключить** keeps the draft, tab, roles, model and reasoning
+   level for the same team in the same window. If a model or effort is
+   no longer offered, select a model again. After replacing a connection,
+   select a recipient for any pending draft. Switching accounts clears drafts.
+4. To delegate with the default team, choose **Оркестратор** for Codex
+   and **Разработчик** or **Ревьюер** for DIP. Select their joint tab or
+   start with “Codex, забрифуй DIP”. The button shows **Поручить DIP**.
+   The same thread shows the primary brief, provider reply and final review.
+   A direct turn has one recipient. An approved handoff uses one external
+   request per recipient. An error stops later steps without a retry or
+   provider substitution. Native API completions have a 120-second response
+   budget per call. Configuration checks retain their shorter timeouts.
+   Each API reply in Custom can contain up to 65,536 characters and 98,304
+   UTF-8 bytes. An oversized reply or a provider-reported interruption stops
+   delivery without forwarding a partial answer. Panel workflows keep their
+   32,768-character step limit and stop before sending an oversized context.
+   **Остановить** interrupts a pending API response and stops later steps.
+   A provider can still charge for a request it has already received.
+5. To contact two or three external actors, choose **Команда** or name them
+   in order, e.g. “Codex, попроси DIP и Kimi проверить решение”. Confirm the
+   recipients. The primary model receives each result before preparing
+   the next brief. The final review runs in the same Custom thread.
+   In a team tab, select the participant below the tabs, then choose their
+   role in the menu. The member row shows the order and all current roles.
+   **Детали ответов** shows the step, model, role, context, elapsed time
+   and a short local receipt reference. **Исходный текст** reveals literal
+   markup. The app does not fetch links or embed remote content.
+
+### Profiles and providers
+
+The nested **Codex Custom.app** is an AppKit client without a network
+entitlement. WBP runs the signed Codex app-server over private pipes.
+The regular ChatGPT desktop app is never launched, copied or patched by
+this path. API-only mode starts no Codex engine. The explicit
+`--workflow-only` mode blocks account setup, Custom and Original launches.
+
+A provisioned deployment uses an owner-only `workflow-companion.json`
+in the data root. It binds a dedicated initial profile directory, label,
+account digest and saved sign-in file metadata. The local profile has its
+own `codex-home` and `runtime`, separate from the user's default login.
+WBP verifies the binding and plan before use. If the file or account
+changes, opening a chat with that identity is blocked. After 15 idle
+minutes the engine closes. A new submission rechecks the profile.
+
+The launch button is bound to the displayed profile and participants.
+After a change the panel refreshes the selection and discards private role
+instructions. Confirm the new selection before launching again. A reconnect
+cannot change accounts. If the selected profile changed outside the window,
+close Custom, check the selection in WBP and open Custom again.
+
+- **Аккаунты** lets you name a new, dedicated profile, press
+  **Получить код**, sign in manually in a private browser window, then
+  choose **Сделать активным**. Use only a separate account. Verify the
+  browser identity before approving. WBP neither imports an existing
+  login nor switches on its own. Each added account is pinned to its own
+  sign-in and plan. Activation requires an available model confirmed by the
+  dedicated account. Switching clears pending chat input and file selection.
+- **Провайдеры** accepts a key locally through a separate native pipe.
+  Select the appropriate region, load available models or enter an ID.
+  The initial list contains examples. Choose a provider and region first.
+  Custom requests its model catalogue when a saved key is available and
+  the endpoint selection changes. The key stays bound to that provider.
+  DeepSeek, Kimi, GLM and Qwen have provider-specific options. Qwen accepts
+  a workspace ID. The shared OpenAI-compatible adapter has pinned endpoints
+  for OpenRouter, Mistral, Groq, Cerebras and Gemini. Model discovery does
+  not run a completion or verify that a particular model can answer.
+- **Участники** assigns one to three independently named external slots.
+  `Agent 1` is the primary participant. External slots have aliases
+  `Agent 2`, `Agent 3` and `Agent 4`. `DIP` is reserved for DeepSeek. Choose API or an admitted
+  Kimi or Qwen one-shot CLI with its own installation and login. An
+  unverified CLI stays unavailable. No CLI is installed or signed in
+  automatically. **Сохранить участников** updates the local selection.
+  **Вернуть команду WBP** restores the original configured team while
+  retaining credentials and conversations. **Только Codex** excludes all
+  external participants for that session.
+
+### Who receives the message
+
+Start a message with **@** in Custom to see the available names, models
+and roles. Click a name or use ↑ and ↓ and press Enter or Tab to insert
+it. Esc cancels. Selecting a name sends nothing. Type the task and check
+the recipient under the composer before pressing Enter.
+
+| What you type | Where it goes |
+| --- | --- |
+| `GPT: …`, `Кодекс, …`, `@Codex …` | The current profile's selected primary model |
+| `Luna: …`, `Sol: …` | The matching family only while it is selected |
+| `Deep: …`, `Дипсик, …` | A unique DeepSeek connection |
+| `DIP: …`, `@Scout …` | The participant to whom that name was assigned |
+| `Agent 1: …`, `Агент 2: …`, `3: …`, `4: …` | Numbered names recorded in the roster. By default 1 is Codex and 2–4 are the external participants |
+| `agent_1: …`, `agent_2: …`, `agent_3: …` | The corresponding external slot, including in API-only mode |
+| `GPT, попроси Deep и Кими проверить расчёт` | A handoff through the primary orchestrator in the specified order |
+| `GPT дай совет`, `Дип ответь кратко` | A recognized request immediately after a known name |
+| `ГПТ глянь мой код`, `Кими почему тест упал?`, `Дип — проверь текст` | The named participant, even from a different tab |
+
+Use **@** or a colon for free-form text. A name on the first line with
+the request on the next line also works. A name alone sends nothing.
+Custom recognizes common spoken requests at the beginning of a message.
+Other prose such as “Codex CLI fails” stays on the selected tab. If the
+opening name could refer to someone else, Custom shows the intended
+recipient and asks for confirmation. Cancel keeps the draft. For an
+explicit recipient and a literal reference, write `DIP: Codex CLI fails`.
+Check the recipient below the input.
+When asking Codex to delegate, join participants with “и” or “and” and
+put a colon before the task if needed. A slash between names blocks
+the send. For a numbered recipient in a handoff, write `@2` or `Agent 2`.
+“Луна скажи 2 плюс 2” stays with the selected Luna model.
+
+Use **Настройки → Участники** to enter a display name and up to three
+additional names separated by commas, for example `DIP, Scout, Скаут`.
+Names are matched without regard to case. If two people use the same
+provider, select a unique name. Custom rejects ambiguous names and never
+autocorrects a name to another participant. An address inside a quote or
+task does not change the recipient. Each participant receives its own
+public name. The user's profile label and the list of nicknames stay local.
+
+**Команды** (⌘K), `/` or `/help` opens the command list. Enter a shortcut
+alone. Commands do not send a chat message. Use `/status`, `/team`,
+`/model` or `/roles` to see the current options. The shortcuts `/plan`,
+`/code`, `/review`, `/test`, `/scan`, `/think`, `/research`, `/lead`,
+`/custom` and `/plain` select the role of the visible recipient.
+`/build`, `/audit` and `/handoff` open editable sequences. Enter the first
+task, check the selected participants and sources, then confirm the run.
+
+For a shared conversation, start with `Deep: Сколько будет 17 × 23?`.
+Next type `GPT: Проверь предыдущий ответ.` and select **Общий тред**
+for that submission. To ask DeepSeek about the review, type
+`Deep: Учти замечания и дай итог.` and allow **Общий тред** again.
+Changing recipients clears a one-use history grant.
+
+### Context, roles and workflows
+
+The role menu offers **Оркестратор**, **Сканер**, **Глубокий анализ**,
+**Исследователь**, **Планировщик**, **Разработчик**, **Ревьюер**,
+**Тестировщик**, **Без роли** and **Своя инструкция**. Roles are instructions
+only. The panel remembers preset names. A saved sequence includes its own
+instructions and tasks. Switching a step to another participant selects
+that participant's own role. A changed connection must be reselected
+explicitly and does not inherit the previous custom instruction.
+
+The conversation is shared on screen. **Только запрос** starts with no
+earlier messages. **Мой диалог** includes visible exchanges for the same
+participant and binding. **Общий тред** authorizes up to 24 earlier visible
+messages for one submission. History uses complete messages within 24,000
+characters and the remaining input space. An interrupted handoff remains
+visible locally. Its question, briefs and intermediate replies are omitted
+from automatic history until a matching final review exists. This also
+applies to a branch ending before that review. If the latest matching answer
+cannot fit, Custom stops before sending. Select **Только запрос**, highlight
+the desired passage and use **Вставить ответ** to quote deliberately
+or **Ветка** to branch at a selected message. The local history is scoped
+to each profile, with a separate API-only area. The ledger retains up to
+240 entries per thread and prunes expired entries on access after seven days.
+Archiving removes a thread from Recents without deleting it.
+
+**Цепочки** supports up to eight sequential steps. Choose a participant
+and role per step, then choose an earlier result to include if needed.
+Review the recipients and number of external requests before starting.
+Saved templates can be reopened or removed. Each step can optionally check
+the delivered answer before another request leaves this Mac. Choose
+**Одна строка**, **JSON** (an object or array), **Включает ответ** (the
+selected earlier answer with letter case ignored), **Строка с ответом**
+(the same check on one line) or **Точная копия**
+(the earlier answer with only surrounding whitespace ignored). A failed
+check leaves the reply visible, marks the step, stops the chain and excludes
+the failed exchange from automatic history. A constrained step uses its
+chosen role without a competing report format. User-defined instructions
+are kept verbatim. A format check cannot establish
+factual correctness. The default **Без проверки** keeps the original behavior.
+The separate WBP **Воркфлоу**
+screen handles API workflows and controlled tests. Provider conversations
+stay in the native window.
+
+### Projects and rollback
+
+Use **Выбрать проект** to open a project folder. Preview files, then
+attach up to 16 supported text files totalling 32,000 characters.
+WBP checks for changed files, links and sensitive content. Review the
+selection yourself before sharing it. External delivery requires a separate
+confirmation of the recipients and selected files. In a team request those
+files accompany each approved brief. For an edit, enable **Правки**.
+Only the final proposal can be applied. Review **Изменения**, use
+**Проверить копию**, then **Применить** or **Отклонить**. The checks run
+in a disposable, filtered copy with outbound network access denied.
+They cover Python syntax, unittest, pytest and Node tests when the required
+local tools are available. Dependencies and hidden files can be absent.
+
+Changes require a writable supported Git checkout and an exclusive lease.
+The client can replace exact fragments in attached files and propose new
+text files. **Откатить правку** restores the last applied change if the
+files still match. If writing was interrupted, recovery takes precedence
+over a new edit. The model has no direct shell or project write access.
+
+**Диагностика → Основной Codex → Проверить откат без запуска** exercises temporary routing
+on synthetic files, including conflicting providers, malformed TOML,
+concurrent edits and link substitution. This is an offline rehearsal only.
+It grants no access to the regular account or permission to launch it.
+
+Local macOS builds require the Swift compiler and codesign. The nested
+client is ad hoc signed with App Sandbox enabled.
+
+```bash
+python3 -m wild_boar_proxy package launchable build --workflow-release --output-dir /tmp/wbp-local-release --json
+python3 -m wild_boar_proxy package launchable verify --workflow-release --manifest /tmp/wbp-local-release/launchable-package.manifest.json --json
+```
+
+The bundle requires the selected Python on the destination Mac. For an
+existing deployment, keep `~/Library/Application Support/Wild Boar Proxy/desktop.json`
+private to the local user (mode `0600`). Set its `data_root` to the absolute
+path of the private WBP directory containing `home`, `profile`, and `managed`.
+Set `port` to the local panel's port and `owner_authorization_phrase` to the
+operator's authorization for live dispatch. The provider key stays in the
+existing credential store under `managed`. The build excludes it.
+Copy `WildBoarProxy.app` to Applications and open it. Opening it again reuses
+the running panel for the same deployment. For package smoke
+verification, the executable accepts `--smoke-web-shell-json` and uses an
+isolated temporary deployment.
+
+To roll back 0.6.2, finish active work, close Custom and stop the WBP
+panel. Restore the saved 0.6.1 application in Applications and reload
+the panel. Both versions use the same local data. In 0.6.1, always
+address a participant using `@name` or `name:`. A colloquial request
+can otherwise go to the last selected tab.
+
+To roll back 0.6.1, finish active work, close Custom and stop the WBP
+panel. Restore the saved 0.6.0 application and reload the panel. Both
+versions use the same local profiles, history and participant names.
+Use explicit addresses such as `@Codex` and `DIP:` in 0.6.0.
+
+To roll back 0.6.0, finish active work, close Custom and stop the WBP
+panel. Restore the saved 0.5.1 application in Applications. Reopen WBP
+and reload any older panel tabs. Keep the existing deployment and
+profiles. Extra names are stored alongside the original slot records.
+0.5.1 ignores the extra names and will drop them if you resave the team
+there. The original slot configuration remains readable.
+
+To roll back 0.5.1, finish active work, close Custom and stop the WBP
+panel. Restore the saved 0.5.0 application in Applications and reopen WBP.
+Keep the existing data directory. This update changes no storage format.
+The older app lacks the reconnect and unfinished handoff protections.
+
+To roll back further from 0.5.0, finish any active work and use
+**Вернуть команду WBP** or save up to two compatible participants if
+the current roster includes a third actor or a new provider. Close Custom,
+stop only the WBP panel and restore the saved 0.4.7 WBP bundle in
+Applications. Reopen WBP. Leave the deployment, account bindings,
+API credentials, conversations and undo records in place. Older versions
+may not display newer profiles, rosters or history. Keep a copy of the
+current app to return to this version.
+
+The compatibility checkpoint before the Flash setup is
+`bf9f674be74fe9e5e799930b5da1516d643d00b0`. That revision predates
+`--workflow-only`. Run it with the default read-only panel if you need that
+checkpoint for diagnosis.
+
+### Development and verification
 
 Wild Boar Proxy requires Python 3.11 or newer.
 

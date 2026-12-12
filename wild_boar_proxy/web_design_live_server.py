@@ -24,6 +24,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from threading import Event, RLock, Thread
 from typing import Any, Callable
@@ -44,6 +45,9 @@ from wild_boar_proxy import state_store
 from wild_boar_proxy import actor_registry
 from wild_boar_proxy import web_workflow_control
 from wild_boar_proxy.api_transport_adapter import ApiTransportAdapter
+from wild_boar_proxy.workflow_companion import COMPANION_PHASE, WorkflowCompanion
+from wild_boar_proxy.custom_client import NativeClient
+from wild_boar_proxy.packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
 from wild_boar_proxy.core import packets as command_packets
 from wild_boar_proxy.external_models.paths import ExternalModelsPaths
 from wild_boar_proxy.ui_shell import (
@@ -227,11 +231,11 @@ from wild_boar_proxy.web_token import (
     delete_web_token,
     web_post_csrf_valid,
     web_post_token_valid,
+    workflow_panel_proof,
 )
 from wild_boar_proxy.operator_surface import (
     DEFAULT_ENDPOINT,
     DEFAULT_API_ROUTE_ADDRESS_ALIASES,
-    DEFAULT_CODEX_BIN,
     HybridOpenAICompatAdapter,
     MIXED_DEEPSEEK_CODER_SMOKE_PHRASE,
     OperatorSurfaceSession,
@@ -3267,6 +3271,8 @@ class _CustomNativeFileBridgeWorker:
 
 
 def _custom_native_file_bridge_root() -> Path:
+    if managed_dir := os.environ.get("WBP_OWNER_MANAGED_DIR"):
+        return Path(managed_dir).expanduser().resolve() / "wbp-file-bridge"
     return ROOT / ".tmp" / "wbp-file-bridge"
 
 
@@ -7634,6 +7640,23 @@ def _server_owned_api_route_spec(runner: CommandRunner) -> dict[str, Any]:
     source = env if isinstance(env, dict) else os.environ
     route_id = _server_owned_api_route_id(runner) or "wbp-web-primary-openrouter"
     provider = str(source.get("WBP_SERVER_OWNED_API_ROUTE_PROVIDER") or "openrouter")
+    if provider == "deepseek":
+        from .deepseek_route_profile import build_deepseek_route_definition
+
+        route = build_deepseek_route_definition(route_id=route_id, enabled=True)
+        overrides = {
+            "display_name": "DISPLAY_NAME",
+            "base_url": "BASE_URL",
+            "endpoint_path": "ENDPOINT_PATH",
+            "upstream_model": "MODEL",
+            "cost_class": "COST_CLASS",
+        }
+        for field, suffix in overrides.items():
+            if value := source.get("WBP_SERVER_OWNED_API_ROUTE_" + suffix):
+                route[field] = value
+        if secret_ref := source.get("WBP_SERVER_OWNED_API_ROUTE_SECRET_REF"):
+            route["auth"]["secret_ref"] = secret_ref
+        return route
     display_name = str(source.get("WBP_SERVER_OWNED_API_ROUTE_DISPLAY_NAME") or "OpenRouter primary")
     base_url = str(source.get("WBP_SERVER_OWNED_API_ROUTE_BASE_URL") or "https://openrouter.ai/api/v1")
     endpoint_path = str(source.get("WBP_SERVER_OWNED_API_ROUTE_ENDPOINT_PATH") or "/chat/completions")
@@ -7845,6 +7868,152 @@ def build_live_readonly_snapshot(runner: CommandRunner) -> dict[str, Any]:
         },
         "events": _events_from_commands(commands, visual_state, warnings),
         "commands": _public_command_results(commands),
+    }
+
+
+def build_workflow_health_snapshot(
+    state: web_workflow_control.WorkflowControlState, runner: CommandRunner
+) -> dict[str, Any]:
+    from .custom_providers import DesktopProviders
+
+    workflow = web_workflow_control.handle_admitted_workflow_request(
+        state=state, method="GET", path="/api/workflow/status",
+    )
+    desktop = isinstance(state.adapter, DesktopProviders)
+    if desktop:
+        try:
+            connections = state.adapter.connections()
+            api = {"primary_truth_ok": True, "routes": []}
+        except Exception:
+            return _integration_failure("Подключения недоступны.", "Проверьте настройки Codex Custom.",
+                                        "WBP_CUSTOM_CONNECTIONS", {})
+    else:
+        api = build_api_connections_readonly_snapshot(runner)
+    if workflow["status"] != "ok" or api["primary_truth_ok"] is not True:
+        code = (
+            workflow["machine_error_code"] if workflow["status"] != "ok"
+            else api["summary"]["machine_error_code"]
+        )
+        return _integration_failure(
+            "Не удалось прочитать состояние API-воркфлоу.",
+            "Проверьте реестр маршрутов и обновите статус.",
+            code,
+            {},
+        )
+
+    route_ids = sorted({slot["route_id"] for slot in workflow["actor_slots"]}) if not desktop else []
+    routes = {route["route_id"]: route for route in api["routes"]}
+    problems = []
+    labels = []
+    for route_id in route_ids:
+        route = routes.get(route_id)
+        if route is None:
+            problems.append(f"Маршрут {route_id} отсутствует.")
+            continue
+        labels.append(f'{route["provider"]} / {route["upstream_model"]}')
+        if route["enabled"] is not True:
+            problems.append(f"Маршрут {route_id} отключён.")
+        elif route["secret_status_label"] != "available":
+            problems.append(f"Ключ маршрута {route_id} недоступен.")
+    if desktop:
+        for item in connections:
+            route_ids.append(item["alias"])
+            labels.append(f'{item["alias"]} · {item["model"]}')
+            if item["ready"] is not True:
+                alias = item["alias"]
+                problems.append({
+                    "disabled": f"Маршрут {alias} отключён. Разрешите его в разделе API.",
+                    "key_missing": f"Добавьте ключ для {alias} в настройках Codex Custom.",
+                    "cli_unavailable": f"Для {alias} не подтверждены установка CLI и отдельный вход.",
+                }.get(item["state"], f"Проверьте подключение {alias}."))
+    if not route_ids or (not desktop and workflow["workflow_execution_ready"] is not True):
+        problems.append("Выберите участников в настройках Codex Custom." if desktop else
+                        "В реестре нет готовых API-агентов или недоступен исполнитель.")
+    if desktop and workflow["registry"]["status"] != "ok":
+        problems.append("Реестр участников недоступен. Проверьте настройки Codex Custom.")
+
+    code = "WBP_WORKFLOW_SETUP_INCOMPLETE" if problems else "OK"
+    visual_state = "degraded" if problems else "healthy"
+    live_admitted = (state.live_dispatch_authorized if desktop else
+                     web_workflow_control.DISPATCH_MODE_LIVE in workflow["dispatch_modes_admitted"])
+    transports = {item["transport"] for item in connections} if desktop else {"api"}
+    label = "API + CLI" if transports == {"api", "cli"} else "CLI" if transports == {"cli"} else "API"
+    mode = label + (" · Live" if live_admitted else " · контролируемый")
+    if problems:
+        message = " ".join(problems)
+    elif live_admitted and "cli" in transports:
+        message = "Локальные подключения проверены. Отправьте сообщение в Codex Custom для проверки ответа."
+    elif live_admitted:
+        message = "Локальная настройка проверена. Ответ провайдера проверяется запуском в режиме Live."
+    else:
+        message = "Локальная настройка проверена. Доступен контролируемый режим."
+    observed_at = utc_now()
+    return {
+        "schema_version": 1,
+        "status": "ok",
+        "ui_state": visual_state,
+        "source": "live_readonly",
+        "primary_truth_ok": True,
+        "has_warnings": bool(problems),
+        "workflow_health": {
+            "route_count": len(route_ids),
+            "live_admitted": live_admitted,
+            "live_configuration_ready": live_admitted and not problems,
+            "writer_status": workflow["writer"]["status"],
+            "provider_request_sent": False,
+        },
+        "runtime": {
+            "visual_state": visual_state,
+            "status_label": "Требует внимания" if problems else "Настройка проверена",
+            "desired_mode": mode,
+            "effective_mode": "Требует настройки" if problems else mode,
+            "endpoint": ", ".join(sorted(set(labels))) or "—",
+            "machine_error_code": code,
+            "human_message": message,
+            "last_error": " ".join(problems),
+            "observed_at_utc": observed_at,
+        },
+        "pool_summary": {},
+        "events": [{
+            "level": "amber" if problems else "green",
+            "message": message,
+            "observed_at": observed_at,
+        }],
+        "commands": {},
+    }
+
+
+def export_workflow_health_diagnostics(snapshot: dict[str, Any]) -> dict[str, Any]:
+    # Export an allowlist of public status facts. Leave prompts, command packets and credentials out.
+    runtime = snapshot["runtime"]
+    report = {
+        "schema_version": 1,
+        "status": snapshot["status"],
+        "state": snapshot["ui_state"],
+        "machine_error_code": runtime["machine_error_code"],
+        "observed_at_utc": runtime["observed_at_utc"],
+        "workflow_health": snapshot.get("workflow_health", {}),
+    }
+    try:
+        directory = Path(tempfile.mkdtemp(prefix="wild-boar-proxy-diagnostics-"))
+        state_store.write_json(directory / "workflow-status.json", report)
+    except (OSError, state_store.StateStoreError):
+        return {
+            "status": "command_error",
+            "machine_error_code": "WBP_WORKFLOW_DIAGNOSTICS_EXPORT_FAILED",
+            "human_message": "Не удалось записать пакет диагностики.",
+            "changed_files": [],
+        }
+    return {
+        "status": "ok",
+        "machine_error_code": "OK",
+        "human_message": "Пакет диагностики сохранён.",
+        "changed_files": ["diagnostics_bundle"],
+        "data": {
+            "bundle_path": directory.name,
+            "redaction_status": "redacted",
+            "claim_scope": "support_artifact_only",
+        },
     }
 
 
@@ -12606,6 +12775,7 @@ def _launch_custom_native_codex_packet(
         ),
         keep_running_on_window_observed=True,
         reuse_existing_window_if_present=not bool(route_record),
+        **({"prepare_keychain": False} if execution_mode == "api_only" else {}),
         agent_runtime_context=_custom_native_agent_runtime_context(
             execution_packet=execution_packet,
             launch_model_id=model_id,
@@ -16790,6 +16960,7 @@ def run_ui_action(
     native_operator_status: dict[str, Any] | None = None,
     native_api_snapshot: dict[str, Any] | None = None,
     legacy_import_token_store: LegacyImportTokenStore | None = None,
+    configured_api_route_only: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(payload, dict):
         return _blocked_action("unknown", "Payload UI-действия должен быть объектом.")
@@ -16987,10 +17158,13 @@ def run_ui_action(
         return _run_account_login_complete_action(runner, structured_args or {})
     if ui_action == "account_login_cancel":
         return _run_account_login_cancel_action(runner, structured_args or {})
-    if ui_action == "api_route_credential_check":
-        return _run_api_route_credential_check_action(runner)
-    if ui_action == "api_route_connect":
-        return _run_api_route_connect_action(runner, launch_copy_contract)
+    if ui_action in {"api_route_credential_check", "api_route_connect"}:
+        configured_route = _server_owned_api_route_spec(runner) if configured_api_route_only else None
+        if ui_action == "api_route_credential_check":
+            return _run_api_route_credential_check_action(runner, configured_route=configured_route)
+        return _run_api_route_connect_action(
+            runner, launch_copy_contract, configured_route=configured_route
+        )
     if ui_action == "quick_start_check_all":
         return _run_quick_start_check_all_action(runner)
     if ui_action == "launch_custom_client_native":
@@ -17171,6 +17345,29 @@ def _default_review_apply_context_or_none(repo_root: Path) -> ReviewApplyContext
         return None
 
 
+WORKFLOW_ONLY_API_ROUTES = frozenset({
+    ("GET", "/api/actions"),
+    ("GET", "/api/api-connections-readonly"),
+    ("GET", "/api/live-readonly"),
+    ("GET", "/api/workflow/gate"),
+    ("GET", "/api/workflow/status"),
+    ("GET", "/api/workflow/history"),
+    ("POST", "/api/workflow/run"),
+})
+
+WORKFLOW_ONLY_UI_ACTIONS = frozenset({
+    "api_route_allow",
+    "api_route_check",
+    "api_route_connect",
+    "api_route_credential_check",
+    "api_route_disable",
+    "api_route_profile",
+    "api_route_validate",
+    "export_diagnostics",
+    "refresh_health_detail",
+})
+
+
 def build_handler(
     *,
     runner: CommandRunner | None = None,
@@ -17186,7 +17383,15 @@ def build_handler(
     post_rate_limiter: WebPostRateLimiter | None = None,
     post_rate_limit_per_second: int = DEFAULT_WEB_POST_RATE_LIMIT_PER_SECOND,
     workflow_control_state: web_workflow_control.WorkflowControlState | None = None,
+    workflow_only: bool = False,
+    workflow_companion: WorkflowCompanion | None = None,
 ) -> type[BaseHTTPRequestHandler]:
+    if workflow_companion is not None and (
+        workflow_only or action_phase != FULL_ACTION_PHASE
+        or not owner_authorization_phrase_present(owner_authorization_phrase)
+    ):
+        raise ValueError("A workflow companion requires its own owner-authorized desktop mode.")
+    restricted_workflow = workflow_only or workflow_companion is not None
     custom_profile_paths = RuntimePaths.from_env()
     owner_paths = _owner_runtime_paths_for_live_server(custom_profile_paths)
     command_runner = runner or (
@@ -17211,6 +17416,9 @@ def build_handler(
         else "missing"
     )
     handler_web_token_state = web_token_state or create_in_memory_web_token()
+    # Public page generation only. It has no relation to the web credentials
+    # and is never sufficient to authorize a command.
+    panel_instance = uuid.uuid4().hex if workflow_companion is not None else ""
     handler_post_rate_limiter = post_rate_limiter or WebPostRateLimiter(
         limit_per_second=post_rate_limit_per_second
     )
@@ -17268,11 +17476,10 @@ def build_handler(
         )
         if packet.get("status") != "ok":
             return {}
-        return {
+        document = {
             key: packet.get(key)
             for key in (
                 "schema_version",
-                "packet_kind",
                 "registry_revision",
                 "actors",
                 "slot_bindings",
@@ -17280,10 +17487,18 @@ def build_handler(
                 "agent_bindings",
             )
         }
+        document["packet_kind"] = actor_registry.ACTOR_REGISTRY_PACKET_KIND
+        return document
 
+    desktop_providers = None
+    if (workflow_companion is not None and getattr(workflow_companion, "custom", False) is True
+            and workflow_control_state is None):
+        from .custom_providers import DesktopProviders
+
+        desktop_providers = DesktopProviders(workflow_companion.root.parent, _load_workflow_actor_registry)
     handler_workflow_control_state = workflow_control_state or web_workflow_control.WorkflowControlState(
-        registry_loader=_load_workflow_actor_registry,
-        adapter=ApiTransportAdapter(
+        registry_loader=desktop_providers.registry if desktop_providers else _load_workflow_actor_registry,
+        adapter=desktop_providers or ApiTransportAdapter(
             routes_file=workflow_external_paths.routes_file,
             external_models_dir=workflow_external_paths.root_dir,
             managed_dir=owner_paths.managed_dir,
@@ -17291,6 +17506,7 @@ def build_handler(
         lease_root=owner_paths.managed_dir / "workflow-leases",
         live_dispatch_authorized=codex_custom_live_prompt_authorized,
     )
+    native_client = NativeClient(workflow_companion, handler_workflow_control_state) if workflow_companion else None
     launch_copy_runner = None
     if (
         runner is None
@@ -18401,7 +18617,7 @@ def build_handler(
             },
         )
 
-    if (
+    if not restricted_workflow and (
         runtime_context_required_profile_dir != custom_profile_paths.profile_dir
         or runtime_context_optional_profile_dirs
     ):
@@ -18428,6 +18644,7 @@ def build_handler(
             parsed = urlparse(self.path)
             route_spec = WEB_DESIGN_LIVE_ROUTE_TABLE.lookup("GET", parsed.path)
             if route_spec is not None:
+                self._admit_workflow_only_route("GET", parsed.path)
                 self._dispatch_get_route(route_spec, self.path)
                 return
             if self._is_api_request_path(parsed.path):
@@ -18472,8 +18689,10 @@ def build_handler(
             return
 
         def _handle_get_api_live_readonly(self, request_path: str) -> None:
-            parsed = urlparse(request_path)
-            self._send_json(build_live_readonly_snapshot(readonly_runner))
+            self._send_json(
+                build_workflow_health_snapshot(handler_workflow_control_state, api_connections_readonly_runner)
+                if restricted_workflow else build_live_readonly_snapshot(readonly_runner)
+            )
             return
 
         def _handle_get_api_accounts_readonly(self, request_path: str) -> None:
@@ -18519,6 +18738,31 @@ def build_handler(
             return
 
         def _handle_get_api_actions(self, request_path: str) -> None:
+            if restricted_workflow:
+                metadata = ui_action_metadata(action_phase=action_phase)
+                query_key, _, nonce = urlparse(request_path).query.partition("=")
+                proof = workflow_panel_proof(handler_web_token_state.token, nonce) if query_key == "reopen_nonce" else ""
+                self._send_json({
+                    "schema_version": 1,
+                    "status": "ok",
+                    "source": "ui_action_metadata",
+                    "action_phase": "workflow_only" if workflow_companion is None else COMPANION_PHASE,
+                    **({"panel_instance": panel_instance} if panel_instance else {}),
+                    **({"workflow_companion": {
+                        **(native_client.desktop_metadata() if desktop_providers else {
+                            "label": native_client.label(),
+                            "actors": web_workflow_control.chat_actors(handler_workflow_control_state.registry_document()),
+                        }),
+                        "live_admitted": handler_workflow_control_state.live_dispatch_authorized,
+                    }} if workflow_companion else {}),
+                    **({"reopen_proof": proof} if proof else {}),
+                    "actions": {
+                        name: action
+                        for name, action in metadata["actions"].items()
+                        if name in WORKFLOW_ONLY_UI_ACTIONS
+                    },
+                })
+                return
             parsed = urlparse(request_path)
             self._send_json(
                 ui_action_metadata(
@@ -19241,7 +19485,80 @@ def build_handler(
         def _handle_post(self) -> None:
             parsed = urlparse(self.path)
             route_spec = self._admit_post_request(parsed.path)
+            if restricted_workflow and parsed.path == "/api/action":
+                self._handle_workflow_only_ui_action()
+                return
+            self._admit_workflow_only_route("POST", parsed.path)
             self._dispatch_post_route(route_spec, parsed.path)
+
+        def _handle_workflow_only_ui_action(self) -> None:
+            payload = self._read_json_body()
+            action = payload.get("ui_action")
+            if native_client is not None:
+                if desktop_providers and payload.keys() == {"ui_action"}:
+                    if action == "open_custom_settings":
+                        self._send_json(native_client.launch("settings", {}))
+                        return
+                    if action == "rehearse_original":
+                        from .custom_original import rehearse
+                        self._send_json(rehearse())
+                        return
+                keys = {"ui_action", "mode", "roles"}
+                if desktop_providers:
+                    keys.add("launch_revision")
+                if action == "open_custom_codex" and payload.keys() == keys:
+                    if payload["mode"] not in ("api_only", "chatgpt_plus_api", "chatgpt_only"):
+                        self._send_json({"status": "blocked", "machine_error_code": "WBP_CHAT_MODE",
+                                         "human_message": "Выберите режим запуска."})
+                        return
+                    if payload["mode"] in ("api_only", "chatgpt_plus_api"):
+                        snapshot = build_workflow_health_snapshot(
+                            handler_workflow_control_state, api_connections_readonly_runner,
+                        )
+                        if snapshot.get("workflow_health", {}).get("live_configuration_ready") is not True:
+                            self._send_json({
+                                "status": "blocked", "machine_error_code": "WBP_CHAT_API_UNAVAILABLE",
+                                "human_message": "Проверьте подключения участников или выберите «Только Codex».",
+                            })
+                            return
+                    options = {"launch_revision": payload["launch_revision"]} if desktop_providers else {}
+                    self._send_json(native_client.launch(payload["mode"], payload["roles"], **options))
+                    return
+            if not isinstance(action, str) or action not in WORKFLOW_ONLY_UI_ACTIONS:
+                self._admit_workflow_only_route("POST", "/api/action")
+            if action in {"refresh_health_detail", "export_diagnostics"} and payload.keys() == {"ui_action"}:
+                snapshot = build_workflow_health_snapshot(
+                    handler_workflow_control_state, api_connections_readonly_runner,
+                )
+                if action == "export_diagnostics":
+                    self._send_json(_ui_action_response_from_result(action, export_workflow_health_diagnostics(snapshot)))
+                    return
+                runtime = snapshot["runtime"]
+                ok = runtime["machine_error_code"] == "OK"
+                self._send_json(_ui_action_response_from_result(action, {
+                    "status": "ok" if ok else "command_error",
+                    "machine_error_code": runtime["machine_error_code"],
+                    "human_message": runtime["human_message"],
+                    "next_action": "none" if ok else "user_action",
+                    "changed_files": [],
+                    "data": {"workflow_health_snapshot": snapshot},
+                }))
+                return
+            self._send_json(run_ui_action(
+                action_runner,
+                payload,
+                action_phase=action_phase,
+                owner_authorized=codex_custom_live_prompt_authorized,
+                configured_api_route_only=True,
+            ))
+
+        def _admit_workflow_only_route(self, method: str, path: str) -> None:
+            if restricted_workflow and (method, path) not in WORKFLOW_ONLY_API_ROUTES:
+                raise _HttpIngressRejection(
+                    status=HTTPStatus.FORBIDDEN,
+                    machine_error_code="WEB_WORKFLOW_ONLY_ROUTE_BLOCKED",
+                    human_message="This local panel only admits API workflow and approved control actions.",
+                )
 
         def _dispatch_post_route(self, route_spec: RouteSpec, request_path: str) -> None:
             handler_id = str(route_spec.handler_id or "").strip()
@@ -19272,15 +19589,12 @@ def build_handler(
             return
 
         def _handle_post_api_workflow_run(self, actual_path: str) -> None:
-            self._send_json(
-                web_workflow_control.handle_admitted_workflow_request(
-                    state=handler_workflow_control_state,
-                    method="POST",
-                    path=actual_path,
-                    payload=self._read_json_body(),
-                )
+            result = web_workflow_control.handle_admitted_workflow_request(
+                state=handler_workflow_control_state, method="POST", path=actual_path, payload=self._read_json_body(),
             )
-            return
+            if native_client and "receipts" in result:
+                result["receipts"] = web_workflow_control.receipt_metadata(result["receipts"])
+            self._send_json(result)
 
         def _handle_post_api_wbp_custom_paste_bridge_preflight(self, actual_path: str) -> None:
             payload = self._read_json_body()
@@ -21551,12 +21865,22 @@ def build_handler(
                 return body
             if static_root == WEB_DESIGN_UI.resolve():
                 text = text.replace('data-source="fixture"', 'data-source="live"', 1)
+                if restricted_workflow:
+                    text = text.replace('class="desktop"', 'class="desktop" data-workflow-release', 1)
+                    version = html.escape(WORKFLOW_DESKTOP_RELEASE_VERSION, quote=True)
+                    text = text.replace('class="window"', f'class="window" data-desktop-version="{version}"', 1)
+                    text = text.replace("Wild Boar Proxy - предпросмотр операторского интерфейса", "Wild Boar Proxy", 1)
+                    text = text.replace("Демо-состояние неизвестно", "Проверяю состояние…", 1)
+                    text = text.replace("Предпросмотр UI · без live-команд", "Локальный профиль WBP", 1)
+                    text = text.replace("демо-просмотр UI", "", 1).replace(">Demo</span>", ">Локально</span>", 1)
             tags = (
                 f'<meta name="{WEB_TOKEN_META_NAME}" '
                 f'content="{html.escape(handler_web_token_state.token, quote=True)}">'
                 f'<meta name="{WEB_CSRF_META_NAME}" '
                 f'content="{html.escape(handler_web_token_state.csrf_token, quote=True)}">'
             )
+            if panel_instance:
+                tags += f'<meta name="wbp-panel-instance" content="{panel_instance}">'
             return text.replace(marker, f"{tags}{marker}", 1).encode("utf-8")
 
         def _send_owner_login_sandbox_page(self, raw_query: str) -> None:
@@ -22878,13 +23202,21 @@ def _run_deepseek_v4_pro_reasoning_route_set_connect(
     return _ui_action_response_from_result("api_route_connect", result)
 
 
-def _run_api_route_credential_check_action(runner: CommandRunner) -> dict[str, Any]:
+def _run_api_route_credential_check_action(
+    runner: CommandRunner,
+    *,
+    configured_route: dict[str, Any] | None,
+) -> dict[str, Any]:
     api_snapshot_before = build_api_connections_readonly_snapshot(runner)
     preflight = _api_route_connect_preflight(api_snapshot_before)
     if preflight["status"] != "admitted":
         return _api_route_connect_preflight_denied("api_route_credential_check", preflight)
-    provider = _api_route_provider_from_snapshot(api_snapshot_before, runner)
-    credential_ref = _api_route_secret_ref_from_snapshot(api_snapshot_before, runner)
+    if configured_route is not None:
+        provider = str(configured_route["provider"])
+        credential_ref = str(configured_route["auth"]["secret_ref"])
+    else:
+        provider = _api_route_provider_from_snapshot(api_snapshot_before, runner)
+        credential_ref = _api_route_secret_ref_from_snapshot(api_snapshot_before, runner)
 
     credential_status_result = execute_command(
         runner,
@@ -22949,13 +23281,53 @@ def _run_api_route_credential_check_action(runner: CommandRunner) -> dict[str, A
 def _run_api_route_connect_action(
     runner: CommandRunner,
     launch_copy_contract: LaunchCopyContract | None,
+    *,
+    configured_route: dict[str, Any] | None,
 ) -> dict[str, Any]:
     api_snapshot_before = build_api_connections_readonly_snapshot(runner)
     preflight = _api_route_connect_preflight(api_snapshot_before)
     if preflight["status"] != "admitted":
         return _api_route_connect_preflight_denied("api_route_connect", preflight)
-    provider = _api_route_provider_from_snapshot(api_snapshot_before, runner)
-    credential_ref = _api_route_secret_ref_from_snapshot(api_snapshot_before, runner)
+    if configured_route is not None:
+        route_id = str(configured_route["route_id"])
+        provider = str(configured_route["provider"])
+        credential_ref = str(configured_route["auth"]["secret_ref"])
+        existing_route = next(
+            (
+                route for route in api_snapshot_before["routes"]
+                if _route_id_from_route(route) == route_id
+            ),
+            None,
+        )
+        if existing_route is not None:
+            configured_model = configured_route["upstream_model"]
+            existing_model = existing_route.get("upstream_model")
+            mismatch = None
+            if existing_route.get("provider") != provider:
+                mismatch = (
+                    "UI_CONFIGURED_API_ROUTE_PROVIDER_MISMATCH",
+                    f"Для маршрута {route_id} требуется провайдер {provider}.",
+                )
+            elif existing_model and existing_model != configured_model:
+                mismatch = (
+                    "UI_CONFIGURED_API_ROUTE_MODEL_MISMATCH",
+                    f"Для маршрута {route_id} требуется модель {configured_model}.",
+                )
+            if mismatch is not None:
+                machine_error_code, reason = mismatch
+                return _api_route_connect_preflight_denied(
+                    "api_route_connect",
+                    {
+                        **preflight,
+                        "status": "denied",
+                        "machine_error_code": machine_error_code,
+                        "reason": reason,
+                    },
+                )
+    else:
+        provider = _api_route_provider_from_snapshot(api_snapshot_before, runner)
+        credential_ref = _api_route_secret_ref_from_snapshot(api_snapshot_before, runner)
+        existing_route = _primary_api_route_from_snapshot(api_snapshot_before)
 
     (
         credential_status_result,
@@ -22983,34 +23355,57 @@ def _run_api_route_connect_action(
         )
         return _ui_action_response_from_result("api_route_connect", result)
 
-    deepseek_reasoning_route_set = _run_deepseek_v4_pro_reasoning_route_set_connect(
-        runner,
-        launch_copy_contract,
-        api_snapshot_before=api_snapshot_before,
-        preflight=preflight,
-        provider=provider,
-        credential_ref=credential_ref,
-        credential_status_result=credential_status_result,
-        credential_admit_result=credential_admit_result,
-        credential_phase=credential_phase,
-    )
-    if deepseek_reasoning_route_set is not None:
-        return deepseek_reasoning_route_set
+    if configured_route is None:
+        deepseek_reasoning_route_set = _run_deepseek_v4_pro_reasoning_route_set_connect(
+            runner,
+            launch_copy_contract,
+            api_snapshot_before=api_snapshot_before,
+            preflight=preflight,
+            provider=provider,
+            credential_ref=credential_ref,
+            credential_status_result=credential_status_result,
+            credential_admit_result=credential_admit_result,
+            credential_phase=credential_phase,
+        )
+        if deepseek_reasoning_route_set is not None:
+            return deepseek_reasoning_route_set
 
-    existing_route = _primary_api_route_from_snapshot(api_snapshot_before)
+    paid_direct = configured_route is not None and (
+        (existing_route or {}).get("cost_class") or configured_route.get("cost_class")
+    ) == "paid_direct"
     if existing_route is not None:
         route_id = _route_id_from_route(existing_route)
-        validate_result = execute_command(
-            runner,
-            "external_models_routes_validate",
-            structured_args={"route_id": route_id},
-        )
-        status = "ok" if validate_result["status"] == "ok" else "command_error"
+        validate_result = None
+        if paid_direct:
+            if existing_route.get("enabled") is not True:
+                status, code, message = (
+                    "command_error", "WBP_WORKFLOW_API_ROUTE_DISABLED",
+                    "Маршрут отключён. Разрешите его в меню маршрута.",
+                )
+            elif existing_route.get("secret_status_label") == "missing":
+                status, code, message = (
+                    "command_error", "WBP_WORKFLOW_API_ROUTE_KEY_MISSING",
+                    "Ключ маршрута недоступен. Проверьте локальное хранилище WBP.",
+                )
+            else:
+                status, code, message = (
+                    "ok", "OK",
+                    "Маршрут настроен. Для запроса к провайдеру запустите воркфлоу в режиме Live.",
+                )
+            next_action = "none" if status == "ok" else "user_action"
+        else:
+            validate_result = execute_command(
+                runner, "external_models_routes_validate", structured_args={"route_id": route_id},
+            )
+            status = "ok" if validate_result["status"] == "ok" else "command_error"
+            code = str(validate_result["machine_error_code"])
+            message = str(validate_result["human_message"])
+            next_action = str(validate_result["next_action"])
         result = _api_route_connect_result(
             status=status,
-            machine_error_code=str(validate_result["machine_error_code"]),
-            human_message=str(validate_result["human_message"]),
-            next_action=str(validate_result["next_action"]),
+            machine_error_code=code,
+            human_message=message,
+            next_action=next_action,
             route_id=route_id,
             connect_phase="adopted_existing_route",
             admission_mode="adopt",
@@ -23023,9 +23418,11 @@ def _run_api_route_connect_action(
             add_result=None,
             validate_result=validate_result,
         )
+        if paid_direct and credential_admit_result is None:
+            result["changed_files"] = []
         return _ui_action_response_from_result("api_route_connect", result)
 
-    route_spec = _server_owned_api_route_spec(runner)
+    route_spec = configured_route or _server_owned_api_route_spec(runner)
     route_id = str(route_spec["route_id"])
     route_spec_path = _server_owned_api_route_spec_path(
         runner,
@@ -23083,19 +23480,30 @@ def _run_api_route_connect_action(
         )
         return _ui_action_response_from_result("api_route_connect", result)
 
-    validate_result = execute_command(
-        runner,
-        "external_models_routes_validate",
-        structured_args={"route_id": route_id},
-    )
-    status = "ok" if validate_result["status"] == "ok" else "command_error"
+    validate_result = None
+    if paid_direct:
+        status, code, message, next_action = (
+            "ok", "OK",
+            "Маршрут добавлен. Для запроса к провайдеру запустите воркфлоу в режиме Live.",
+            "none",
+        )
+        phase = "created_for_live_workflow"
+    else:
+        validate_result = execute_command(
+            runner, "external_models_routes_validate", structured_args={"route_id": route_id},
+        )
+        status = "ok" if validate_result["status"] == "ok" else "command_error"
+        code = str(validate_result["machine_error_code"])
+        message = str(validate_result["human_message"])
+        next_action = str(validate_result["next_action"])
+        phase = "created_and_validated" if status == "ok" else "created_validate_failed"
     result = _api_route_connect_result(
         status=status,
-        machine_error_code=str(validate_result["machine_error_code"]),
-        human_message=str(validate_result["human_message"]),
-        next_action=str(validate_result["next_action"]),
+        machine_error_code=code,
+        human_message=message,
+        next_action=next_action,
         route_id=route_id,
-        connect_phase="created_and_validated" if status == "ok" else "created_validate_failed",
+        connect_phase=phase,
         admission_mode="create",
         preflight=preflight,
         provider_fallback=provider,
