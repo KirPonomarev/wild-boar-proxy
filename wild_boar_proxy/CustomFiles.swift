@@ -141,7 +141,8 @@ final class Files: Surface, NSSearchFieldDelegate {
     func refresh() {
         let busy = app.busyNow
         name.stringValue = data.s("project")
-        scope.stringValue = pending ? "Проверьте разницу и запустите тесты на копии с правками. Запись произойдёт только после подтверждения." :
+        scope.stringValue = data.b("recovery") ? "Запись прервалась. Нажмите «Откатить правку», чтобы восстановить файлы. Более поздние изменения защищены." :
+            pending ? "Проверьте разницу и запустите тесты на копии с правками. Запись произойдёт только после подтверждения." :
             data.b("writable") ? "Git · Выберите файлы и вернитесь к чату. Для изменения кода включите «Правки»." :
             "Только чтение · Применение изменений доступно в рабочей копии Git."
         selected.stringValue = "Выбрано · \(attached.count)"
@@ -218,6 +219,7 @@ final class Files: Surface, NSSearchFieldDelegate {
         let action = reply.s("action")
         status.textColor = .secondaryLabelColor
         guard reply.s("status") == "ok" else {
+            if let latest = reply["project"] as? Packet { data = latest }
             status.textColor = .systemRed
             status.stringValue = reply.s("human_message")
             refresh()

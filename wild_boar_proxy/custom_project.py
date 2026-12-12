@@ -24,6 +24,7 @@ import subprocess
 import tempfile
 from threading import Event
 import time
+import unicodedata
 from typing import Iterator
 
 from .custom_local import PRIVATE_CONTENT, check_text, read_record, write_record
@@ -83,6 +84,7 @@ def _clean(text: str) -> str:
 def _parts(name: str) -> tuple[str, ...]:
     if not isinstance(name, str) or not name or len(name) > 400:
         raise _error()
+    _clean(name)
     parts = tuple(name.split("/"))
     if (len(parts) > 16 or any(not part or part.startswith(".") or "\\" in part or ":" in part
                               or part.casefold() in _IGNORED or part.casefold().endswith((".app", ".bundle"))
@@ -106,6 +108,12 @@ class File:
     @property
     def digest(self) -> str:
         return hashlib.sha256(self.text.encode()).hexdigest()
+
+
+def _same_contents(left: File | None, right: File | None) -> bool:
+    if left is None or right is None:
+        return left is right
+    return left.text == right.text and left.mode == right.mode
 
 
 @dataclass
@@ -287,6 +295,10 @@ class Project:
         label = hashlib.sha256(str(self.identity).encode()).hexdigest()
         return self.storage / ("undo-" + label + ".json")
 
+    @property
+    def recovery(self) -> Path:
+        return self.backup.with_suffix(".pending.json")
+
     def refresh(self) -> dict:
         with self._access() as fd:
             self._checkout = self._safe_checkout(fd)
@@ -297,7 +309,8 @@ class Project:
         if not self.root:
             return {}
         return {"project": self.root.name, "files": self.available, "selected": list(self.selected),
-                "writable": self._checkout is not None, "undo": self.backup.is_file(),
+                "writable": self._checkout is not None, "undo": self.backup.is_file() or self.recovery.is_file(),
+                "recovery": self.recovery.is_file(),
                 "diff": self.proposal.diff if self.proposal else "", "change": self.proposal.id if self.proposal else ""}
 
     def preview(self, name: str) -> str:
@@ -327,6 +340,8 @@ class Project:
         return json.dumps({k: v.text for k, v in self.selected.items()}, ensure_ascii=False)
 
     def review(self, changes: list[dict]) -> dict:
+        if os.path.lexists(self.recovery):
+            raise _error("Запись прервалась. Откатите незавершённую правку перед новой.")
         if not isinstance(changes, list) or len(changes) > 24 or self.proposal:
             raise _error("Завершите просмотр предыдущей правки или уменьшите объём задачи.")
         before, after = {}, {}
@@ -338,13 +353,27 @@ class Project:
                 name = change["path"]
                 _parts(name)
                 old, new = _clean(change["before"]), _clean(change["after"])
-                if any(k != name and k.casefold() == name.casefold() for k in before):
+                canonical = unicodedata.normalize("NFD", name).casefold()
+                if any(k != name and unicodedata.normalize("NFD", k).casefold() == canonical for k in before):
                     raise _error()
+                if change["operation"] == "replace" and name not in self.selected:
+                    raise _error("Для изменения выберите файл в проекте.")
+                if change["operation"] == "create":
+                    # Check existence without reading any unselected content.
+                    with self._parent(fd, name) as (parent, leaf):
+                        try:
+                            os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            raise _error("Такой файл уже существует.")
                 if name not in before:
-                    before[name] = self._read(fd, name)
+                    if change["operation"] not in ("replace", "create"):
+                        raise _error()
+                    before[name] = self._read(fd, name) if name in self.selected else None
                 original = before[name]
                 if change["operation"] == "create":
-                    if original or old or name in after or not new.strip():
+                    if original or old or name in after or not new.strip() or len(new.encode()) > _MAX_FILE:
                         raise _error("Новый файл уже существует или не содержит текста.")
                     after[name] = File(new)
                 elif change["operation"] == "replace":
@@ -386,7 +415,7 @@ class Project:
             raise _error("Нет корректного предложения по файлам. Проект не изменён.") from None
         return summary, self.review(data["changes"])
 
-    def _replace(self, fd: int, name: str, expected: File | None, result: File | None):
+    def _replace(self, fd: int, name: str, expected: File | None, result: File | None, *, prepared=None):
         with self._parent(fd, name) as (parent, leaf):
             if (self._read(fd, name) != expected or self._safe_checkout(fd) != self._checkout
                     or self.root.resolve(strict=True) != self.root or _stamp(self.root.lstat()) != self.identity):
@@ -394,7 +423,6 @@ class Project:
             if not result:
                 if expected:
                     os.unlink(leaf, dir_fd=parent)
-                    os.fsync(parent)
                 return
             temp = ".wbp-edit-" + secrets.token_hex(16)
             out = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o600, dir_fd=parent)
@@ -404,6 +432,8 @@ class Project:
                     file.flush()
                     os.fchmod(file.fileno(), result.mode & 0o775)
                     os.fsync(file.fileno())
+                    if prepared is not None:
+                        prepared(name, _stamp(os.fstat(file.fileno())))
                 if self._read(fd, name) != expected:
                     raise _error("Файл успел измениться.")
                 if expected is None:
@@ -412,32 +442,76 @@ class Project:
                     os.unlink(temp, dir_fd=parent)
                 else:
                     os.replace(temp, leaf, src_dir_fd=parent, dst_dir_fd=parent)
-                os.fsync(parent)
             finally:
                 try:
                     os.unlink(temp, dir_fd=parent)
                 except FileNotFoundError:
                     pass
 
-    def _write(self, fd: int, before: dict, after: dict):
+    def _sync_parent(self, fd: int, name: str):
+        with self._parent(fd, name) as (parent, _):
+            os.fsync(parent)
+
+    def _rebind_restored(self, path: Path, identities: dict, restored: dict):
+        """Only our own proven replacements may advance the preceding undo point."""
+        if not restored or not os.path.lexists(path):
+            return
+        snapshot = read_record(path, 2_000_000)
+        if snapshot.get("project") != list(self.identity) or snapshot.get("checkout") != list(self._checkout):
+            return
+        updated = False
+        for name, value in restored.items():
+            item = snapshot["entries"].get(name)
+            if (value and item and identities.get(name) and identities[name] == item.get("after_id")
+                    and item["after"] == value.digest and item.get("after_mode") == value.mode):
+                item["after_id"] = list(value.identity)
+                updated = True
+        if updated:
+            write_record(path, snapshot)
+
+    def _write(self, fd: int, before: dict, after: dict, journal=None):
         changed = []
+        written = {}
+        def prepared(name, identity):
+            # Pin the inode before the rename. A same-content file that appears
+            # after interruption must never be treated as our creation.
+            journal["entries"][name]["after_id"] = list(identity)
+            write_record(self.recovery, journal)
         try:
             for name in after:
-                self._replace(fd, name, before[name], after[name])
+                self._replace(fd, name, before[name], after[name], prepared=prepared if journal else None)
+                # The rename has already happened, even if flushing the directory fails.
                 changed.append(name)
-                observed = self._read(fd, name)
-                if (observed and observed.digest) != (after[name] and after[name].digest):
+                written[name] = self._read(fd, name)
+                if (not _same_contents(written[name], after[name]) or (
+                        journal and journal["entries"][name]["after_id"] != list(written[name].identity))):
                     raise _error("Не удалось подтвердить содержимое файла.")
+                self._sync_parent(fd, name)
+            if any(self._read(fd, name) != written[name] for name in changed):
+                raise _error("Файл изменился во время записи.")
+            if journal:
+                os.replace(self.recovery, self.backup)
+            return written
         except Exception:
             failed = False
+            restored = {}
             for name in reversed(changed):
                 try:
                     actual = self._read(fd, name)
-                    if (actual and actual.digest) != (after[name] and after[name].digest):
+                    if (not _same_contents(actual, after[name]) or (name in written and actual != written[name])
+                            or (journal and journal["entries"][name]["after_id"] != list(actual.identity))):
                         raise _error()
                     self._replace(fd, name, actual, before[name])
+                    self._sync_parent(fd, name)
+                    observed = self._read(fd, name)
+                    if not _same_contents(observed, before[name]):
+                        raise _error()
+                    restored[name] = observed
                 except Exception:
                     failed = True
+            record = self.backup if journal or not os.path.lexists(self.recovery) else self.recovery
+            ids = {n: list(v.identity) for n, v in before.items() if v}
+            self._rebind_restored(record, ids, restored)
             if failed:
                 raise _error("Откат неполный. Резервная копия сохранена. Проверьте проект перед новой записью.") from None
             raise
@@ -447,12 +521,25 @@ class Project:
         if not item or item.id != identity:
             raise _error("Предпросмотр устарел.")
         with self._access(write=True) as fd:
+            if os.path.lexists(self.recovery):
+                raise _error("Откатите незавершённую правку перед новой.")
             if any(self._read(fd, name) != expected for name, expected in item.before.items()):
                 raise _error("Файлы изменились после предпросмотра. Правки не применены.")
             data = {n: {"before": original.text if original else None, "mode": original.mode if original else 0,
-                        "after": item.after[n].digest} for n, original in item.before.items()}
-            write_record(self.backup, {"entries": data, "checkout": list(self._checkout), "project": list(self.identity)})
-            self._write(fd, item.before, item.after)
+                        "before_id": list(original.identity) if original else None,
+                        "after": item.after[n].digest, "after_mode": item.after[n].mode}
+                    for n, original in item.before.items()}
+            journal = {"entries": data, "checkout": list(self._checkout), "project": list(self.identity)}
+            write_record(self.recovery, journal)
+            try:
+                self._write(fd, item.before, item.after, journal)
+            except Exception:
+                if all(_same_contents(self._read(fd, name), original) for name, original in item.before.items()):
+                    self.recovery.unlink()
+                else:
+                    self.proposal = None
+                    self.selected.clear()
+                raise
             self.proposal = None
             self.selected.clear()
         return self.refresh()
@@ -461,7 +548,8 @@ class Project:
         if self.proposal:
             raise _error("Сначала завершите просмотр предложенных изменений.")
         with self._access(write=True) as fd:
-            snapshot = read_record(self.backup, 2_000_000)
+            record = self.recovery if os.path.lexists(self.recovery) else self.backup
+            snapshot = read_record(record, 2_000_000)
             if snapshot.get("project") != list(self.identity) or snapshot.get("checkout") != list(self._checkout):
                 raise _error("Копия проекта изменилась.")
             before, after = {}, {}
@@ -469,13 +557,21 @@ class Project:
                 current = self._read(fd, name)
                 previous = entry["before"]
                 if not current or current.digest != entry["after"]:
-                    if (current and current.text) == previous:
+                    if (current is None and previous is None) or (
+                            current and current.text == previous and current.mode == entry["mode"]):
                         continue
                     raise _error("После применения файл был изменён. Автоматический откат остановлен.")
+                if ((record == self.recovery and "after_id" not in entry)
+                        or entry.get("after_id", list(current.identity)) != list(current.identity)
+                        or entry.get("after_mode", current.mode) != current.mode):
+                    raise _error("После применения изменились файл или права доступа. Откат остановлен.")
                 before[name] = current
                 after[name] = File(_clean(previous), entry["mode"]) if previous is not None else None
-            self._write(fd, before, after)
-            self.backup.unlink()
+            restored = self._write(fd, before, after)
+            if record == self.recovery:
+                ids = {n: item.get("before_id") for n, item in snapshot["entries"].items()}
+                self._rebind_restored(self.backup, ids, restored)
+            record.unlink()
             self.selected.clear()
         return self.refresh()
 

@@ -142,14 +142,122 @@ class ProjectTests(TestCase):
         self.project.attach(["sample.py"])
         item = self.project.review([self.change, self.new])
         replace = self.project._replace
-        def fail(fd, name, before, after):
+        def fail(fd, name, before, after, **kwargs):
             if name == "second.py":
                 raise OSError("test")
-            replace(fd, name, before, after)
+            replace(fd, name, before, after, **kwargs)
         with mock.patch.object(self.project, "_replace", side_effect=fail), self.assertRaises(OSError):
             self.project.apply(item["change"])
         self.assertEqual(self.target.read_text(), "x = 2\n")
         self.assertFalse((self.root / "second.py").exists())
+
+    def test_failed_second_edit_does_not_destroy_last_good_undo(self):
+        self.project.attach(["sample.py"])
+        self.project.apply(self.project.review([self.change])["change"])
+        original_backup = self.project.backup.read_bytes()
+        self.project.attach(["sample.py"])
+        next_edit = dict(self.change, before="x = 3", after="x = 4")
+        proposal = self.project.review([self.new, next_edit])
+        replace = self.project._replace
+        def fail(fd, name, before, after, **kwargs):
+            if name == "sample.py":
+                raise OSError("second edit failed")
+            return replace(fd, name, before, after, **kwargs)
+        with mock.patch.object(self.project, "_replace", side_effect=fail), self.assertRaises(OSError):
+            self.project.apply(proposal["change"])
+        self.assertEqual(self.target.read_text(), "x = 3\n")
+        self.assertFalse((self.root / "second.py").exists())
+        self.assertEqual(self.project.backup.read_bytes(), original_backup)
+        self.project.close()
+        self.project.select(str(self.root))
+        self.project.undo()
+        self.assertEqual(self.target.read_text(), "x = 2\n")
+
+    def test_sync_failure_after_rename_restores_all_files(self):
+        self.project.attach(["sample.py"])
+        proposal = self.project.review([self.new, self.change])
+        original = os.fsync
+        failed = False
+        def sync(fd):
+            nonlocal failed
+            if not failed and self.target.read_text() == "x = 3\n":
+                failed = True
+                raise OSError("sync failed")
+            return original(fd)
+        with mock.patch.object(os, "fsync", side_effect=sync), self.assertRaises(OSError):
+            self.project.apply(proposal["change"])
+        self.assertTrue(failed)
+        self.assertEqual(self.target.read_text(), "x = 2\n")
+        self.assertFalse((self.root / "second.py").exists())
+
+    def test_interrupted_write_can_be_recovered_in_a_new_window(self):
+        self.project.attach(["sample.py"])
+        self.project.apply(self.project.review([self.change])["change"])
+        self.project.attach(["sample.py"])
+        next_edit = dict(self.change, before="x = 3", after="x = 4")
+        proposal = self.project.review([next_edit, self.new])
+        with mock.patch.object(self.project, "_sync_parent", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.project.apply(proposal["change"])
+        self.assertEqual(self.target.read_text(), "x = 4\n")
+        self.assertFalse((self.root / "second.py").exists())
+        self.project = desktop.Project(self.store, self.store, self.store / "lease")
+        status = self.project.select(str(self.root))
+        self.assertTrue(status["undo"])
+        self.assertTrue(status["recovery"])
+        with self.assertRaises(CompanionError):
+            self.project.review([self.new])
+        self.project.undo()
+        self.assertEqual(self.target.read_text(), "x = 3\n")
+        self.assertFalse(self.project.status()["recovery"])
+        self.project.undo()
+        self.assertEqual(self.target.read_text(), "x = 2\n")
+
+    def test_no_read_of_unselected_content_during_proposal(self):
+        with mock.patch.object(self.project, "_read", side_effect=AssertionError):
+            for operation in ("create", "replace", "delete"):
+                with self.assertRaises(CompanionError):
+                    self.project.review([dict(self.new, operation=operation, path="sample.py")])
+
+    def test_interruption_before_create_never_authorizes_removing_another_file(self):
+        proposal = self.project.review([self.new])
+        with mock.patch.object(self.project, "_replace", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.project.apply(proposal["change"])
+        later = self.root / "second.py"
+        later.write_text("y = 4\n")
+        later.chmod(0o644)
+        self.project.close()
+        self.project.select(str(self.root))
+        with self.assertRaises(CompanionError):
+            self.project.undo()
+        self.assertEqual(later.read_text(), "y = 4\n")
+        self.assertTrue(self.project.status()["recovery"])
+
+    def test_unicode_alias_and_oversized_new_file_rejected_before_review(self):
+        with self.assertRaises(CompanionError):
+            self.project.review([dict(self.new, path="é.py"), dict(self.new, path="e\u0301.py")])
+        with self.assertRaises(CompanionError):
+            self.project.review([dict(self.new, after="ж" * 60_000)])
+
+    def test_undo_rejects_replaced_file_even_if_content_is_identical(self):
+        self.project.attach(["sample.py"])
+        self.project.apply(self.project.review([self.change, self.new])["change"])
+        update = self.root / "another.py"
+        update.write_text("y = 4\n")
+        update.chmod(0o644)
+        update.replace(self.root / "second.py")
+        with self.assertRaises(CompanionError):
+            self.project.undo()
+        self.assertTrue((self.root / "second.py").exists())
+        self.assertEqual(self.target.read_text(), "x = 3\n")
+
+    def test_undo_rejects_permission_drift(self):
+        self.project.attach(["sample.py"])
+        self.project.apply(self.project.review([self.change])["change"])
+        self.target.chmod(0o600)
+        with self.assertRaises(CompanionError):
+            self.project.undo()
+        self.assertEqual(self.target.read_text(), "x = 3\n")
+        self.assertEqual(self.target.stat().st_mode & 0o777, 0o600)
 
     def test_requires_git_for_writes_and_no_shell_from_model(self):
         (self.root / ".git/HEAD").unlink()

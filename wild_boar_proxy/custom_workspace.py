@@ -250,6 +250,8 @@ class Workspace:
             raise ValueError("Invalid native turn")
         if coding and not self.project.root:
             raise CompanionError("WBP_CUSTOM_PROJECT", "Выберите папку для правок.")
+        if coding and self.project.status().get("recovery"):
+            raise CompanionError("WBP_CUSTOM_PROJECT", "Откройте «Файлы» и откатите незавершённую запись.")
         if coding:
             self._no_draft()
         if data["attachments"] and targets:
@@ -432,4 +434,6 @@ class Workspace:
                 error["chat"] = self.conversations.data()
             except Exception:
                 pass
+        if action in ("apply", "undo") and self.project:
+            error["project"] = self.project.status()
         return {"event": "result", "action": action, **error}
