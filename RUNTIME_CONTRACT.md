@@ -41,13 +41,13 @@
   snapshot surface and must mark live attestation as not run by status
 - the current stable-runtime activation implementation is limited to the
   `launch smoke` seam
-- `launch client --json` may exist as a separate bounded external host-client
+- `launch client --client-path <path> --json` may exist as a separate bounded external host-client
   dispatch owner surface
-- `launch client --json` must not become a new owner of runtime health,
+- `launch client --client-path <path> --json` must not become a new owner of runtime health,
   fallback, or recovery truth
-- `launch client --json` may verify runtime preconditions before dispatch and
+- `launch client --client-path <path> --json` may verify runtime preconditions before dispatch and
   may report that delegated runtime readout honestly
-- `launch client --json` success must remain bounded to explicit OS-level
+- `launch client --client-path <path> --json` success must remain bounded to explicit OS-level
   dispatch truth and must not imply internal host-client session success,
   profile-selection success, or runtime connectivity success by itself
 - generated stable runtime config materialization must not rewrite baseline

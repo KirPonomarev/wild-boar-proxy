@@ -590,7 +590,7 @@ def read_actor_registry_packet(path: Path) -> dict[str, Any]:
         )
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return _invalid_packet("state_file_unreadable_or_invalid_json")
     if not isinstance(document, dict):
         return _invalid_packet("state_document_not_object")
@@ -627,7 +627,7 @@ def read_actor_registry_packet(path: Path) -> dict[str, Any]:
         return _packet(
             status="migration_pending",
             machine_error_code="ACTOR_REGISTRY_MIGRATION_PENDING",
-            human_message="Actor registry is on schema v1; run actors migrate --json.",
+            human_message="Actor registry uses schema v1. Preview with actors migrate --dry-run --json.",
             changed_files=[],
             next_action="actors_migrate",
             extra={
@@ -677,7 +677,7 @@ def run_actor_registry_migrate(
         )
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return _invalid_packet("state_file_unreadable_or_invalid_json")
     if not isinstance(document, dict):
         return _invalid_packet("state_document_not_object")
@@ -733,8 +733,6 @@ def run_actor_registry_migrate(
                 "invalid_reasons": validation["reasons"],
             },
         )
-    backup_dir = _migration_backup_dir(path.parent)
-    backup_dir.mkdir(parents=True, exist_ok=True)
     if dry_run:
         return _packet(
             status="ok",
@@ -764,7 +762,8 @@ def run_actor_registry_migrate(
             path,
             target_schema_version=ACTOR_REGISTRY_SCHEMA_VERSION,
             migrations=(_migration_step_v1_to_v2(route_records),),
-            backup_dir=backup_dir,
+            # The atomic state writer creates its parent only on apply.
+            backup_dir=_migration_backup_dir(path.parent),
         )
     except state_migration.StateMigrationError as exc:
         return _packet(

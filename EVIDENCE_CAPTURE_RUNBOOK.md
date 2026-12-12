@@ -146,7 +146,7 @@ mode set managed --json
 stable repair --apply --json
 stable target switch --apply --json
 sync --json
-launch client --json
+launch client --client-path <path> --json
 launch smoke --json
 accounts onboard --json
 accounts promote <id> --json

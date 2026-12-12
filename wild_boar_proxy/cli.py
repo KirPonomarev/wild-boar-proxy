@@ -2243,6 +2243,13 @@ def command_effect_from_args(args: argparse.Namespace) -> str | None:
     command = getattr(args, "command", None)
     if command in {"status", "invariant-check"}:
         return EFFECT_READ
+    if command == "actors":
+        if getattr(args, "actors_command", None) == "list":
+            return EFFECT_READ
+        if getattr(args, "actors_command", None) == "migrate":
+            return EFFECT_READ if getattr(args, "dry_run", False) else EFFECT_MUTATE
+    if command == "dispatch" and getattr(args, "dispatch_command", None) == "resolve":
+        return EFFECT_READ
     if command == "sync":
         return EFFECT_MUTATE
     if command == "token":
@@ -2581,16 +2588,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "actors" and args.actors_command == "list":
             from .actor_registry import read_actor_registry_packet
 
-            return emit_json(read_actor_registry_packet(paths.managed_dir / "custom-agent-bindings.json"))
+            packet = read_actor_registry_packet(paths.managed_dir / "custom-agent-bindings.json")
+            return emit_json({**packet, "effect": command_effect})
         if args.command == "actors" and args.actors_command == "migrate":
             from .actor_registry import run_actor_registry_migrate
 
-            return emit_json(
-                run_actor_registry_migrate(
-                    paths.managed_dir / "custom-agent-bindings.json",
-                    dry_run=args.dry_run,
-                )
+            packet = run_actor_registry_migrate(
+                paths.managed_dir / "custom-agent-bindings.json",
+                dry_run=args.dry_run,
             )
+            return emit_json({**packet, "effect": command_effect})
         if args.command == "dispatch" and args.dispatch_command == "resolve":
             from .actor_dispatcher import DispatchResolutionError, resolve_alias_dispatch
 
@@ -2605,7 +2612,7 @@ def main(argv: list[str] | None = None) -> int:
                 if isinstance(candidate, dict):
                     if candidate.get("schema_version") == 2:
                         registry_document = candidate
-                    elif isinstance(candidate.get("agent_bindings"), list):
+                    elif candidate.get("schema_version") == 1 and isinstance(candidate.get("agent_bindings"), list):
                         legacy_bindings = candidate["agent_bindings"]
             try:
                 plan = resolve_alias_dispatch(
@@ -2613,10 +2620,12 @@ def main(argv: list[str] | None = None) -> int:
                     registry_document=registry_document,
                     legacy_bindings=legacy_bindings,
                 )
-                return emit_json(plan)
+                return emit_json({**plan, "effect": command_effect,
+                                  "human_message": "Адресат определён. Запрос не отправлен."})
             except DispatchResolutionError as exc:
                 return emit_json(
                     {
+                        "effect": command_effect,
                         "status": "error",
                         "exit_code": 1,
                         "human_message": str(exc),

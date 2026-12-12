@@ -425,8 +425,10 @@ in validation.
 Migration rule:
 
 - schema v1 (legacy `agent_bindings` document) migrates to v2 through the
-  explicit `actors migrate --json` owner surface using the snapshot/stage/
+  explicit `actors migrate --apply --json` owner surface using the snapshot/stage/
   verify/switch/rollback transaction model
+- `actors migrate --dry-run --json` validates the migration without creating
+  the backup directory or changing the registry
 - backups are written to `<managed_dir>/actor-registry-backups/` before the
   switch; rollback restores the backup file
 - migration never touches credentials or auth material
@@ -457,7 +459,7 @@ hardcoded agent ids.
   stable-runtime consumer activation path
 - `custom-agent-bindings.json` (actor registry, schema v2) may be mutated only
   by the serialized agent-bindings write path or the explicit
-  `actors migrate --json` owner surface
+  `actors migrate --apply --json` owner surface
 
 Every mutating path must declare which of these surfaces it writes before the
 write begins.

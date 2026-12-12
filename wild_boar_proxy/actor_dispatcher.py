@@ -139,10 +139,16 @@ def _legacy_binding_for_alias(
     alias: str,
 ) -> dict[str, Any]:
     key = str(alias).strip().casefold()
+    matches = []
     for binding in legacy_bindings:
-        if key in {str(a).strip().casefold() for a in (binding.get("aliases") or [])}:
-            return dict(binding)
-    return {}
+        names = binding.get("aliases") if isinstance(binding, dict) else None
+        if not isinstance(names, list) or not names or not all(isinstance(a, str) and a.strip() for a in names):
+            raise DispatchResolutionError("ACTOR_REGISTRY_INVALID", "invalid legacy participant names")
+        if key in {a.strip().casefold() for a in names}:
+            matches.append(binding)
+    if len(matches) > 1:
+        raise DispatchResolutionError("ALIAS_AMBIGUOUS", "multiple participants share this name")
+    return dict(matches[0]) if matches else {}
 
 
 def resolve_alias_dispatch(

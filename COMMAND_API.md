@@ -22,7 +22,7 @@ All operator commands must support `--json`.
 - `actors migrate --apply --json`
 - `dispatch resolve <alias> --json`
 - `sync --json`
-- `launch client --json`
+- `launch client --client-path <path> --json`
 - `healthcheck --json`
 - `healthcheck --repair --json`
 - `rollback --latest --dry-run --json`
@@ -705,6 +705,9 @@ Current `read` surfaces:
 
 - `invariant-check --json`
 - `status --json`
+- `actors list --json`
+- `actors migrate --dry-run --json`
+- `dispatch resolve <alias> --json`
 - `mode get --json`
 - `rollback --latest --dry-run --json`
 - `accounts list --json`
@@ -1269,6 +1272,7 @@ Readiness results:
   `cross_provider_fallback=false`, and `legacy_projection_used` when the
   legacy v1 bindings projection was used
 - `ALIAS_UNKNOWN` when the alias is not bound (fail closed)
+- `ALIAS_AMBIGUOUS` when multiple legacy participants have the same alias
 - `ACTOR_REGISTRY_INVALID` / `ACTOR_REGISTRY_UNAVAILABLE` when the canonical
   registry cannot be used
 - `BINDING_UNRESOLVED` / `ACTOR_UNRESOLVED` / `ASSIGNMENT_UNRESOLVED` on
@@ -1374,7 +1378,7 @@ Successful route validation/check packets should expose:
 
 ## Additional launch-client owner surface
 
-`launch client --json` is the owner surface for bounded external host-client
+`launch client --client-path <path> --json` is the owner surface for bounded external host-client
 dispatch truth.
 
 Launch success must not be inferred from OS invocation alone as end-to-end
@@ -1388,7 +1392,7 @@ Successful owner packets must prove, machine-readably:
 - bounded dispatch observation at the OS invocation layer only
 - no stronger claim than dispatch truth
 
-`launch client --json` may expose a nested `client_launch_result` surface.
+`launch client --client-path <path> --json` may expose a nested `client_launch_result` surface.
 Preferred fields include:
 
 - `status`
@@ -1417,7 +1421,7 @@ Canonical launch-client outcomes include:
 - `dispatch_failed`
 - `unsupported_launch_shape`
 
-`launch client --json` remains separate from:
+`launch client --client-path <path> --json` remains separate from:
 
 - runtime health ownership in `healthcheck --json`
 - read-only runtime snapshot readout in `status --json`
