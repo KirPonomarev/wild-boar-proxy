@@ -110,12 +110,14 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-The macOS workflow release 0.4.6 opens Wild Boar Proxy from Applications.
-WBP checks local configuration, manages connections and launches the separate
-native **Codex Custom** workspace. Keep the existing private deployment for
-this local build. Its account files and keys are excluded from the package.
+The macOS workflow release 0.4.7 opens the Wild Boar Proxy panel from
+Applications. **Открыть Codex Custom** launches the separate native workspace
+with the profile and participants shown on **Старт**. The regular ChatGPT
+desktop stays untouched. Keep the existing private deployment for this local
+build. Its account files and keys are excluded from the package.
 
-1. In **Старт**, press **Проверить статус**. This checks local readiness.
+1. In **Старт**, **Проверить статус** refreshes the team and checks local
+   readiness. Each active participant appears next to their role.
    **Загрузить модели** in **Профили и провайдеры → Провайдеры** checks
    provider access. Only a completed live response confirms delivery.
 2. Select **Codex + API**, **Только Codex** or **Только API**. When CLI
@@ -253,7 +255,7 @@ text files. **Откатить правку** restores the last applied change i
 files still match. If writing was interrupted, recovery takes precedence
 over a new edit. The model has no direct shell or project write access.
 
-**Основной Codex → Проверить откат без запуска** exercises temporary routing
+**Диагностика → Основной Codex → Проверить откат без запуска** exercises temporary routing
 on synthetic files, including conflicting providers, malformed TOML,
 concurrent edits and link substitution. This is an offline rehearsal only.
 It grants no access to the regular account or permission to launch it.
@@ -278,9 +280,9 @@ the running panel for the same deployment. For package smoke
 verification, the executable accepts `--smoke-web-shell-json` and uses an
 isolated temporary deployment.
 
-To roll back the local 0.4.6 build, finish any active work, close Custom,
-stop only the WBP panel and restore the saved WBP bundle from before the
-update in Applications. Reopen WBP. Leave the deployment, account bindings,
+To roll back the local 0.4.7 build, finish any active work, close Custom,
+stop only the WBP panel and restore the saved 0.4.6 WBP bundle in
+Applications. Reopen WBP. Leave the deployment, account bindings,
 API credentials, conversations and undo records in place. Older versions
 may not display newer profiles, rosters or history. Keep a copy of the
 current app to return to this version.
