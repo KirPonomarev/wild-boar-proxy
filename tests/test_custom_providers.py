@@ -86,6 +86,21 @@ class ProviderTests(TestCase):
                          "WBP_CHAT_REGISTRY_CHANGED")
         self.network.assert_called_once()
 
+    def test_chat_errors_are_actionable_scoped_and_do_not_leak_the_provider_body(self):
+        self.allow("deepseek")
+        self.providers.save([slot()], 0)
+        document = self.providers.registry()
+        for status, expected in [(401, "ключ"), (404, "Модель"), (408, "время"), (429, "лимит"), (502, "сеть")]:
+            with self.subTest(http=status):
+                self.network.reset_mock()
+                self.network.return_value = SimpleNamespace(status_code=status, payload={"error": "private-payload"})
+                failed = control.run_chat_turn(self.state, document, "DIP", "text", "")
+                self.assertEqual(failed["status"], "blocked")
+                self.assertIn(expected, failed["human_message"])
+                self.assertNotIn("private-payload", json.dumps(failed))
+                self.assertNotIn("output_text", failed)
+                self.network.assert_called_once()
+
     def test_disabled_target_stays_blocked_after_customization_and_reopen(self):
         from wild_boar_proxy.web_design_live_server import build_workflow_health_snapshot
         external = providers.PROVIDERS["deepseek"]
@@ -191,21 +206,58 @@ class ProviderTests(TestCase):
         self.allow("deepseek")
         for rev, name in enumerate(("kimi", "qwen")):
             ready = {"status": "ok", "provider_id": name, "tool_id": name + "-cli", "auth_present": True,
-                     "production_admission_revalidated": True, "manifest_sha256": "unit", "secret_value_exposed": False,
+                     "production_admission_revalidated": True, "manifest_sha256": "a"*64, "secret_value_exposed": False,
                      "repo_write_policy": "denied", "resume_supported": False}
             facade.session.return_value = ready
             self.providers.save([slot(), command(name, "Check")], rev)
             parsed = {"records": [{"role": "assistant", "content": "result"}],
                       "document": [{"type": "result", "subtype": "success", "is_error": False, "result": "result"}]}
             facade.run_prompt.return_value = {**ready, "provider_network_allowed": True,
-                                              "binary_sha256": "unit", "parsed_output": parsed}
+                                              "binary_sha256": "b"*64, "parsed_output": parsed}
             doc = self.providers.registry()
             result = control.run_chat_turn(self.state, doc, "Check", "question", "validate")
             self.assertEqual(result.get("output_text"), "result")
             self.assertEqual(facade.run_prompt.call_args.args[0], name + "-cli")
-            facade.run_prompt.return_value["provider_id"] = "other"
-            self.assertEqual(control.run_chat_turn(self.state, doc, "Check", "question", "")["status"], "blocked")
+            for drift in ({"provider_id": "other"}, {"manifest_sha256": "c"*64}, {"binary_sha256": "partial"}):
+                with mock.patch.dict(facade.run_prompt.return_value, drift):
+                    self.assertEqual(control.run_chat_turn(self.state, doc, "Check", "question", "")["status"], "blocked")
             self.network.assert_not_called()
         facade.session.return_value = {"status": "blocked"}
         with self.assertRaises(CompanionError):
             self.providers.save([command("kimi", "K")], 2)
+
+    def test_api_cli_and_two_cli_are_ready_only_for_native_dispatch(self):
+        from wild_boar_proxy.web_design_live_server import build_workflow_health_snapshot
+        facade = mock.Mock()
+        self.enterContext(mock.patch.object(self.providers, "_facade", return_value=facade))
+        def proof(key):
+            return {"status": "ok", "provider_id": key, "tool_id": key + "-cli", "auth_present": True,
+                    "production_admission_revalidated": True, "manifest_sha256": "a"*64, "secret_value_exposed": False,
+                    "repo_write_policy": "denied", "resume_supported": False}
+        facade.session.side_effect = proof
+        def run(tool, prompt):
+            key = tool.removesuffix("-cli")
+            parsed = {"records": [{"role": "assistant", "content": "first"}],
+                      "document": [{"type": "result", "subtype": "success", "is_error": False, "result": "second"}]}
+            return {**proof(key), "provider_network_allowed": True, "binary_sha256": "b"*64, "parsed_output": parsed}
+        facade.run_prompt.side_effect = run
+        self.allow("deepseek")
+        for revision, first in enumerate([slot(), command("kimi", "Author")]):
+            self.providers.save([first, command("qwen", "Check")], revision)
+            summary = build_workflow_health_snapshot(self.state, mock.Mock(side_effect=AssertionError))
+            self.assertTrue(summary["workflow_health"]["live_configuration_ready"])
+            self.assertEqual(summary["runtime"]["effective_mode"], "API + CLI · Live" if not revision else "CLI · Live")
+            status = control.handle_admitted_workflow_request(state=self.state, method="GET", path="/api/workflow/status")
+            self.assertEqual(len(status["actor_slots"]), 1 - revision)
+        bot = WorkflowCompanion(self.root / "unused", "Separate", "0" * 64, {})
+        self.addCleanup(bot.close)
+        opened = bot.open_chat(self.state, "api_only")
+        self.assertEqual([a["transport"] for a in opened["actors"]], ["cli", "cli"])
+        for alias, text in [("Author", "first"), ("Check", "second")]:
+            response = bot.message(self.state, opened["session"], alias, "question", "role")
+            self.assertEqual(response.get("output_text"), text)
+        facade.session.side_effect = lambda key: {**proof(key), "auth_present": key != "qwen"}
+        self.assertFalse(build_workflow_health_snapshot(self.state, mock.Mock())["workflow_health"]["live_configuration_ready"])
+        self.assertEqual(bot.message(self.state, opened["session"], "Check", "question", "")["status"], "blocked")
+        self.assertEqual(facade.run_prompt.call_count, 2)
+        self.network.assert_not_called()

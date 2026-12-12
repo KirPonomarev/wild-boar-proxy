@@ -590,6 +590,17 @@ def chat_actors(document: Mapping[str, Any]) -> list[dict[str, Any]]:
     return sorted(roster, key=lambda a: not a["primary"])
 
 
+_CHAT_FAILURES = {
+    "invalid_credential": "Провайдер отклонил доступ. Проверьте ключ и регион в настройках.",
+    "model_not_available": "Модель недоступна. Обновите список в разделе «Провайдеры».",
+    "quota_exhausted": "Достигнут лимит запросов. Проверьте квоту и баланс провайдера.",
+    "timeout": "Нет ответа в отведённое время. Провайдер мог получить запрос.",
+    "network_failed": "Связь с провайдером прервалась. Проверьте сеть и доступность сервиса.",
+    "invalid_upstream_response": "Ответ провайдера не распознан. Проверьте модель и режим рассуждения.",
+    "ambiguous_delivery": "Доставка не подтверждена. Провайдер мог получить запрос.",
+}
+
+
 def run_chat_turn(
     state: WorkflowControlState, registry: Mapping[str, Any], alias: str, text: str, role: str,
 ) -> dict[str, Any]:
@@ -620,6 +631,14 @@ def run_chat_turn(
             or not ref or receipt.get("binding_id") != ref["binding_id"]
             or not isinstance(receipt.get("output_text"), str) or not receipt["output_text"].strip()):
         code = packet.get("machine_error_code")
+        # Never pass provider response bodies, request details or untrusted error strings to the window.
+        reason = receipt.get("machine_error_code")
+        if (packet.get("status") != "ok" and receipt.get("status") != "ok"
+                and provider and receipt.get("provider") == provider and ref
+                and receipt.get("binding_id") == ref["binding_id"]
+                and isinstance(reason, str) and reason in _CHAT_FAILURES):
+            return {"status": "blocked", "machine_error_code": reason,
+                    "human_message": f"{alias}. {_CHAT_FAILURES[reason]} Автоповтора нет."}
         return {"status": "blocked", "machine_error_code": code if code and code != "OK" else "WBP_CHAT_UNPROVEN",
                 "human_message": "Нет подтверждённого ответа API. Проверьте маршрут и ключ в API-подключениях."}
     return {"status": "ok", "machine_error_code": "OK", "output_text": receipt["output_text"],

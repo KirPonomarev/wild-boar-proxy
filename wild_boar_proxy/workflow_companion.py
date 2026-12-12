@@ -634,7 +634,7 @@ class WorkflowCompanion:
     def _coordinate(self, text: str, run: _Delegation) -> dict[str, Any]:
         from .custom_local import check_text
         from .custom_project import CHANGE_SCHEMA, CODE_INSTRUCTIONS
-        from .web_workflow_control import run_chat_turn
+        from .web_workflow_control import _CHAT_FAILURES, run_chat_turn
 
         previous = self._thread
         schema = deepcopy(_DIP_REQUEST_SCHEMA)
@@ -684,6 +684,8 @@ class WorkflowCompanion:
             if (result.get("status") != "ok" or result.get("provider") != roster[alias]
                     or result.get("live_provider_proven") is not True or not identity or identity in seen):
                 code = result.get("machine_error_code")
+                if isinstance(code, str) and code in _CHAT_FAILURES:
+                    raise CompanionError(code, f"{alias}. {_CHAT_FAILURES[code]} Остальные шаги остановлены.")
                 raise CompanionError(code if code and code != "OK" else "WBP_CUSTOM_UNPROVEN",
                                      f"Нет подтверждённого ответа {alias}. Остальные шаги остановлены.")
             seen.add(identity)

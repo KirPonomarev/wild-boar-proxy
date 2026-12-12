@@ -7926,15 +7926,22 @@ def build_workflow_health_snapshot(
                     "cli_unavailable": f"Для {alias} не подтверждены установка CLI и отдельный вход.",
                 }.get(item["state"], f"Проверьте подключение {alias}."))
     if not route_ids or (not desktop and workflow["workflow_execution_ready"] is not True):
-        problems.append("В реестре нет готовых API-агентов или недоступен исполнитель.")
+        problems.append("Выберите участников в настройках Codex Custom." if desktop else
+                        "В реестре нет готовых API-агентов или недоступен исполнитель.")
+    if desktop and workflow["registry"]["status"] != "ok":
+        problems.append("Реестр участников недоступен. Проверьте настройки Codex Custom.")
 
     code = "WBP_WORKFLOW_SETUP_INCOMPLETE" if problems else "OK"
     visual_state = "degraded" if problems else "healthy"
     live_admitted = (state.live_dispatch_authorized if desktop else
                      web_workflow_control.DISPATCH_MODE_LIVE in workflow["dispatch_modes_admitted"])
-    mode = "API · Live" if live_admitted else "API · контролируемый"
+    transports = {item["transport"] for item in connections} if desktop else {"api"}
+    label = "API + CLI" if transports == {"api", "cli"} else "CLI" if transports == {"cli"} else "API"
+    mode = label + (" · Live" if live_admitted else " · контролируемый")
     if problems:
         message = " ".join(problems)
+    elif live_admitted and "cli" in transports:
+        message = "Локальные подключения проверены. Отправьте сообщение в Codex Custom для проверки ответа."
     elif live_admitted:
         message = "Локальная настройка проверена. Ответ провайдера проверяется запуском в режиме Live."
     else:
@@ -19503,7 +19510,7 @@ def build_handler(
                         if snapshot.get("workflow_health", {}).get("live_configuration_ready") is not True:
                             self._send_json({
                                 "status": "blocked", "machine_error_code": "WBP_CHAT_API_UNAVAILABLE",
-                                "human_message": "API недоступен. Проверьте маршрут и ключ или выберите «Только Codex».",
+                                "human_message": "Проверьте подключения участников или выберите «Только Codex».",
                             })
                             return
                     self._send_json(native_client.launch(payload["mode"], payload["roles"]))

@@ -321,7 +321,8 @@ class DesktopProviders(ApiTransportAdapter):
         return (packet.get("status") == "ok" and packet.get("auth_present") is True
                 and packet.get("tool_id") == _FACADE_TOOLS[provider] and packet.get("provider_id") == provider
                 and packet.get("secret_value_exposed") is False and packet.get("repo_write_policy") == "denied"
-                and packet.get("production_admission_revalidated") is True and bool(packet.get("manifest_sha256"))
+                and packet.get("production_admission_revalidated") is True
+                and bool(re.fullmatch(r"[a-f0-9]{64}", str(packet.get("manifest_sha256", ""))))
                 and packet.get("resume_supported") is False)
 
     def cli_ready(self, provider: str) -> bool:
@@ -344,8 +345,7 @@ class DesktopProviders(ApiTransportAdapter):
         if lock.get("status") != "ok":
             return _blocked("WBP_CUSTOM_BUSY", "Исполнитель занят.")
         try:
-            if (state.registry_document() != document or self.registry() != document
-                    or not self.cli_ready(key) or len(request) > 16_384):
+            if (state.registry_document() != document or self.registry() != document or len(request) > 16_384):
                 return failure
             ref = registry.resolve_binding_reference(document, alias=actor["alias"])
             matches = [a for a in document["actors"] if a["actor_id"] == ref.get("actor_id")
@@ -355,8 +355,12 @@ class DesktopProviders(ApiTransportAdapter):
             facade = self._facade()
             if facade is None:
                 return failure
+            admitted = facade.session(key)
+            if not self._proved_cli(admitted, key):
+                return failure
             result = facade.run_prompt(_FACADE_TOOLS[key], request)
-            if (not self._proved_cli(result, key) or not result.get("binary_sha256")
+            if (not self._proved_cli(result, key) or result["manifest_sha256"] != admitted["manifest_sha256"]
+                    or not re.fullmatch(r"[a-f0-9]{64}", str(result.get("binary_sha256", "")))
                     or result.get("provider_network_allowed") is not True):
                 return failure
             parsed = result.get("parsed_output") or {}
@@ -388,6 +392,7 @@ class DesktopProviders(ApiTransportAdapter):
                          "configured" if self.has_key(key) else "key_missing")
                 ready = state == "configured"
             output.append({"alias": slot["alias"], "provider": key, "transport": slot["transport"],
+                           "revision": doc["registry_revision"],
                            "model": check_text(slot["model"], 144) if not cli else "CLI",
                            "ready": ready, "state": state})
         return output
