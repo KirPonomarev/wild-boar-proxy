@@ -192,14 +192,19 @@ class NativeClient:
                                     "Профиль или участники изменились. Проверьте роли и нажмите «Открыть» ещё раз.")
                 expected = binding, registry
             if self.process is not None:
+                active = self.configuration
                 if self.workspace is not None and self.workspace.mode != "settings":
-                    self.workspace.require_profile()
+                    selected, _ = self.workspace.require_profile()
+                    if expected and selected != expected[0]:
+                        return _blocked("WBP_CUSTOM_PROFILE_CHANGED", "Проверьте выбранный профиль и откройте окно заново.")
                     if expected and self.workspace.registry != expected[1]:
                         return _blocked("WBP_CUSTOM_OPEN", "Состав команды изменился. Закройте Custom и откройте заново.")
+                    # The operator may have applied a new roster in this window.
+                    active = (self.workspace.mode, self.workspace.choices)
                 if mode == "settings" and self.workspace and self.process.poll() is None:
                     self._emit(self.process, {"event": "settings"})
                     return {**self.window, "reused": True}
-                if self.process.poll() is not None or self.configuration != (mode, choices):
+                if self.process.poll() is not None or active != (mode, choices):
                     return _blocked("WBP_CUSTOM_OPEN", "Закройте текущее окно Codex Custom перед сменой настроек.")
                 self._emit(self.process, {"event": "focus"})
                 return {**self.window, "reused": True}

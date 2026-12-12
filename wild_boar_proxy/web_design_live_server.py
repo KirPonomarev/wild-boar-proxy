@@ -17416,6 +17416,9 @@ def build_handler(
         else "missing"
     )
     handler_web_token_state = web_token_state or create_in_memory_web_token()
+    # Public page generation only. It has no relation to the web credentials
+    # and is never sufficient to authorize a command.
+    panel_instance = uuid.uuid4().hex if workflow_companion is not None else ""
     handler_post_rate_limiter = post_rate_limiter or WebPostRateLimiter(
         limit_per_second=post_rate_limit_per_second
     )
@@ -18744,6 +18747,7 @@ def build_handler(
                     "status": "ok",
                     "source": "ui_action_metadata",
                     "action_phase": "workflow_only" if workflow_companion is None else COMPANION_PHASE,
+                    **({"panel_instance": panel_instance} if panel_instance else {}),
                     **({"workflow_companion": {
                         **(native_client.desktop_metadata() if desktop_providers else {
                             "label": native_client.label(),
@@ -21875,6 +21879,8 @@ def build_handler(
                 f'<meta name="{WEB_CSRF_META_NAME}" '
                 f'content="{html.escape(handler_web_token_state.csrf_token, quote=True)}">'
             )
+            if panel_instance:
+                tags += f'<meta name="wbp-panel-instance" content="{panel_instance}">'
             return text.replace(marker, f"{tags}{marker}", 1).encode("utf-8")
 
         def _send_owner_login_sandbox_page(self, raw_query: str) -> None:

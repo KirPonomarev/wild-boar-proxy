@@ -173,17 +173,31 @@ class Conversations:
             # A failed/cancelled submission is visible locally but is not a
             # completed exchange. Never silently send it with a later turn.
             answered = False
+            completed_team = None
             for row in reversed(current["entries"]):
                 if row["kind"] == ledger.ENTRY_REDACTED_SUMMARY:
                     continue
-                if (row.get("delivery") or {}).get("accepted") is False:
+                delivery = row.get("delivery") or {}
+                if delivery.get("accepted") is False:
                     # Preserve the visible rejection, but never silently forward it.
                     continue
                 if row["kind"] == ledger.ENTRY_USER_VISIBLE:
                     include, answered = answered, False
+                    completed_team = None
                     if not include:
                         continue
                 else:
+                    # Traverse backwards so even a fork cut after the last paid
+                    # answer needs the matching final review before sharing it.
+                    operation = delivery.get("operation")
+                    if operation in ("review", "proposal", "brief", "handoff"):
+                        team = (delivery["run"], delivery["total"])
+                        if operation in ("review", "proposal"):
+                            if delivery["step"] != delivery["total"]:
+                                continue
+                            completed_team = team
+                        elif team != completed_team:
+                            continue
                     answered = True
                 if policy == "continue" and (row["actor_id"] != binding or row["binding_revision"] != binding_revision):
                     continue

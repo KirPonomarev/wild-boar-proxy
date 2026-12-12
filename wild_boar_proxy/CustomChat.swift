@@ -31,6 +31,42 @@ struct NativeModel {
     }
 }
 
+// Recovery is scoped to the existing conversation in this window. A fresh
+// login always takes its own model catalogue, including its default.
+struct ChatRecovery {
+    let sameTeam: Bool
+    let modelIndex: Int?
+    let effortIndex: Int?
+
+    init?(action: String, previous: Packet, thread: String, updated: Packet, model: String, effort: String) {
+        guard ["reconnect", "saveSlots", "resetSlots"].contains(action),
+              !thread.isEmpty, updated.p("chat").s("thread") == thread else { return nil }
+        let revision = previous.s("teamRevision")
+        sameTeam = !revision.isEmpty && revision == updated.s("teamRevision")
+            && previous.b("delegate") == updated.b("delegate")
+        let models = updated.rows("models").map(NativeModel.init)
+        if !model.isEmpty, let i = models.firstIndex(where: { $0.id == model }),
+           let j = models[i].efforts.firstIndex(of: effort) {
+            modelIndex = i
+            effortIndex = j
+        } else {
+            modelIndex = nil
+            effortIndex = nil
+        }
+    }
+}
+
+struct ComposerDraft {
+    let text: String
+    let revision: String
+    let tab: Int?
+
+    func selection(revision current: String, count: Int) -> Int? {
+        guard !current.isEmpty, current == revision, let tab, (0..<count).contains(tab) else { return nil }
+        return tab
+    }
+}
+
 // Resolve the preview and submission with the same roster, selected model and tab.
 // A rejected name must never fall back to the currently selected paid participant.
 struct ChatRoute {
@@ -145,7 +181,8 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
     let threadList = NSScrollView(), threadItems = Surface()
     let noThreads = wrap("Здесь появятся чаты за последние 7 дней.", 12)
     var archiveMode = false
-    var drafts: [String: String] = [:]
+    var drafts: [String: ComposerDraft] = [:]
+    private var needsRecipient = false
     let title = label("Новый чат", 19, .semibold, .labelColor)
     let rename = Click("", "rename", symbol: "pencil", flat: true)
     let archive = Click("", "archive", symbol: "archivebox", flat: true)
@@ -340,6 +377,29 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func restore(_ previous: Chat, _ recovery: ChatRecovery) {
+        drafts = previous.drafts
+        input.string = previous.input.string
+        if recovery.sameTeam && tabs.indices.contains(previous.selected) {
+            selected = previous.selected
+            needsRecipient = previous.needsRecipient
+            choices = previous.choices
+            customText = previous.customText
+            visibleRole = ""
+        } else {
+            // A saved alias can now address a different provider. Keep the
+            // draft locally, without reusing a tab or any unsent private role.
+            needsRecipient = !input.string.clean.isEmpty
+        }
+        if primary {
+            model.selectItem(at: recovery.modelIndex ?? -1)
+            refresh()
+            if let index = recovery.effortIndex { effort.selectItem(at: index) }
+        }
+        // History permission and edit mode are deliberately not restored.
+        refresh()
+    }
+
     override func layout() {
         super.layout()
         let w = bounds.width, h = bounds.height
@@ -454,15 +514,21 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         needsLayout = true
     }
 
+    func rememberDraft() {
+        let key = data.s("thread")
+        drafts[key] = input.string.isEmpty ? nil : ComposerDraft(
+            text: input.string, revision: app.setup.s("teamRevision"), tab: needsRecipient ? nil : selected)
+    }
     func openThread(_ id: String) {
         guard !app.busyNow else { return }
-        drafts[data.s("thread")] = input.string
+        rememberDraft()
         app.request(["action": "openThread", "id": id])
     }
     func branch() {
         let selection = history.selectedRange()
         let rows = data.rows("messages")
         guard !rows.isEmpty else { return }
+        rememberDraft()
         let i = selection.length > 0 ? activeRows.firstIndex(where: { NSLocationInRange(selection.location, $0) }) : nil
         let row = rows[i ?? (rows.count - 1)]
         app.request(["action": "fork", "thread": data.s("thread"), "revision": data.n("revision"), "id": row.s("id")])
@@ -539,6 +605,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
     func choose(_ index: Int) {
         guard !app.busyNow else { return }
         if selected != index && policy.indexOfSelectedItem == 2 { policy.selectItem(at: 0) }
+        needsRecipient = false
         selected = index
         refresh()
         window?.makeFirstResponder(input)
@@ -559,6 +626,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         namedOrder = route.namedOrder
         body = route.body
         warning = hasModel ? route.warning : "Выберите подтверждённую модель для этого профиля."
+        if needsRecipient && warning.isEmpty { warning = "Команда изменилась. Выберите вкладку получателя для черновика." }
         let order = targets.isEmpty ? [] : [current.s("alias")] + targets
         if order != roleOrder {
             roleOrder = order
@@ -846,9 +914,12 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         if let latest = reply["chat"] as? Packet {
             if latest.s("thread") != data.s("thread") {
                 input.undoManager?.removeAllActions()
-                input.string = drafts[latest.s("thread")] ?? ""
+                let draft = drafts.removeValue(forKey: latest.s("thread"))
+                input.string = draft?.text ?? ""
                 policy.selectItem(at: 0)
-                selected = 0
+                let tab = draft?.selection(revision: app.setup.s("teamRevision"), count: tabs.count)
+                needsRecipient = draft != nil && tab == nil
+                selected = tab ?? 0
                 code.state = .off
             }
             data = latest
@@ -858,6 +929,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         if let list = reply["sequences"] as? Packet { saved = list }
         if action == "send" && success {
             input.string = ""
+            drafts[data.s("thread")] = nil
             input.undoManager?.removeAllActions()
             if !project.s("change").isEmpty { code.state = .off }
         }

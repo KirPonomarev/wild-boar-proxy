@@ -292,8 +292,14 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
             } else if let updated = data["setup"] as? Packet {
                 window.makeFirstResponder(nil)
                 window.undoManager?.removeAllActions()
+                let previous = chat
+                let recovery = previous.flatMap {
+                    ChatRecovery(action: data.s("action"), previous: setup, thread: $0.data.s("thread"),
+                                 updated: updated, model: $0.selectedModel.id, effort: $0.effortName)
+                }
                 setup = updated
                 chat = Chat(self, updated)
+                if let previous, let recovery { chat.restore(previous, recovery) }
                 if settings == nil { display(chat) }
             }
             if settings != nil { settings?.receive(data) }

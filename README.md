@@ -110,7 +110,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-The macOS workflow release 0.5.0 opens the Wild Boar Proxy panel from
+The macOS workflow release 0.5.1 opens the Wild Boar Proxy panel from
 Applications. **Открыть Codex Custom** launches the separate native workspace
 with the profile and participants shown on **Старт**. The regular ChatGPT
 desktop stays untouched. Keep the existing private deployment for this local
@@ -120,6 +120,9 @@ build. Its account files and keys are excluded from the package.
    readiness. Each active participant appears next to their role.
    **Загрузить модели** in **Профили и провайдеры → Провайдеры** checks
    provider access. Only a completed live response confirms delivery.
+   If WBP restarts while the page is open, click **Перезагрузить панель**
+   and confirm the profile and roles again. A stale page cannot replay the
+   previous launch. Reload pages from older builds with **⌘R**.
 2. Select **Codex + API**, **Только Codex** or **Только API**. When CLI
    participants are configured, the menu refers to agents. Select a role
    for each participant, then press **Открыть Codex Custom**. Repeating
@@ -130,6 +133,10 @@ build. Its account files and keys are excluded from the package.
    or address one by name, e.g.
    `DIP: Ответь ровно pong`. Check the recipient and fee indication.
    Enter sends and Shift + Enter inserts a line break.
+   **Переподключить** keeps the draft, tab, roles, model and reasoning
+   level for the same team in the same window. If a model or effort is
+   no longer offered, select a model again. After replacing a connection,
+   select a recipient for any pending draft. Switching accounts clears drafts.
 4. To delegate with the default team, choose **Оркестратор** for Codex
    and **Разработчик** or **Ревьюер** for DIP. Select their joint tab or
    start with “Codex, забрифуй DIP”. The button shows **Поручить DIP**.
@@ -216,7 +223,10 @@ The conversation is shared on screen. **Только запрос** starts with 
 earlier messages. **Мой диалог** includes visible exchanges for the same
 participant and binding. **Общий тред** authorizes up to 24 earlier visible
 messages for one submission. History uses complete messages within 24,000
-characters and the remaining input space. If the latest matching answer
+characters and the remaining input space. An interrupted handoff remains
+visible locally. Its question, briefs and intermediate replies are omitted
+from automatic history until a matching final review exists. This also
+applies to a branch ending before that review. If the latest matching answer
 cannot fit, Custom stops before sending. Select **Только запрос**, highlight
 the desired passage and use **Вставить ответ** to quote deliberately
 or **Ветка** to branch at a selected message. The local history is scoped
@@ -287,7 +297,12 @@ the running panel for the same deployment. For package smoke
 verification, the executable accepts `--smoke-web-shell-json` and uses an
 isolated temporary deployment.
 
-To roll back the local 0.5.0 build, finish any active work and use
+To roll back 0.5.1, finish active work, close Custom and stop the WBP
+panel. Restore the saved 0.5.0 application in Applications and reopen WBP.
+Keep the existing data directory. This update changes no storage format.
+The older app lacks the reconnect and unfinished handoff protections.
+
+To roll back further from 0.5.0, finish any active work and use
 **Вернуть команду WBP** or save up to two compatible participants if
 the current roster includes a third actor or a new provider. Close Custom,
 stop only the WBP panel and restore the saved 0.4.7 WBP bundle in

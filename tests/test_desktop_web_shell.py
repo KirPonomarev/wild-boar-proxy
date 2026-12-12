@@ -225,6 +225,31 @@ class DesktopWebShellTest(unittest.TestCase):
         companion.message.assert_not_called()
         companion.delegate.assert_not_called()
 
+    def test_restarted_panel_has_a_fresh_public_generation_and_rejects_prior_actions(self):
+        _, before, old = self._companion_server()
+        _, after, _ = self._companion_server()
+        identities = []
+        for origin in (before, after):
+            page = desktop_web_shell._fetch_text(origin + "/?screen=quick-start")
+            packet = desktop_web_shell._fetch_json(origin + "/api/actions")
+            identity = packet.get("panel_instance")
+            self.assertRegex(identity or "", r"^[0-9a-f]{32}$")
+            self.assertEqual(page.count(f'<meta name="wbp-panel-instance" content="{identity}">'), 1)
+            self.assertEqual(desktop_web_shell._fetch_json(origin + "/api/actions")["panel_instance"], identity)
+            self.assertNotIn(old["Authorization"].split()[-1], json.dumps(packet))
+            self.assertNotIn(old["X-WBP-CSRF"], json.dumps(packet))
+            identities.append(identity)
+        self.assertNotEqual(*identities)
+        req = request.Request(after + "/api/action", data=b'{"ui_action":"open_custom_settings"}',
+                              headers={**old, "Origin": after})
+        with mock.patch("wild_boar_proxy.custom_client.NativeClient.launch") as launch:
+            with self.assertRaises(error.HTTPError) as rejected:
+                desktop_web_shell.NO_PROXY_OPENER.open(req, timeout=5)
+            with rejected.exception as response:
+                self.assertEqual(response.code, 401)
+                self.assertEqual(json.load(response)["machine_error_code"], "WEB_INGRESS_WEB_TOKEN_REJECTED")
+            launch.assert_not_called()
+
     def test_companion_browser_only_opens_the_native_client(self) -> None:
         companion, base, headers = self._companion_server()
         roles = {"Codex": "reviewer"}

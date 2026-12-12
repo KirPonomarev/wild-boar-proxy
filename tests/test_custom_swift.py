@@ -32,6 +32,31 @@ import Foundation
         precondition(actual.preferred == "future")
         precondition(NativeModel(["efforts": ["xhigh", "max"]]).labels == ["По умолчанию", "Очень высокое", "Максимум"])
         precondition(NativeModel(["id": "gpt-x", "effort": "retired"]).preferred.isEmpty)
+        let prior: Packet = ["teamRevision": "current", "delegate": true]
+        let refreshed: Packet = ["teamRevision": "current", "delegate": true, "chat": ["thread": "t"],
+            "model": "default", "models": [["id": "default"], ["id": "chosen", "efforts": ["high", "max"]]]]
+        func recover(_ action: String = "reconnect", label: String = "chosen", effort: String = "max",
+                     previous: Packet = prior, thread: String = "t") -> ChatRecovery? {
+            ChatRecovery(action: action, previous: previous, thread: thread, updated: refreshed,
+                         model: label, effort: effort)
+        }
+        for action in ["reconnect", "saveSlots", "resetSlots"] {
+            let state = recover(action)!
+            precondition(state.sameTeam && state.modelIndex == 1 && state.effortIndex == 2)
+        }
+        precondition(recover("activate") == nil && recover("settings") == nil)
+        precondition(recover(thread: "other") == nil && recover(thread: "") == nil)
+        precondition(!recover(previous: ["teamRevision": "replaced", "delegate": true])!.sameTeam)
+        precondition(!recover(previous: ["teamRevision": "current", "delegate": false])!.sameTeam)
+        precondition(!recover(previous: [:])!.sameTeam)
+        precondition(recover(label: "retired")!.modelIndex == nil)
+        precondition(recover(effort: "retired")!.modelIndex == nil)
+        precondition(recover(effort: "")!.effortIndex == 0)
+        let draft = ComposerDraft(text: "unsent", revision: "current", tab: 4)
+        precondition(draft.selection(revision: "current", count: 5) == 4)
+        precondition(draft.selection(revision: "other", count: 5) == nil)
+        precondition(draft.selection(revision: "current", count: 4) == nil)
+        precondition(ComposerDraft(text: "unsent", revision: "other", tab: nil).selection(revision: "other", count: 5) == nil)
         let luna = NativeModel(["id": "gpt-x-luna"])
         let sol = NativeModel(["id": "gpt-x-sol"])
         func route(_ text: String, tab: Int = 0, roster: [Packet]? = nil, model: NativeModel? = nil,

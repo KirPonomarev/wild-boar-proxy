@@ -101,6 +101,91 @@ class WebWorkflowUiTests(unittest.TestCase):
         self.assertIn('aria-describedby="chatHint"', workspace)
         self.assertIn('id="startChatStatus"', workspace)
 
+    def test_restarted_panel_cannot_carry_roles_or_replay_a_launch(self):
+        node = os.environ.get("WBP_NODE_BIN") or shutil.which("node")
+        if not node:
+            self.skipTest("node runtime unavailable for panel state test")
+
+        def part(start, end):
+            return self.js[self.js.index(start):self.js.index(end, self.js.index(start))]
+
+        program = """
+          const assert = require("node:assert/strict");
+          let actionMetadata, actionPhase, sandboxActionPreflight, actionMetadataLoaded;
+          let refreshButtonFeedbackTimer, reply, posts = [], reloads = 0, updates = 0;
+          const fields = {chatMode: {value: "chatgpt_plus_api"}, refreshFixture: {dataset: {}}, health: {dataset: {}}};
+          const document = {getElementById: id => fields[id], querySelector: () => fields.health};
+          const text = (id, value) => fields[id] = value;
+          const webBootstrapValue = key => { assert.equal(key, "wbp-panel-instance"); return "this"; };
+          const webPostHeaders = extra => extra;
+          const updateChatMode = () => {};
+          const configureChat = profile => {if (!profile) chatRoles.clear(); chatProfile = profile};
+          const savedRolePreset = () => null;
+          const WORKFLOW_ROLE_PRESETS = new Map([["orchestrator", {}], ["developer", {}]]);
+          const refresh = {addEventListener: (_, fn) => refresh.click = fn};
+          const window = {location: {reload: () => reloads++}};
+          const refreshCurrentSource = () => updates++;
+          const profile = {desktop_settings: true, launch_revision: "revision", actors: [
+              {alias: "Codex", provider: "chatgpt", primary: true}, {alias: "DIP", provider: "deepseek"}]};
+          let generation = "this";
+          const fetch = async (path, args) => {
+            if (path === "api/actions") return {ok: true, json: async () => ({panel_instance: generation,
+              action_phase: "workflow_companion", workflow_companion: profile})};
+            assert.equal(path, "api/action");
+            posts.push(JSON.parse(args.body));
+            return {ok: reply.status === "ok", json: async () => reply};
+          };
+        """ + part("async function loadActionMetadata(", "async function ensureActionMetadataLoaded") + part(
+            "let openingCustom =", "function updateChatMode()"
+        ) + part("async function desktopControl(", "function workflowFixtureBundle(") + part(
+            "function setRefreshButtonText(", "function resetRefreshButtonLabelIfIdle("
+        ) + part('refresh.addEventListener("click"', "await bootstrapInitialSource(initialSource") + """
+          (async () => {
+            await loadActionMetadata();
+            refresh.click();
+            assert.equal(updates, 1);
+            assert.equal(reloads, 0);
+            Object.assign(chatRole(profile.actors[1]), {preset: "custom", custom: "review only"});
+            reply = {status: "ok", window: 12};
+            await Promise.all([openWorkflowCompanion(), openWorkflowCompanion()]);
+            assert.deepEqual(posts, [{ui_action: "open_custom_codex", mode: "chatgpt_plus_api",
+              roles: {Codex: "orchestrator", DIP: {custom: "review only"}}, launch_revision: "revision"}]);
+            fields.chatMode.value = "chatgpt_only";
+            await openWorkflowCompanion();
+            assert.deepEqual(posts[1].roles, {Codex: "orchestrator"});
+            fields.chatMode.value = "api_only";
+            await openWorkflowCompanion();
+            assert.deepEqual(posts[2].roles, {DIP: {custom: "review only"}});
+            assert.equal(expiredDesktopAction({machine_error_code: "WBP_CUSTOM_BUSY"}), false);
+            if (process.argv[1] === "metadata") {
+              generation = "other";
+              await loadActionMetadata();
+            } else {
+              reply = {machine_error_code: process.argv[1]};
+              if (process.argv[1].includes("CSRF")) await desktopControl({}, "open_custom_settings", "result");
+              else await openWorkflowCompanion();
+            }
+            assert.equal(panelExpired, true);
+            assert.equal(chatProfile, null);
+            assert.equal(chatRoles.size, 0);
+            assert.equal(fields.health.dataset.ready, "false");
+            setRefreshButtonFeedback("success", "Обновлено");
+            assert.equal(fields.refreshFixture.textContent, "Перезагрузить панель");
+            assert.equal(fields.refreshFixture.dataset.refreshState, "error");
+            assert.equal(fields.refreshFixture.disabled, false);
+            await openWorkflowCompanion();
+            await desktopControl({}, "open_custom_settings", "result");
+            assert.equal(posts.length, process.argv[1] === "metadata" ? 3 : 4);
+            assert.equal(reloads, 0);
+            refresh.click();
+            assert.equal(reloads, 1);
+            assert.equal(updates, 1);
+          })().catch(error => {console.error(error); process.exitCode = 1;});
+        """
+        for case in ("metadata", "WEB_INGRESS_CSRF_REJECTED", "WEB_INGRESS_WEB_TOKEN_REJECTED"):
+            with self.subTest(case=case):
+                subprocess.run([node, "-e", program, case], check=True, timeout=10)
+
     def test_native_roster_shows_settings_without_credentials(self):
         js = (UI / "scripts" / "overview.js").read_text(encoding="utf-8")
         for field in ("customRoster", "customRosterRows", "customRosterStatus", "manageCustomRoster"):

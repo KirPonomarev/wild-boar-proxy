@@ -110,6 +110,7 @@ class WorkspaceTests(TestCase):
                                   "models": [{"id": "x"}]}
             result = self.workspace.handle(request, self.notify)
             self.assertEqual(result["status"], "ok")
+            self.assertNotEqual(result["setup"]["teamRevision"], self.start["teamRevision"])
             self.assertFalse(result["setup"]["custom"])
             self.assertFalse(result["setup"]["project"])
             self.assertFalse(result["setup"]["chat"]["threads"])
@@ -160,6 +161,101 @@ class WorkspaceTests(TestCase):
         self.assertFalse(self.base._session)
         self.network.assert_not_called()
 
+    def test_idle_reopen_does_not_move_a_pending_instruction_to_a_replacement_model(self):
+        self.workspace.engine.close()
+        reopen = self.workspace.open
+
+        def rebind_before_open(*args, **kwargs):
+            self.providers.save([{**api_actor(), "model": "deepseek-pro"}], 1)
+            return reopen(*args, **kwargs)
+
+        with mock.patch.object(self.workspace, "open", side_effect=rebind_before_open):
+            reply = self.submit(choices={"DIP": {"custom": "approved for Flash only"}})
+        self.assertEqual(reply.get("machine_error_code"), "WBP_CUSTOM_LAUNCH_CHANGED")
+        self.network.assert_not_called()
+        self.notify.assert_not_called()
+        self.assertFalse(self.workspace.conversations.data()["messages"])
+
+    def test_idle_reopen_with_the_same_binding_sends_only_once(self):
+        self.workspace.engine.close()
+        reply = self.submit(choices={"DIP": "reviewer"})
+        self.assertEqual(reply["status"], "ok", reply.get("machine_error_code"))
+        self.assertEqual(reply["chat"]["messages"][-1]["delivery"]["role"], "reviewer")
+        self.network.assert_called_once()
+
+    def test_reconnect_keeps_the_same_team_but_replacing_a_model_resets_the_role(self):
+        self.assertEqual(self.submit(choices={"DIP": {"custom": "local role"}})["status"], "ok")
+        previous = self.start["teamRevision"]
+        self.assertRegex(previous, r"^[0-9a-f]{32}$")
+        for request in ({"action": "reconnect"},
+                        {"action": "saveSlots", "slots": [api_actor()], "revision": 1}):
+            updated = self.workspace.handle(request, self.notify)["setup"]
+            self.assertEqual(updated["teamRevision"], previous)
+            self.assertEqual(updated["custom"], {"DIP": "local role"})
+            self.assertEqual(updated["chat"]["thread"], self.start["chat"]["thread"])
+        change = {"action": "saveSlots", "slots": [{**api_actor(), "model": "deepseek-pro"}], "revision": 2}
+        replaced = self.workspace.handle(change, self.notify)["setup"]
+        self.assertNotEqual(replaced["teamRevision"], previous)
+        self.assertEqual(replaced["selected"], {"DIP": "developer"})
+        self.assertFalse(replaced["custom"])
+        self.assertNotIn("local role", json.dumps(replaced))
+        self.network.assert_called_once()
+
+    def _switch_during_reply(self, code):
+        alternate = self.alternate_profile()
+
+        def switch(*args, **kwargs):
+            write_record(self.workspace.profiles.selector, {"profile": alternate})
+            return self.network.return_value if code == 200 else SimpleNamespace(status_code=code, payload={})
+
+        self.network.side_effect = switch
+        reply = self.submit(text="scoped question")
+        self.assertEqual(reply.get("machine_error_code"), "WBP_CUSTOM_PROFILE_CHANGED")
+        self.assertFalse({"chat", "project", "setup"}.intersection(reply))
+        self.assertNotIn("scoped question", json.dumps(reply))
+        self.assertNotIn("final answer", str(self.notify.call_args_list))
+        self.assertEqual([row["text"] for row in self.workspace.conversations.data()["messages"]], ["scoped question"])
+        self.assertEqual(self.submit(request="b" * 32)["machine_error_code"], "WBP_CUSTOM_PROFILE_CHANGED")
+        self.network.assert_called_once()
+
+    def test_late_external_answer_is_discarded_after_profile_switch(self):
+        self._switch_during_reply(200)
+
+    def test_failed_external_answer_never_reattaches_the_previous_profiles_chat(self):
+        self._switch_during_reply(401)
+
+    def test_outdated_window_cannot_discover_models_or_enroll_an_account(self):
+        write_record(self.workspace.profiles.selector, {"profile": self.alternate_profile()})
+        with (mock.patch.object(self.providers, "discover", return_value=[]) as discover,
+              mock.patch.object(self.workspace.profiles, "enroll") as enroll):
+            for args in ({"action": "discover", "provider": "deepseek", "region": "Global", "workspace": ""},
+                         {"action": "enroll", "label": "Third"}):
+                result = self.workspace.handle(args, self.notify)
+                self.assertEqual(result["machine_error_code"], "WBP_CUSTOM_PROFILE_CHANGED")
+            discover.assert_not_called()
+            enroll.assert_not_called()
+
+    def test_reuse_checks_latest_team_after_custom_settings_change(self):
+        panel = custom_client.NativeClient(self.base, self.state)
+        panel.workspace = self.workspace
+        panel.process = mock.Mock()
+        panel.process.poll.return_value = None
+        panel.configuration = ("api_only", {"DIP": "developer"})
+        panel.window = {"status": "ok", "window": 101}
+        change = {"action": "saveSlots", "slots": [api_actor("Reader")], "revision": 1}
+        result = self.workspace.handle(change, self.notify)
+        self.assertEqual(result["setup"]["selected"], {"Reader": "developer"})
+        current = panel.desktop_metadata()["launch_revision"]
+        with (mock.patch.object(panel, "_emit") as focus,
+              mock.patch.object(custom_client, "_packaged_helper") as launch):
+            self.assertEqual(panel.launch(*panel.configuration, launch_revision=current)["status"], "blocked")
+            same = panel.launch("api_only", {"Reader": "developer"}, launch_revision=current)
+            self.assertTrue(same["reused"])
+            self.assertEqual(same["window"], 101)
+            focus.assert_called_once_with(panel.process, {"event": "focus"})
+            launch.assert_not_called()
+            self.network.assert_not_called()
+
     def submit(self, **overrides):
         data = self.workspace.conversations.data()
         payload = {"action": "send", "alias": "DIP", "text": "first", "choices": {"DIP": "developer"}, "coding": False,
@@ -203,6 +299,24 @@ class WorkspaceTests(TestCase):
         self.assertNotIn(value.decode(), json.dumps(result))
         self.assertTrue(self.providers.has_key("kimi"))
         self.assertNotIn(value.decode(), self.providers.path.read_text())
+        self.network.assert_not_called()
+
+    def test_stale_key_submission_is_drained_without_writing_or_echoing_it(self):
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        self.workspace.secure_fd = reader
+        value = b"unit-example-rejected"
+        with os.fdopen(writer, "wb") as stream:
+            stream.write(value)
+        write_record(self.workspace.profiles.selector, {"profile": self.alternate_profile()})
+        request = {"action": "storeKey", "provider": "kimi", "size": len(value), "replace": False}
+        with mock.patch.object(native, "admit_native_credential") as store:
+            result = self.workspace.handle(request, self.notify)
+            self.assertEqual(result["machine_error_code"], "WBP_CUSTOM_PROFILE_CHANGED")
+            store.assert_not_called()
+        self.assertNotIn(value.decode(), json.dumps(result))
+        self.assertFalse(os.read(reader, 1))
+        self.assertFalse(self.providers.has_key("kimi"))
         self.network.assert_not_called()
 
     def test_long_native_reply_is_complete_in_the_window_and_on_reopen(self):
@@ -596,6 +710,41 @@ class WorkspaceTests(TestCase):
         self.assertEqual(turns.call_count, 2)
         self.assertFalse(any(row.get("delivery", {}).get("operation") == "review"
                              for row in self.workspace.conversations.data()["messages"]))
+
+    def _history_after_handoff(self, intent, policy):
+        threads = self.workspace.conversations
+        chat = threads.data()
+        history, _ = threads.prepare(thread=chat["thread"], revision=chat["revision"], text="next question",
+                                     binding=self.workspace._binding(intent["alias"], intent["model"]),
+                                     binding_revision=self.workspace.registry["registry_revision"],
+                                     policy=policy, request_id=("a" if policy == "continue" else "b") * 32)
+        return history
+
+    def test_failed_handoff_stays_visible_but_never_enters_a_later_history_request(self):
+        _, intent = self._open_three_actor_team()
+        self.network.side_effect = [self.network.return_value, SimpleNamespace(status_code=401, payload={})]
+        result = self.submit(**intent)
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(len(result["chat"]["messages"]), 4)
+        for policy in ("continue", "shared"):
+            with self.subTest(policy=policy):
+                self.assertEqual(self._history_after_handoff(intent, policy), "")
+        self.assertEqual(self.network.call_count, 2)
+
+    def test_completed_handoff_is_scoped_and_fork_before_review_is_not_complete(self):
+        _, intent = self._open_three_actor_team()
+        result = self.submit(**intent)
+        self.assertEqual(result["status"], "ok")
+        history = self._history_after_handoff(intent, "continue")
+        self.assertIn("reviewed", history)
+        self.assertIn("first", history)
+        self.assertNotIn("final answer", history)
+        self.assertIn("final answer", self._history_after_handoff(intent, "shared"))
+        threads = self.workspace.conversations
+        chat = threads.data()
+        branch = threads.fork(chat["thread"], chat["revision"], result["chat"]["messages"][-2]["id"])
+        self.assertEqual(len(branch["messages"]), 7)
+        self.assertEqual(self._history_after_handoff(intent, "shared"), "")
 
     def test_account_change_while_writing_brief_blocks_first_paid_call(self):
         turns, intent = self._open_three_actor_team()

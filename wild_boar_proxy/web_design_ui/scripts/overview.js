@@ -834,6 +834,11 @@ async function loadActionMetadata(signal = null) {
     if (signal?.aborted) {
       return;
     }
+    const page = webBootstrapValue("wbp-panel-instance");
+    if (panelExpired || ((page || payload.panel_instance) && page !== payload.panel_instance)) {
+      expireDesktopPanel();
+      return;
+    }
     actionMetadata = payload.actions || {};
     actionPhase = payload.action_phase || "live_readonly";
     sandboxActionPreflight = payload.sandbox_preflight || null;
@@ -911,7 +916,39 @@ function webPostHeaders(extraHeaders = {}) {
 let openingCustom = false;
 let chatProfile = null;
 let chatApiReady = null;
+let panelExpired = false;
+const reloadMessage = "Соединение с WBP изменилось. Перезагрузите панель и проверьте профиль и роли.";
 const chatRoles = new Map();
+
+function expireDesktopPanel() {
+  // Keep the old page disconnected. Only an explicit reload gets a new
+  // bootstrap. Never reuse role drafts or repeat an action after a restart.
+  panelExpired = true;
+  chatApiReady = false;
+  actionMetadata = {};
+  actionPhase = "live_readonly";
+  sandboxActionPreflight = null;
+  configureChat(null);
+  text("chatConnections", reloadMessage);
+  const refresh = document.getElementById("refreshFixture");
+  if (refresh) {
+    refresh.dataset.panelExpired = "true";
+    setRefreshButtonFeedback("error", "Перезагрузить панель");
+  }
+  const status = document.querySelector('[data-workflow-health="quick-start"]');
+  if (status) {
+    status.dataset.ready = "false";
+    status.textContent = "Панель устарела";
+  }
+}
+
+function expiredDesktopAction(packet) {
+  if (!["WEB_INGRESS_WEB_TOKEN_REJECTED", "WEB_INGRESS_CSRF_REJECTED"].includes(packet?.machine_error_code)) {
+    return panelExpired;
+  }
+  expireDesktopPanel();
+  return true;
+}
 
 function presetOptions() {
   const options = [];
@@ -1067,7 +1104,7 @@ function configureChat(profile) {
 
 
 async function desktopControl(button, action, output) {
-  if (!chatProfile?.desktop_settings || openingCustom || button.disabled) return;
+  if (panelExpired || !chatProfile?.desktop_settings || openingCustom || button.disabled) return;
   button.disabled = true;
   text(output, action === "open_custom_settings" ? "Открываю настройки…" : "Проверяю на временных файлах…");
   try {
@@ -1077,6 +1114,10 @@ async function desktopControl(button, action, output) {
       body: JSON.stringify({ ui_action: action })
     });
     const packet = await response.json();
+    if (expiredDesktopAction(packet)) {
+      text(output, reloadMessage);
+      return;
+    }
     const success = response.ok && packet.status === "ok";
     text(output, action === "open_custom_settings" && success && packet.window > 0 ? "Настройки открыты в Codex Custom." :
       packet.human_message || "Проверка не подтверждена.");
@@ -1086,7 +1127,7 @@ async function desktopControl(button, action, output) {
 }
 
 async function openWorkflowCompanion() {
-  if (!chatProfile || openingCustom) return;
+  if (panelExpired || !chatProfile || openingCustom) return;
   const mode = document.getElementById("chatMode").value;
   const actors = activeChatActors(mode);
   const notice = message => {
@@ -1115,6 +1156,10 @@ async function openWorkflowCompanion() {
         ...(chatProfile.desktop_settings ? { launch_revision: chatProfile.launch_revision } : {}) })
     });
     const packet = await response.json();
+    if (expiredDesktopAction(packet)) {
+      message = reloadMessage;
+      return;
+    }
     if (packet.machine_error_code === "WBP_CUSTOM_LAUNCH_CHANGED") await loadActionMetadata();
     message = response.ok && packet.status === "ok" && packet.window > 0
       ? "Открыт Codex Custom. Продолжайте в его окне."
@@ -1124,7 +1169,7 @@ async function openWorkflowCompanion() {
   } finally {
     openingCustom = false;
     updateChatMode();
-    notice(message);
+    notice(panelExpired ? reloadMessage : message);
   }
 }
 
@@ -13619,6 +13664,10 @@ function setRefreshButtonText(label) {
     return;
   }
   const labelNode = refresh.lastElementChild || refresh;
+  if (refresh.dataset.panelExpired === "true") {
+    labelNode.textContent = "Перезагрузить панель";
+    return;
+  }
   labelNode.textContent = label === "Обновить" && workflowDesktopRelease() && currentScreen() === "quick-start"
     ? "Проверить статус" : label;
 }
@@ -13631,6 +13680,12 @@ function setRefreshButtonFeedback(state, label, options = {}) {
   if (refreshButtonFeedbackTimer) {
     clearTimeout(refreshButtonFeedbackTimer);
     refreshButtonFeedbackTimer = null;
+  }
+  if (refresh.dataset.panelExpired === "true") {
+    refresh.dataset.refreshState = "error";
+    refresh.disabled = false;
+    setRefreshButtonText("Перезагрузить панель");
+    return;
   }
   refresh.dataset.refreshState = state;
   refresh.disabled = Boolean(options.disabled);
@@ -18322,7 +18377,7 @@ function renderSnapshot(snapshot) {
 
   const healthSummary = document.querySelector(`[data-workflow-health="${currentScreen()}"]`);
   if (workflowDesktopRelease() && healthSummary) {
-    const localReady = safeSnapshot.workflow_health?.live_configuration_ready === true
+    const localReady = !panelExpired && safeSnapshot.workflow_health?.live_configuration_ready === true
       && safeSnapshot.primary_truth_ok === true && safeSnapshot.status === "ok" && visualState === "healthy";
     if (chatProfile) {
       chatApiReady = localReady;
@@ -18331,7 +18386,8 @@ function renderSnapshot(snapshot) {
     const route = runtime.endpoint === "unknown" || runtime.endpoint === "—" ? "" : `${runtime.endpoint}. `;
     if (currentScreen() === "quick-start") {
       healthSummary.dataset.ready = String(localReady);
-      healthSummary.textContent = localReady ? "Локальные настройки проверены" : runtime.human_message;
+      healthSummary.textContent = panelExpired ? "Панель устарела" :
+        localReady ? "Локальные настройки проверены" : runtime.human_message;
     } else {
       healthSummary.textContent = route + runtime.human_message;
     }
@@ -18785,7 +18841,10 @@ document.addEventListener("DOMContentLoaded", async () => {
       setFixtureState(picker.value, true);
     }
   });
-  refresh.addEventListener("click", () => refreshCurrentSource());
+  refresh.addEventListener("click", () => {
+    if (panelExpired) window.location.reload();
+    else refreshCurrentSource();
+  });
   await bootstrapInitialSource(initialSource, initialState);
   if (!release) {
     reviewEnsurePacketInputSeed();

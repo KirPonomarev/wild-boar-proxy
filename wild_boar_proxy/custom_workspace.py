@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import select
 from threading import Event
 import time
@@ -201,6 +202,7 @@ class Workspace:
         self.actors: dict[str, dict] = {}
         self.external_models: dict[str, str] = {}
         self.recipients: dict[str, str] = {}
+        self._team_revision = ""
         self.owner = ""
         self._profile: ProfileBinding | None = None
         self._profile_menu: dict[str, ProfileBinding] = {}
@@ -268,6 +270,10 @@ class Workspace:
         if set(self.external_models) != {name for name, a in self.actors.items() if not a["primary"]}:
             raise CompanionError("WBP_CHAT_REGISTRY_CHANGED", "Набор подключений изменился. Обновите команду.")
         pins = {name: self._recipient(name) for name in self.actors}
+        # Only the current helper can compare these window-local generations.
+        # Never send profile pins, stable route hashes or credential data to it.
+        if self.storage is None or list(pins.items()) != list(self.recipients.items()):
+            self._team_revision = secrets.token_hex(16)
         if update:
             if pins != self.recipients:
                 # Never carry a private role or a file grant onto a replacement connection.
@@ -285,6 +291,7 @@ class Workspace:
             self.conversations = Conversations(self.providers.path.parent, namespace)
             self.project = Project(self.providers.root, storage, self.state.lease_root)
         return {"event": "start", "settingsOnly": False, "label": opened.get("label", "Только API"),
+                "teamRevision": self._team_revision,
                 "actors": opened["actors"], "selected": selected, "model": opened.get("model", ""),
                 "models": opened.get("models", []), "plan": opened.get("plan", ""),
                 "custom": {k: v["custom"] for k, v in self.choices.items() if isinstance(v, dict)},
@@ -309,15 +316,21 @@ class Workspace:
             self.state.writer_lock.release(fencing_token=str(grant["fencing_token"]))
 
     def _preferences(self, action: str, data: dict, emit: Callable) -> dict:
+        if self._profile is not None and action != "storeKey":
+            self.require_profile()
         if action == "discover":
             names = self.providers.discover(data["provider"], data["region"], data["workspace"])
             return {"available": names, "provider": data["provider"],
                     "region": data["region"], "workspace": data["workspace"],
                     "message": f"Каталог получен. Доступно моделей — {len(names)}."}
         if action == "storeKey":
+            # Always drain this request's separate pipe before rejecting a stale
+            # window. Never let a later command consume the preceding secret.
             value = _key_value(self.secure_fd, data["size"])
             try:
                 with self._writer():
+                    if self._profile is not None:
+                        self.require_profile()
                     admit_native_credential(self.providers.paths, provider=data["provider"],
                                             value=value, replace=data["replace"])
             except (ValueError, KeyError):
@@ -331,7 +344,7 @@ class Workspace:
         if action in ("activate", "saveSlots", "resetSlots"):
             self._no_draft()
             with self._writer():
-                if self.mode != "settings" and action != "activate":
+                if self._profile is not None:
                     self.require_profile()
                 if action == "activate":
                     expected = self._profile_menu.get(data["profile"])
@@ -357,16 +370,20 @@ class Workspace:
             return {**self.settings(), "message": "Настройки сохранены. Закройте окно и откройте Custom через WBP."}
         return self.settings()
 
-    def _verify(self, model: str, effort: str) -> None:
+    def _require_team(self) -> None:
         self.require_profile()
         if (not self.engine or not self.opened or not self.registry
                 or self.state.registry_document() != self.registry):
             raise CompanionError("WBP_CUSTOM_CHANGED", "Изменился профиль или команда. Переподключите окно.")
+
+    def _verify(self, model: str, effort: str) -> None:
+        self._require_team()
         if self.cancel.is_set():
             raise CompanionError("WBP_CUSTOM_CANCELLED", "Остановлено.")
         if self.engine._session != self.opened["session"]:
-            # An idle/cancelled engine can be reopened before a NEW user submission only.
-            self.open(update=True)
+            # This submission (including grants and roles) belongs to the displayed
+            # team. An automatic reopen may restore that binding, never replace it.
+            self.open(update=True, expected=(self._profile, self.registry))
         if self.mode != "api_only":
             self.engine.select_model(self.opened["session"], model, effort)
         elif model or effort:
@@ -437,6 +454,7 @@ class Workspace:
                                          request_id=data["request"], budget=min(24_000, max(0, budget - 256)))
         self.choices = selection
         emit({"event": "step", "row": user})
+        self._require_team()
         if targets:
             total = len(targets) * 2 + 1
         started = time.monotonic()
@@ -485,12 +503,13 @@ class Workspace:
         def progress(step):
             # A brief may take minutes. A different profile must never inherit
             # a paid handoff that the previous profile approved.
-            self.require_profile()
+            self._require_team()
             other = step["alias"]
             title = (primary_title + "  →  " + other if step["stage"] == "brief"
                      else _name(self.actors[other], primary_title) + "  →  " + primary_title)
             brief = step["stage"] == "brief"
             store(title, step["text"], alias if brief else other, "brief" if brief else "handoff", step["dispatch_id"])
+            self._require_team()
 
         label = _name(actor, primary_title)
         if targets:
@@ -509,6 +528,8 @@ class Workspace:
         else:
             result = self.engine.message(self.state, self.opened["session"], alias,
                                          prompt + suffix + context, instructions[alias], coding=coding)
+        # A reply (including a proposed edit) may arrive after the selection changed.
+        self._require_team()
         if self.cancel.is_set() and result.get("status") != "ok":
             raise CompanionError("WBP_CUSTOM_CANCELLED",
                                  "Ожидание остановлено. Провайдер мог получить запрос. Автоповтора нет.")
@@ -661,6 +682,8 @@ class Workspace:
         try:
             action = _require(data)
             result = self._command(action, data, emit)
+            if self._profile is not None:
+                self.require_profile()
             return {"event": "result", "action": action, "status": "ok", **result}
         except CompanionError as exc:
             error = _blocked(exc.code, str(exc))
@@ -669,6 +692,11 @@ class Workspace:
         except Exception:
             # Paths, model responses, RPC failures and credential inputs must never enter a UI error.
             error = _blocked("WBP_CUSTOM_INPUT", "Проверьте выбранные параметры и доступность данных.")
+        if self._profile is not None:
+            try:
+                self.require_profile()
+            except CompanionError as exc:
+                error = _blocked(exc.code, str(exc))
         if error.get("machine_error_code") == "WBP_CUSTOM_PROFILE_CHANGED":
             # Never include the previous profile's conversation or files in a stale reply.
             return {"event": "result", "action": action, **error}
