@@ -16,8 +16,8 @@ instantly.
 
 WBP control-plane servers always bind explicit numeric loopback addresses
 and never need an FQDN ``server_name``, so this class binds directly and
-records the numeric host instead. Everything else is stock
-``ThreadingHTTPServer`` behavior.
+records the numeric host instead. The listen queue accommodates the initial
+burst of desktop resources independently of the host Python version.
 """
 
 from __future__ import annotations
@@ -28,6 +28,11 @@ from http.server import ThreadingHTTPServer
 
 class LoopbackThreadingHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer whose bind never performs reverse DNS."""
+
+    # A cold Start page fetches >25 icons plus script, style and status. On
+    # macOS some Python versions queue just 5 connections and drop the rest.
+    # This only affects pending accepts, never the API's POST rate limit.
+    request_queue_size = max(64, ThreadingHTTPServer.request_queue_size)
 
     def server_bind(self) -> None:
         socketserver.TCPServer.server_bind(self)

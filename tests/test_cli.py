@@ -3139,6 +3139,12 @@ class CliTests(unittest.TestCase):
             'raise RuntimeError("imported from outside bundle")\n', encoding="utf-8"
         )
         app = moved / "WildBoarProxy.app"
+        # Test the installed tree, not just the repository's asset paths.
+        assets = Path("wild_boar_proxy/web_design_ui/assets")
+        for icon in (Path(__file__).resolve().parents[1] / assets).rglob("*.png"):
+            relative = icon.relative_to(Path(__file__).resolve().parents[1])
+            self.assertEqual((app / "Contents/Resources/app" / relative).read_bytes(),
+                             icon.read_bytes(), str(relative))
         launcher = app / "Contents/MacOS/WildBoarProxy"
         env = self.env(include_launcher_override=False) | {"PYTHONPATH": str(hostile)}
         run = subprocess.run(

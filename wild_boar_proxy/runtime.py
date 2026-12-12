@@ -294,6 +294,7 @@ EXPERIMENTAL_PACKAGE_SOURCE_TOKEN_ALLOWED_PATHS = {
     "wild_boar_proxy/review_bridge_session_store.py",
     "wild_boar_proxy/state_temp_prefix.py",
     "wild_boar_proxy/token_command.py",
+    "wild_boar_proxy/web_design_ui/assets/icons/phosphor/key.png",
     "wild_boar_proxy/web_token.py",
 }
 SERIALIZED_LOCK_LOCAL_OWNERS: dict[str, dict[str, int]] = {}
