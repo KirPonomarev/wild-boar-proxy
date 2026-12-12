@@ -110,7 +110,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-The macOS workflow release 0.4.1 opens Wild Boar Proxy from Applications.
+The macOS workflow release 0.4.2 opens Wild Boar Proxy from Applications.
 WBP checks local configuration, manages connections and launches the separate
 native **Codex Custom** workspace. Keep the existing private deployment for
 this local build. Its account files and keys are excluded from the package.
@@ -163,7 +163,8 @@ minutes the engine closes. A new submission rechecks the profile.
   choose **Сделать активным**. Use only a separate account. Verify the
   browser identity before approving. WBP neither imports an existing
   login nor switches on its own. Each added account is pinned to its own
-  sign-in and plan. Switching clears pending chat input and file selection.
+  sign-in and plan. Activation requires an available model confirmed by the
+  dedicated account. Switching clears pending chat input and file selection.
 - **Провайдеры** accepts a key locally through a separate native pipe.
   Select the appropriate region, load available models or enter an ID.
   The initial list contains examples. DeepSeek, Kimi, GLM, Qwen and
@@ -185,7 +186,9 @@ The role menu offers **Оркестратор**, **Сканер**, **Глубо�
 **Исследователь**, **Планировщик**, **Разработчик**, **Ревьюер**,
 **Тестировщик**, **Без роли** and **Своя инструкция**. Roles are instructions
 only. The panel remembers preset names. A saved sequence includes its own
-instructions and tasks. A changed connection must be reselected explicitly.
+instructions and tasks. Switching a step to another participant selects
+that participant's own role. A changed connection must be reselected
+explicitly and does not inherit the previous custom instruction.
 
 The conversation is shared on screen. **Только запрос** starts with no
 earlier messages. **Мой диалог** includes visible exchanges for the same
@@ -199,7 +202,15 @@ Archiving removes a thread from Recents without deleting it.
 **Цепочки** supports up to eight sequential steps. Choose a participant
 and role per step, then choose an earlier result to include if needed.
 Review the recipients and number of external requests before starting.
-Saved templates can be reopened or removed. The separate WBP **Воркфлоу**
+Saved templates can be reopened or removed. Each step can optionally check
+the delivered answer before another request leaves this Mac. Choose
+**Одна строка**, **JSON** (an object or array), **Включает ответ** (the
+selected earlier answer with letter case ignored) or **Точная копия**
+(the earlier answer with only surrounding whitespace ignored). A failed
+check leaves the reply visible, marks the step, stops the chain and excludes
+the failed exchange from automatic history. A format check cannot establish
+factual correctness. The default **Без проверки** keeps the original behavior.
+The separate WBP **Воркфлоу**
 screen handles API workflows and controlled tests. Provider conversations
 stay in the native window.
 
@@ -248,7 +259,7 @@ the running panel for the same deployment. For package smoke
 verification, the executable accepts `--smoke-web-shell-json` and uses an
 isolated temporary deployment.
 
-To roll back the local 0.4.1 build, finish any active work, close Custom,
+To roll back the local 0.4.2 build, finish any active work, close Custom,
 stop only the WBP panel and restore the saved WBP bundle from before the
 update in Applications. Reopen WBP. Leave the deployment, account bindings,
 API credentials, conversations and undo records in place. Older versions
