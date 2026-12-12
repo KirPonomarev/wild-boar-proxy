@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.8.1**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.8.2**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.8.1 · Dedicated first-party window on macOS.** Use this candidate only
+**0.8.2 · Dedicated first-party window on macOS.** Use this candidate only
 with the already approved separate desktop login on this Mac. The official
 client supplies its interface, model selector, reasoning controls, project
 tools, conversations and account limits. WBP owns the launcher, connection
@@ -131,6 +131,8 @@ provides no OS-level isolation from other files or applications.
    before confirming. Cancelling leaves launch blocked. Confirmation only
    repeats status and never changes the deployment or accepts an update.
 2. Select **Codex + API** or **Только Codex** and the roles for this run.
+   The launcher keeps a custom instruction in memory across status and
+   version checks for the same team. A changed launch revision clears it.
    **Открыть Codex** starts the installed signed executable with a separate
    window directory, home, Codex home, file-based login and pinned workspace.
    WBP checks the signed engine's account and plan first. No model is forced.
@@ -152,7 +154,8 @@ provides no OS-level isolation from other files or applications.
    provider receipt. Each call reaches at most one participant. Ambiguous
    names fail closed. No automatic provider fallback is enabled. The WBP
    controller exposes no key or history field to this tool. Review the
-   outgoing text yourself. The launcher reports confirmed delivery counts.
+   outgoing text yourself. If approvals are disabled, the client can block
+   the request. The launcher reports confirmed delivery counts.
 5. **Настройки** opens the bundled WBP settings helper. **Только API**
    opens the separate API workspace. Neither is the first-party client.
    A failed official launch never switches to either helper. Quit the
@@ -170,7 +173,8 @@ approved application and the same dedicated profile, account, plan,
 workspace and available models. The check starts no GUI or chat turn.
 It preserves the last WBP approval in `desktop-profile-previous.json` and
 updates only WBP's `desktop-profile-approval.json` after successful reproof.
-Press **Открыть Codex** separately. If the runtime framework changed,
+Press **Открыть Codex** separately. A failed check requires fresh status
+before another attempt. If the runtime framework changed,
 the signature is unknown, the account changed, or a conflicting process
 holds the profile, launch stays blocked. Never reset a lock, copy a login,
 or create an approval by hand. WBP leaves the installed app and its
@@ -442,6 +446,10 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+To roll back 0.8.2, finish work in the dedicated window, quit it, verify
+its exit in WBP and quit WBP. Restore the saved 0.8.1 WBP bundle alone.
+With that earlier build, press Tab after typing a role before refreshing.
 
 To roll back 0.8.1, finish work in the dedicated window, quit it, verify
 its exit in WBP and quit WBP. Restore the saved 0.8.0 WBP bundle in

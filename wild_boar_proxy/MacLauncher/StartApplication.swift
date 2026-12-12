@@ -312,7 +312,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         return false
     }
     func applicationDidBecomeActive(_ notification: Notification) {
-        if area.opened || area.snapshot.b("official") { area.check() }
+        if area.opened || (area.snapshot.b("official") && !area.editingInstruction) { area.check() }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if area.opened || !area.waiting.isEmpty {

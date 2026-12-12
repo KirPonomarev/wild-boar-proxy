@@ -151,6 +151,9 @@ final class BoarPanel: Surface {
     var activeRows: [RoleRow] {
         rows.filter { selectedMode != ($0.actor.b("primary") ? "api_only" : "chatgpt_only") }
     }
+    var editingInstruction: Bool {
+        rows.contains { $0.custom && $0.instruction.currentEditor() != nil }
+    }
     var officialState: String {
         selectedMode == "api_only" ? "" : snapshot.s("desktopState")
     }
@@ -182,7 +185,13 @@ final class BoarPanel: Surface {
         let visible = activeRows
         mode.isEnabled = canEdit
         for row in rows {
-            row.isHidden = !visible.contains(row)
+            let hidden = !visible.contains(row)
+            // Until the field loses focus AppKit holds new text in the
+            // window editor. Disabling it can revert to a previous value.
+            if row.custom && (hidden || !canEdit) && row.instruction.currentEditor() != nil {
+                row.instruction.validateEditing()
+            }
+            row.isHidden = hidden
             row.roleMenu.isEnabled = canEdit
             row.instruction.isEnabled = canEdit
             row.separator.isHidden = row === visible.last
@@ -327,12 +336,19 @@ final class BoarPanel: Surface {
         guard result.s("status") == "ok" else {
             let code = result.s("machine_error_code")
             offerFolder = request == "status" && !opened && code == "WBP_LAUNCHER_OFFLINE" && result.b("offerFolder")
+            if request == "verify_update" {
+                // The controller consumed the previous approval attempt.
+                // Keep drafts only until a fresh status checks the revision.
+                valid = false
+                profile.stringValue = "Обновите статус"
+            }
             if code == "WBP_LAUNCHER_OFFLINE" || code == "WBP_CONTROLLER_BUSY" { opened = false }
             if request == "status" || code == "WBP_CUSTOM_LAUNCH_CHANGED" || code == "WBP_LAUNCHER_PROFILE"
                 || code == "WBP_LAUNCHER_OFFLINE" || code == "WBP_CONTROLLER_BUSY" {
                 reset()
                 profile.stringValue = "Профиль не подтверждён"
             }
+            if !valid { profile.toolTip = profile.stringValue }
             if code == "WBP_CUSTOM_CLOSED" || code == "WBP_DESKTOP_CHECK_REQUIRED" {
                 opened = false
                 check()

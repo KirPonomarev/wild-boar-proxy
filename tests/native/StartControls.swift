@@ -153,6 +153,18 @@ struct StartChecks {
             view.receive(data)
             layout()
         }
+        func typeDraft(_ row: RoleRow, _ text: String) {
+            hit(row.instruction)
+            require(window.makeFirstResponder(row.instruction))
+            guard let editor = row.instruction.currentEditor() as? NSTextView else {
+                require(false, "the native role editor must be active")
+                return
+            }
+            editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            require(editor.string == text)
+            // Do not access stringValue here. Reading the control would
+            // commit the text and mask the loss seen by real operators.
+        }
         let unavailable = ["status": "blocked", "machine_error_code": "WBP_LAUNCHER_OFFLINE",
                            "human_message": "Контроллер недоступен."]
         require(!view.start.isEnabled)
@@ -223,6 +235,13 @@ struct StartChecks {
         first.instruction.stringValue = "Текст"
         refresh(config)
         require(first.instruction.stringValue == "Текст")
+        typeDraft(first, "Не потеряй новый текст")
+        refresh(config)
+        require(first.instruction.stringValue == "Не потеряй новый текст", "active draft lost on status")
+        typeDraft(first, "Новый вариант")
+        select(2)
+        select(0)
+        require(first.instruction.stringValue == "Новый вариант", "active draft lost on mode change")
         var new = config
         new["revision"] = "new"
         new["apiReady"] = false
@@ -265,6 +284,12 @@ struct StartChecks {
         select(1)
         require(view.verifyingUpdate)
         select(0)
+        let dip = view.rows[1]
+        choose(dip.roleMenu, dip.ids.count)
+        typeDraft(dip, "До проверки версии")
+        require(view.editingInstruction)
+        host.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
+        require(packets.isEmpty && view.editingInstruction, "activation interrupted a draft")
         click(view.start)
         let proof = expect("verify_update")
         require(proof.s("version") == "26.1.40" && proof.s("revision") == config.s("revision"))
@@ -272,19 +297,25 @@ struct StartChecks {
         view.receive(["status": "blocked", "machine_error_code": "WBP_DESKTOP_UPDATE_BLOCKED",
                       "human_message": "Запуск остановлен."])
         require(!view.ready && !view.opened && packets.isEmpty && view.info.stringValue == "Запуск остановлен.")
+        require(!view.start.isEnabled && view.refresh.isEnabled, "a failed reproof needs a fresh status")
+        view.launch()
+        require(packets.isEmpty && dip.instruction.stringValue == "До проверки версии")
         click(view.refresh)
         _ = expect("status")
         view.explainWait()
         require(view.info.stringValue.contains("macOS"))
         view.receive(upgrade)
+        require(view.rows[1] === dip && dip.custom)
+        typeDraft(dip, "Новая роль при обновлении")
         click(view.start)
         _ = expect("verify_update")
         upgrade["desktopState"] = "ready"
         view.receive(upgrade)
         require(packets.isEmpty && !view.opened && view.ready && view.info.stringValue.contains("проверена"))
         require(view.start.attributedTitle.string == "Открыть Codex")
+        require(dip.instruction.stringValue == "Новая роль при обновлении", "active draft lost on update")
         click(view.start)
-        _ = expect("open")
+        require(expect("open").p("roles").p("DIP").s("custom") == "Новая роль при обновлении")
         upgrade["desktopState"] = "running"
         upgrade["opened"] = true
         view.receive(upgrade)
