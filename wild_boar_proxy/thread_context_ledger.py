@@ -103,12 +103,18 @@ def valid_delivery(data: Any) -> bool:
     """The optional receipt contains bounded facts only. Never persist raw RPC fields."""
     digests = {"run", "dispatch", "context", "assignment"}
     counters = {"step", "total", "from", "duration_ms", "files", "history"}
-    if not isinstance(data, dict) or set(data) != digests | counters | {
-            "transport", "provider", "model", "role", "operation", "policy"}:
+    required = digests | counters | {"transport", "provider", "model", "role", "operation", "policy"}
+    if not isinstance(data, dict) or set(data) not in (required, required | {"rule", "accepted"}):
         return False
     if not all(isinstance(data[k], str) and re.fullmatch(r"[a-f0-9]{64}", data[k]) for k in digests):
         return False
     if not all(type(data[k]) is int and data[k] >= 0 for k in counters):
+        return False
+    if "rule" in data and (
+        data["operation"] != "sequence" or type(data["accepted"]) is not bool
+        or data["rule"] not in ("line", "json", "contains", "same")
+        or (data["rule"] in ("contains", "same") and (not data["from"] or data["policy"] != "prior"))
+    ):
         return False
     transport, provider = data["transport"], data["provider"]
     model = data["model"]

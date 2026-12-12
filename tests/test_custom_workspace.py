@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest import TestCase, mock
 
 from wild_boar_proxy import custom_workspace as native
+from wild_boar_proxy import thread_context_ledger as ledger
 from wild_boar_proxy import web_workflow_control as control
 from wild_boar_proxy.external_models import credentials, http_client
 from wild_boar_proxy.workflow_companion import WorkflowCompanion
@@ -123,6 +124,91 @@ class WorkspaceTests(TestCase):
         self.assertEqual(self.network.call_count, 2)
         deleted = self.workspace.handle({"action": "removeSequence", "name": "local"}, self.notify)
         self.assertEqual(deleted["sequences"], {})
+
+    def run_chain(self, steps, *answers):
+        self.network.side_effect = [
+            SimpleNamespace(status_code=200, payload={"choices": [{"message": {"content": reply}}]})
+            for reply in answers
+        ]
+        return self.workspace.handle({
+            "action": "sequence", "thread": self.start["chat"]["thread"], "revision": 0,
+            "request": "c" * 32, "steps": steps, "model": "", "effort": "",
+        }, self.notify)
+
+    def test_sequence_keeps_input_separate_and_stops_before_paying_for_the_next_step(self):
+        steps = [{"text": "coin one word", "role": "", "alias": "DIP", "from": 0, "rule": "line"},
+                 {"text": "include it and the product", "role": "developer", "alias": "DIP", "from": 1,
+                  "rule": "contains"},
+                 {"text": "check", "role": "reviewer", "alias": "DIP", "from": 2}]
+        saved = self.workspace.handle({"action": "saveSequence", "name": "local", "steps": steps}, self.notify)
+        self.assertEqual(saved["sequences"]["local"], steps)
+        result = self.run_chain(steps, "quiltora", "31 527")
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["machine_error_code"], "WBP_CUSTOM_OUTPUT_MISMATCH")
+        self.assertEqual(self.network.call_count, 2)
+        prompt = self.network.call_args.kwargs["payload"]["messages"][0]["content"]
+        self.assertIn("ответ шага 1", prompt)
+        self.assertIn('"quiltora"', prompt)
+        self.assertTrue(prompt.endswith("include it and the product"))
+        self.assertNotIn("coin one word", prompt)
+        chat = result["chat"]
+        first, second = [m for m in chat["messages"] if not m["user"]]
+        self.assertTrue(first["delivery"]["accepted"])
+        self.assertFalse(second["delivery"]["accepted"])
+        self.assertEqual(second["text"], "31 527")
+        self.assertEqual(second["delivery"]["rule"], "contains")
+        self.workspace.conversations.select("")
+        self.assertEqual(self.workspace.conversations.select(chat["thread"]), chat)
+        self.network.side_effect = None
+        self.assertEqual(self.submit(request="b" * 32, policy="shared")["status"], "ok")
+        prompt = self.network.call_args.kwargs["payload"]["messages"][0]["content"]
+        self.assertIn("quiltora", prompt)
+        self.assertNotIn("31 527", prompt)
+        self.assertNotIn("include it and the product", prompt)
+
+    def test_sequence_checked_transfer_and_earlier_input_pin(self):
+        steps = [{"text": "coin a word", "role": "", "alias": "DIP", "from": 0, "rule": "line"},
+                 {"text": "append number", "role": "developer", "alias": "DIP", "from": 1, "rule": "contains"},
+                 {"text": "copy first", "role": "reviewer", "alias": "DIP", "from": 1, "rule": "same"},
+                 {"text": "make object", "role": "tester", "alias": "DIP", "from": 3, "rule": "json"}]
+        result = self.run_chain(steps, "quiltora", "QUILTORA 527", "quiltora", '{"label":"quiltora"}')
+        self.assertEqual(result["status"], "ok", result.get("machine_error_code"))
+        self.assertEqual(self.network.call_count, 4)
+        rows = [m["delivery"] for m in result["chat"]["messages"] if not m["user"]]
+        self.assertEqual([r["from"] for r in rows], [0, 1, 1, 3])
+        self.assertEqual([r["rule"] for r in rows], ["line", "contains", "same", "json"])
+        self.assertTrue(all(r["accepted"] is True for r in rows))
+        for invalid in (
+            {**rows[1], "accepted": 1}, {**rows[1], "rule": "arbitrary"},
+            {**rows[1], "operation": "direct"}, {**rows[1], "from": 0},
+            {k: v for k, v in rows[1].items() if k != "rule"},
+        ):
+            self.assertFalse(ledger.valid_delivery(invalid))
+        prompt = self.network.call_args_list[2].kwargs["payload"]["messages"][0]["content"]
+        self.assertIn('"quiltora"', prompt)
+        self.assertNotIn("527", prompt)
+
+    def test_no_spend_if_any_step_has_an_invalid_rule(self):
+        valid = {"text": "one word", "role": "", "alias": "DIP", "from": 0}
+        for rule in ("same", "contains", "execute", None, True, [], {}):
+            with self.subTest(rule=rule):
+                result = self.run_chain([valid, {**valid, "rule": rule}])
+                self.assertEqual(result["machine_error_code"], "WBP_CUSTOM_RULE")
+                self.assertEqual(result["chat"]["messages"], [])
+        self.network.assert_not_called()
+
+    def test_output_rules_reject_misleading_near_matches(self):
+        for rule, value, prior in (
+            ("line", "first\nsecond", ""), ("line", "   ", ""), ("same", "DIP", "dip"),
+            ("contains", "incomplete", "complete"), ("contains", "5200", "520"), ("contains", "x", ""),
+            ("json", "false", ""), ("json", "json\n{}\n", ""), ("json", "[NaN]", ""),
+            ("json", '{"a":1,"a":2}', ""), ("json", "[Infinity]", ""), ("json", "[" * 2000, ""),
+        ):
+            with self.subTest(rule=rule, value=value[:20]):
+                self.assertFalse(native._accepted(rule, value, prior))
+        self.assertTrue(native._accepted("contains", "«ЛУНА!»", "луна"))
+        self.assertTrue(native._accepted("contains", "zero1 ZERO, status OK", "zero"))
+        self.assertTrue(native._accepted("json", '[{"n":1}]', ""))
 
     def test_receipt_survives_reload_and_fork_but_is_never_forwarded(self):
         response = self.submit()

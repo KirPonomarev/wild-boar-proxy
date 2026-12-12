@@ -691,6 +691,9 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         default: input = "без истории"
         }
         fields.append(input)
+        if !d.s("rule").isEmpty && d.b("accepted") {
+            fields.append("✓ " + Step.labelFor(d.s("rule")))
+        }
         if d.n("files") > 0 { fields.append("файлов \(d.n("files"))") }
         fields.append(String(format: "%.1f с", Double(d.n("duration_ms")) / 1000))
         fields.append("#" + String(d.s("dispatch").prefix(8)))
@@ -710,6 +713,12 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
             .font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: color, .paragraphStyle: head])
         block.append(MessageText.render(text, formatted: !rawText && !row.b("user") && !row.b("notice")))
         let delivery = row.p("delivery")
+        if !delivery.s("rule").isEmpty && !delivery.b("accepted") {
+            let failed = "Цепочка остановлена. Не пройдена проверка «" + Step.labelFor(delivery.s("rule")) + "».\n"
+            block.append(NSAttributedString(string: failed, attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: NSColor.systemRed,
+                .paragraphStyle: head]))
+        }
         if receiptsVisible && !delivery.isEmpty {
             block.append(NSAttributedString(string: deliveryLine(delivery) + "\n", attributes: [
                 .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.secondaryLabelColor,
@@ -797,12 +806,13 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
             input.undoManager?.removeAllActions()
             if !project.s("change").isEmpty { code.state = .off }
         }
-        reconnect.isHidden = success || !["send", "sequence"].contains(action)
+        let rejected = reply.s("machine_error_code") == "WBP_CUSTOM_OUTPUT_MISMATCH"
+        reconnect.isHidden = success || rejected || !["send", "sequence"].contains(action)
         refresh()
         if !success {
             let message = reply.s("human_message")
             setStatus(message, error: true)
-            if ["send", "sequence"].contains(action) {
+            if !rejected && ["send", "sequence"].contains(action) {
                 append(["author": "Ошибка", "text": message, "notice": true])
             }
             return

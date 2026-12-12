@@ -175,6 +175,9 @@ class Conversations:
             for row in reversed(current["entries"]):
                 if row["kind"] == ledger.ENTRY_REDACTED_SUMMARY:
                     continue
+                if (row.get("delivery") or {}).get("accepted") is False:
+                    # Preserve the visible rejection, but never silently forward it.
+                    continue
                 if row["kind"] == ledger.ENTRY_USER_VISIBLE:
                     include, answered = answered, False
                     if not include:

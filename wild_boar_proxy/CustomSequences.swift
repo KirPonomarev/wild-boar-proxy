@@ -3,10 +3,19 @@
 import AppKit
 
 final class Step: Surface {
+    static let checks = ["", "line", "json", "contains", "same"]
+    static let labels = ["Без проверки", "Одна строка", "JSON", "Включает ответ", "Точная копия"]
+    static func labelFor(_ value: String) -> String {
+        guard let i = checks.firstIndex(of: value) else { return "" }
+        return labels[i]
+    }
     let order = label("", 13, .semibold, accent)
     let target = popup("", "Участник шага")
     let role = popup("", "Роль в этом шаге")
     let context = popup("", "Ответ с шага")
+    let rule = popup("", "Проверка ответа")
+    var ruleID: String { Self.checks[max(0, rule.indexOfSelectedItem)] }
+    var missingInput: Bool { ["contains", "same"].contains(ruleID) && context.indexOfSelectedItem <= 0 }
     let task = NSTextView()
     lazy var input = textArea(task, true, "task")
     let instruction = entry("", "Своя инструкция для участника")
@@ -19,7 +28,7 @@ final class Step: Surface {
     init(_ chat: Chat, _ value: Packet, _ index: Int) {
         options = chat.options
         super.init(frame: .zero)
-        add(order, target, role, context, input, instruction, remove)
+        add(order, target, role, context, input, instruction, rule, remove)
         reset(index)
         target.options(chat.actors.map { $0.s("alias") })
         let alias = value.s("alias")
@@ -35,6 +44,12 @@ final class Step: Surface {
         role.target = self
         role.action = #selector(update)
         context.selectItem(at: min(index, value.isEmpty ? index : value.n("from")))
+        context.target = self
+        context.action = #selector(update)
+        rule.options(Self.labels, value: Self.labelFor(value.s("rule")))
+        rule.target = self
+        rule.action = #selector(update)
+        rule.toolTip = "Если ответ не пройдёт проверку, цепочка остановится. «Включает ответ» допускает смену регистра букв."
         task.string = value.s("text")
         task.textContainerInset = NSSize(width: 6, height: 5)
         task.font = .systemFont(ofSize: 14)
@@ -48,12 +63,19 @@ final class Step: Surface {
         position = index
         order.stringValue = "\(index + 1)"
         context.options(["Только задание"] + (0..<index).map { "Ответ шага \($0 + 1)" })
-        for (j, view) in [target, role, context, task, instruction, remove].enumerated() {
-            view.identify("step\(index)-" + ["actor", "role", "context", "text", "instruction", "remove"][j])
+        for (j, view) in [target, role, context, task, instruction, remove, rule].enumerated() {
+            view.identify("step\(index)-" + ["actor", "role", "context", "text", "instruction", "remove", "rule"][j])
         }
+        updateRule()
+    }
+    func updateRule() {
+        order.textColor = missingInput ? .systemRed : accent
+        rule.menu?.autoenablesItems = false
+        for item in rule.itemArray.suffix(2) { item.isEnabled = context.indexOfSelectedItem > 0 }
     }
     @objc func update() {
         instruction.isHidden = !useCustom
+        updateRule()
         resize()
     }
     var height: CGFloat { useCustom ? 172 : 137 }
@@ -65,6 +87,7 @@ final class Step: Surface {
         target.rect(40, 10, 168, 34)
         role.rect(214, 10, 192, 34)
         context.rect(412, 10, 178, 34)
+        rule.rect(596, 10, min(226, w - 647), 34)
         remove.rect(w - 43, 13, 30, 29)
         instruction.rect(45, 50, w - 67, 27)
         input.rect(45, useCustom ? 85 : 50, w - 67, 72)
@@ -73,8 +96,10 @@ final class Step: Surface {
     func payload() -> Packet {
         let i = role.indexOfSelectedItem
         let r: Any = useCustom ? ["custom": instruction.stringValue.clean] : (options.indices.contains(i) ? options[i].s("id") : "")
-        return ["alias": target.titleOfSelectedItem ?? "", "role": r, "from": max(0, context.indexOfSelectedItem),
-                "text": task.string.clean]
+        var result: Packet = ["alias": target.titleOfSelectedItem ?? "", "role": r,
+                              "from": max(0, context.indexOfSelectedItem), "text": task.string.clean]
+        if !ruleID.isEmpty { result["rule"] = ruleID }
+        return result
     }
 }
 
@@ -82,7 +107,7 @@ final class Sequences: Surface {
     unowned let app: Application
     let back = Click("К чату", "sequencesBack", symbol: "chevron.left")
     let title = label("Цепочки заданий", 22, .semibold, .labelColor)
-    let help = wrap("Шаги выполняются по очереди. Для каждого укажите задачу и выберите, передавать ли ответ с предыдущего шага.")
+    let help = wrap("Выберите участника, роль и источник данных. Проверка остановит цепочку, если ответ не подходит. «Включает ответ» допускает смену регистра.")
     let choose = popup("savedSequence", "Сохранённые цепочки")
     let name = entry("sequenceName", "Название цепочки")
     let save = Click("Сохранить", "saveSequence")
@@ -148,7 +173,7 @@ final class Sequences: Surface {
         for row in steps {
             row.remove.isEnabled = ready && steps.count > 1
             row.task.isEditable = ready
-            for v in [row.target, row.role, row.context, row.instruction] as [NSControl] { v.isEnabled = ready }
+            for v in [row.target, row.role, row.context, row.rule, row.instruction] as [NSControl] { v.isEnabled = ready }
         }
         needsLayout = true
     }
@@ -166,6 +191,7 @@ final class Sequences: Surface {
                 let old = row.context.indexOfSelectedItem
                 row.reset(i)
                 row.context.selectItem(at: old > view.position + 1 ? old - 1 : old == view.position + 1 ? 0 : old)
+                row.updateRule()
             }
             self.refresh()
         }
@@ -187,6 +213,12 @@ final class Sequences: Surface {
         refresh()
     }
     func validate() -> Bool {
+        if let row = steps.first(where: { $0.missingInput }) {
+            document.scrollToVisible(row.frame)
+            note.stringValue = "Шаг \(row.position + 1). Выберите ответ предыдущего шага или измените проверку."
+            note.textColor = .systemRed
+            return false
+        }
         guard !steps.isEmpty, steps.allSatisfy({ !$0.task.string.clean.isEmpty && $0.target.indexOfSelectedItem >= 0
             && (!$0.useCustom || !$0.instruction.stringValue.clean.isEmpty) }) else {
             note.stringValue = "Заполните задания и проверьте участников каждого шага."
@@ -216,7 +248,13 @@ final class Sequences: Surface {
         }
         let paid = names.filter { name in app.chat.external.contains { $0.s("alias") == name } }.count
         if !app.chat.attached.isEmpty { note.stringValue = "Для запуска снимите выбор файлов проекта."; return }
-        if !app.confirm("Выполнить цепочку?", route.joined(separator: " → ") +
+        guard route.count == steps.count else { note.stringValue = "Проверьте участников шагов."; return }
+        let summary = steps.enumerated().map { i, step in
+            let input = step.context.indexOfSelectedItem
+            let check = step.ruleID.isEmpty ? "" : " · " + Step.labelFor(step.ruleID)
+            return "\(i + 1). " + route[i] + (input > 0 ? " · ответ шага \(input)" : "") + check
+        }
+        if !app.confirm("Выполнить цепочку?", summary.joined(separator: "\n") +
                         "\nВнешних запросов по тарифам провайдеров — \(paid). При ошибке цепочка остановится.", "Запустить") { return }
         var packet = app.chat.turn()
         packet["action"] = "sequence"
