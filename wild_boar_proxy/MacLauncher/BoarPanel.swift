@@ -83,6 +83,7 @@ final class BoarPanel: Surface {
     let title = label("Wild Boar Proxy", 21, .semibold, .labelColor)
     let profile = label("Проверяю профиль…", 13)
     let refresh = Click("Проверить статус", "start-refresh", symbol: "arrow.clockwise")
+    let storage = Click("Подтвердить папку WBP…", "start-storage", symbol: "folder")
     let mode = NSSegmentedControl(labels: ["Codex + API", "Только Codex", "Только API"],
                                   trackingMode: .selectOne, target: nil, action: nil)
     let list = NSScrollView()
@@ -95,6 +96,8 @@ final class BoarPanel: Surface {
     let modes = ["chatgpt_plus_api", "chatgpt_only", "api_only"]
     var deliver: (Packet) -> Void = { _ in }
     var adjustSize: () -> Void = {}
+    var chooseStorage: (@escaping (Bool?) -> Void) -> Void = { $0(false) }
+    private var offerFolder = false
     private(set) var rows = [RoleRow]()
     private(set) var snapshot = Packet()
     private(set) var waiting = ""
@@ -133,12 +136,13 @@ final class BoarPanel: Surface {
         checked.contentTintColor = accent
         checked.setAccessibilityElement(false)
         refresh.bind { [weak self] in self?.check() }
+        storage.bind { [weak self] in self?.confirmStorage() }
         preferences.bind { [weak self] in self?.settings() }
         start.bind { [weak self] in self?.launch() }
         refresh.toolTip = "Проверить локальные настройки (⌘R)"
         preferences.toolTip = "Профили и провайдеры WBP (⌘,)"
         start.toolTip = "Открыть отдельное окно (⌘O)"
-        add(mark, title, profile, refresh, mode, list, info, checked, progress, preferences, start)
+        add(mark, title, profile, refresh, mode, list, storage, info, checked, progress, preferences, start)
         update()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -184,6 +188,8 @@ final class BoarPanel: Surface {
             row.separator.isHidden = row === visible.last
         }
         refresh.isEnabled = idle
+        storage.isHidden = !offerFolder || valid || opened
+        storage.isEnabled = idle && !storage.isHidden
         preferences.isEnabled = idle && valid && (!opened || !snapshot.b("official"))
         start.isEnabled = idle && (verifyingUpdate || ((opened || ready) && officialState != "blocked"))
         let official = snapshot.b("official")
@@ -195,7 +201,8 @@ final class BoarPanel: Surface {
         info.textColor = .secondaryLabelColor
         checked.isHidden = true
         if !idle {
-            info.stringValue = waiting == "status" ? "Проверяю настройки…" :
+            info.stringValue = waiting == "folder" ? "Ожидаю подтверждения папки WBP…" :
+                waiting == "status" ? "Проверяю настройки…" :
                 waiting == "verify_update" ? "Сверяю подпись, профиль и доступные модели…" :
                 waiting == "settings" ? "Открываю настройки…" : "Проверяю профиль…"
             progress.startAnimation(nil)
@@ -236,17 +243,45 @@ final class BoarPanel: Surface {
         info.toolTip = info.stringValue
         needsLayout = true
     }
+    private var bootPhase = ""
+    private func confirmStorage() {
+        guard storage.isEnabled, !storage.isHidden, waiting.isEmpty, !opened, !valid else { return }
+        waiting = "folder"
+        update()
+        chooseStorage { [weak self] accepted in
+            guard let self, self.waiting == "folder" else { return }
+            self.waiting = ""
+            switch accepted {
+            case true?: self.check()
+            case false?: self.show("Не удалось подтвердить папку WBP. Проверьте диск и настройки.", error: true)
+            case nil: self.show("Папка не подтверждена. Запуск отменён.")
+            }
+        }
+    }
     func send(_ packet: Packet) {
         guard waiting.isEmpty else { return }
+        offerFolder = false
         waiting = packet.s("action")
+        bootPhase = ""
         note = ""
         update()
         deliver(packet)
     }
     func check() { send(["action": "status"]) }
-    func explainWait() {
+    func explainWait(_ stage: String = "") {
         guard waiting == "status", !opened else { return }
-        info.stringValue = "Проверяю профиль. Если macOS запрашивает доступ WBP к диску, ответьте в системном окне."
+        if !stage.isEmpty { bootPhase = stage }
+        switch bootPhase {
+        case "settings": info.stringValue = "Читаю настройки WBP на этом Mac…"
+        case "storage": info.stringValue = "Проверяю диск с данными WBP…"
+        case "profile": info.stringValue = "Читаю привязку отдельного профиля…"
+        case "controller": info.stringValue = "Запускаю локальный контроллер WBP…"
+        case "checking": info.stringValue = "Проверяю профиль и подпись Codex…"
+        default: info.stringValue = "Проверяю локальный запуск…"
+        }
+        if stage.isEmpty && ["", "profile", "storage"].contains(bootPhase) {
+            info.stringValue += "\nЕсли macOS запрашивает доступ к диску, ответьте в системном окне."
+        }
         info.toolTip = info.stringValue
     }
     func settings() {
@@ -291,6 +326,7 @@ final class BoarPanel: Surface {
         waiting = ""
         guard result.s("status") == "ok" else {
             let code = result.s("machine_error_code")
+            offerFolder = request == "status" && !opened && code == "WBP_LAUNCHER_OFFLINE" && result.b("offerFolder")
             if code == "WBP_LAUNCHER_OFFLINE" || code == "WBP_CONTROLLER_BUSY" { opened = false }
             if request == "status" || code == "WBP_CUSTOM_LAUNCH_CHANGED" || code == "WBP_LAUNCHER_PROFILE"
                 || code == "WBP_LAUNCHER_OFFLINE" || code == "WBP_CONTROLLER_BUSY" {
@@ -368,6 +404,7 @@ final class BoarPanel: Surface {
         refresh.rect(w - side - 165, 28, 166, 30)
         mode.rect(side - 2, 88, w - 2 * side + 4, 33)
         list.rect(side, 134, w - 2 * side, h - 252)
+        storage.rect((w - 250) / 2, list.frame.midY - 17, 250, 34)
         let active = activeRows
         let yEnd = active.reduce(CGFloat.zero) { $0 + $1.rowHeight }
         roster.rect(0, 0, list.contentSize.width, max(list.contentSize.height, yEnd))

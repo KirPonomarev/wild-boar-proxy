@@ -187,6 +187,60 @@ class NativeStartTests(unittest.TestCase):
 
 
 class ControllerIntegrationTests(unittest.TestCase):
+    def test_native_storage_problem_halts_before_controller_and_reports_only_local_stages(self):
+        from wild_boar_proxy import workflow_desktop_release as release
+        with tempfile.TemporaryDirectory() as work:
+            home = Path(work).resolve()
+            root = home / "data area"
+            root.mkdir(mode=0o700)
+            for name in ("home", "profile", "managed"):
+                (root / name).mkdir()
+            config = home / release.DEPLOYMENT_CONFIG
+            config.parent.mkdir(parents=True)
+            config.write_text(json.dumps({"data_root": str(root), "port": 8989,
+                                          "owner_authorization_phrase": "never-emit"}))
+            config.chmod(0o600)
+            read, write = os.pipe()
+            source, sink = os.pipe()
+            with (os.fdopen(read, "rb") as stream, os.fdopen(write, "wb"),
+                  os.fdopen(source, "rb") as replies, os.fdopen(sink, "wb") as target,
+                  patch.object(release.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=work)),
+                  patch.object(release, "configure_process") as configure,
+                  patch.object(release, "load_workflow_companion", side_effect=PermissionError("never-emit")),
+                  patch.object(sys, "platform", "darwin"),
+                  patch.object(sys, "stdin", SimpleNamespace(buffer=stream)),
+                  patch.object(sys, "stdout", SimpleNamespace(buffer=target)),
+                  patch.object(sys, "stderr", io.StringIO()) as err,
+                  patch.dict(os.environ, {"WBP_BOOT_EVENTS": "1"})):
+                self.assertEqual(release.main(["--native-launcher"]), 4)
+                self.assertNotIn("WBP_BOOT_EVENTS", os.environ)
+                self.assertNotIn("never-emit", err.getvalue())
+                target.close()
+                self.assertEqual([json.loads(line) for line in replies], [
+                    {"boot": stage} for stage in ("settings", "storage", "profile")])
+                configure.assert_not_called()
+            config.chmod(0o644)
+            progress = Mock()
+            with self.assertRaises(ValueError):
+                release.load_deployment(config, progress=progress)
+            progress.assert_not_called()
+
+    def test_native_boot_reports_only_an_opted_in_pipe_and_fixed_stage_names(self):
+        from wild_boar_proxy import workflow_desktop_release as release
+        read, write = os.pipe()
+        source, sink = os.pipe()
+        with (os.fdopen(read, "rb") as stream, os.fdopen(write, "wb"),
+              os.fdopen(source, "rb") as replies, os.fdopen(sink, "wb") as target):
+            release.boot_progress(False, stream, target, "storage")
+            release.boot_progress(True, stream, io.BytesIO(), "storage")
+            with self.assertRaises(ValueError):
+                release.boot_progress(True, stream, target, "not-a-stage")
+            for stage in ("settings", "storage", "profile", "controller", "checking"):
+                release.boot_progress(True, stream, target, stage)
+            target.close()
+            self.assertEqual([json.loads(line) for line in replies], [
+                {"boot": stage} for stage in ("settings", "storage", "profile", "controller", "checking")])
+
     def test_only_the_owned_workspace_can_receive_focus(self):
         client = panel.NativeClient(Mock(), Mock())
         self.assertEqual(client.focus()["machine_error_code"], "WBP_CUSTOM_CLOSED")
@@ -278,20 +332,58 @@ class NativeMacTests(unittest.TestCase):
             peer.write_text(
                 "#!/bin/sh\n"
                 "test \"$#\" = 1 && test \"$1\" = --native-launcher && test -z \"$FIXTURE_PARENT\" || exit 2\n"
+                "test \"$WBP_BOOT_EVENTS\" = 1 || exit 2\n"
+                "printf '%s\\n' '{\"boot\":\"settings\"}' '{\"boot\":\"storage\"}'\n"
+                "printf '%s\\n' '{\"boot\":\"profile\"}' '{\"boot\":\"controller\"}' '{\"boot\":\"checking\"}'\n"
                 "read -r line && printf '%s\\n' '{\"status\":\"ok\",\"marker\":\"local\"}'\n"
                 "read -r line && printf '%s\\n' '{\"status\":\"blocked\"}'\n"
             )
             peer.chmod(0o700)
             late = Path(folder) / "late"
-            late.write_text("#!/bin/sh\nread -r line\nread -r again\n")
+            # Closing the input pipe does not interrupt a file open. The
+            # first process must be retired before another status can retry.
+            late.write_text(
+                "#!/bin/sh\n"
+                "read -r line || exit 2\n"
+                "if test -f \"$0.once\"; then printf '%s\\n' '{\"status\":\"ok\",\"marker\":\"recovered\"}'; exit 0; fi\n"
+                ": > \"$0.once\"\n"
+                "printf '%s\\n' '{\"boot\":\"settings\"}' '{\"boot\":\"storage\"}' '{\"boot\":\"profile\"}'\n"
+                "exec /bin/sleep 6\n"
+            )
             late.chmod(0o700)
+            closed = Path(folder) / "closed"
+            closed.write_text("#!/bin/sh\nread -r line || exit 2\nexec 1>&-\nexec /bin/sleep 6\n")
+            closed.chmod(0o700)
+            active = Path(folder) / "active"
+            # An established controller can own a real window. A timeout on
+            # another status cannot kill it or initiate a replacement.
+            active.write_text(
+                "#!/bin/sh\nread -r line || exit 2\n"
+                "printf '%s\\n' '{\"status\":\"ok\",\"opened\":true}'\n"
+                "read -r line || exit 2\n"
+                "/bin/sleep 1\n: > \"$0.intact\"\n"
+            )
+            active.chmod(0o700)
+            deployment = (Path(folder) / "test disk" / "desktops" / "fixture").resolve()
+            deployment.mkdir(parents=True, mode=0o700)
+            for name in ("home", "profile", "managed"):
+                (deployment / name).mkdir(mode=0o700)
+            binding = deployment / "workflow-companion.json"
+            binding.write_text("{}")
+            binding.chmod(0o600)
+            settings = (Path(folder) / "deployment.json").resolve()
+            settings.write_text(json.dumps({"data_root": str(deployment), "port": 8989,
+                                             "owner_authorization_phrase": "fixture"}))
+            settings.chmod(0o600)
             result = json.loads(subprocess.check_output(
-                [exe, peer, late], cwd=folder, timeout=90, env={**os.environ, "FIXTURE_PARENT": "private"},
+                [exe, peer, late, closed, active, settings, deployment], cwd=folder,
+                timeout=90, env={**os.environ, "FIXTURE_PARENT": "private"},
                 input=json.dumps(native_start_fixture()).encode(),
             ))
+            self.assertTrue(Path(str(active) + ".intact").is_file())
         self.assertFalse(result["visible"])
         self.assertGreater(result["targets"], 150)
-        expected = {"start-mode","start-open","start-refresh","start-settings"}
+        expected = {"start-mode","start-open","start-refresh","start-settings","start-storage"}
         expected.update(f"start-{k}-{i}" for k in ("instruction","role") for i in range(4))
         self.assertEqual(set(result["controls"]), expected)
         aliases = ["Codex", "DIP", "Kim", "Check"]

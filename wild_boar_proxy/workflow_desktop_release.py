@@ -12,6 +12,7 @@ import pwd
 import stat
 import sys
 import tempfile
+from typing import BinaryIO, Callable
 
 from .workflow_companion import load_workflow_companion
 
@@ -19,7 +20,22 @@ DEPLOYMENT_CONFIG = Path("Library/Application Support/Wild Boar Proxy/desktop.js
 _DEPLOYMENT_FIELDS = {"data_root", "port", "owner_authorization_phrase"}
 
 
-def load_deployment(config: Path) -> tuple[Path, int, str]:
+def boot_progress(enabled: bool, source: BinaryIO, sink: BinaryIO, stage: str) -> None:
+    """Optional preamble of fixed stages on the launcher's private pipes only."""
+    if not enabled:
+        return
+    if stage not in ("settings", "storage", "profile", "controller", "checking"):
+        raise ValueError("Invalid launch stage")
+    try:
+        if not all(stat.S_ISFIFO(os.fstat(f.fileno()).st_mode) for f in (source, sink)):
+            return
+    except (AttributeError, OSError, ValueError):
+        return
+    sink.write(json.dumps({"boot": stage}).encode("ascii") + b"\n")
+    sink.flush()
+
+
+def load_deployment(config: Path, *, progress: Callable[[str], None] | None = None) -> tuple[Path, int, str]:
     with os.fdopen(os.open(config, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
         info = os.fstat(handle.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
@@ -38,6 +54,8 @@ def load_deployment(config: Path) -> tuple[Path, int, str]:
         raise ValueError("Invalid desktop panel port.")
     if not isinstance(authorization, str) or not authorization:
         raise ValueError("Live desktop deployment requires the owner's authorization.")
+    if progress:
+        progress("storage")
     root = Path(path).resolve(strict=True)
     info = root.stat()
     if not root.is_dir() or info.st_uid != os.getuid() or info.st_mode & 0o077:
@@ -96,8 +114,16 @@ def main(argv: list[str]) -> int:
         return 2
     owner_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
     config = owner_home / DEPLOYMENT_CONFIG
+    events = native and os.environ.pop("WBP_BOOT_EVENTS", "") == "1"
+
+    def report(stage: str) -> None:
+        if events:
+            boot_progress(True, sys.stdin.buffer, sys.stdout.buffer, stage)
+
     try:
-        root, port, authorization = load_deployment(config)
+        report("settings")
+        root, port, authorization = load_deployment(config, progress=report)
+        report("profile")
         try:
             companion = load_workflow_companion(root)
             if companion is not None:
@@ -109,12 +135,14 @@ def main(argv: list[str]) -> int:
         except (OSError, ValueError):
             print("Workflow companion binding is unavailable. The API workflow panel remains available.", file=sys.stderr)
             companion = None
+        report("controller")
         configure_process(root)
         from .desktop_web_shell import FULL_ACTION_PHASE, run_desktop_web_shell
         from .native_launcher import controller_lease, run
 
         with controller_lease(root):
             if native:
+                report("checking")
                 return run(root, companion, authorization, sys.stdin.buffer, sys.stdout.buffer)
             return run_desktop_web_shell(
                 port=port,

@@ -6693,6 +6693,8 @@ def render_launchable_package_info_plist(
   <string>NSApplication</string>
   <key>NSQuitAlwaysKeepsWindows</key>
   <false/>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>WBP проверяет отдельный профиль и сохраняет его настройки на съёмном диске.</string>
   <key>LSMultipleInstancesProhibited</key>
   <true/>""" if native_launcher else ""
     return f"""<?xml version="1.0" encoding="UTF-8"?>

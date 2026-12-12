@@ -11,7 +11,7 @@ func require(_ condition: @autoclosure () -> Bool, _ why: String = "", _ line: I
 
 @main
 struct StartChecks {
-    static func streamTest(_ executable: String, _ late: String) {
+    static func streamTest(_ executable: String, _ late: String, _ closed: String, _ active: String) {
         let channel = ControllerPipe(URL(fileURLWithPath: executable))
         var replies = [Packet]()
         for action in ["status", "settings"] {
@@ -24,20 +24,88 @@ struct StartChecks {
         require(replies.map { $0.s("status") } == ["ok", "blocked"],
                 "two private pipe replies, got \(replies.map { $0.s("status") })")
         require(replies.first?.s("marker") == "local")
-        let stalled = ControllerPipe(URL(fileURLWithPath: late), checkMilliseconds: 60)
+        let stalled = ControllerPipe(URL(fileURLWithPath: late), checkMilliseconds: 350)
         var refused = [String]()
+        var reason = ""
         for action in ["status", "open"] {
-            stalled.send(["action": action]) { packet in refused.append(packet.s("machine_error_code")) }
+            stalled.send(["action": action]) { packet in
+                refused.append(packet.s("machine_error_code"))
+                if action == "status" {
+                    reason = packet.s("human_message")
+                    require(packet.b("offerFolder"))
+                } else { require(!packet.b("offerFolder")) }
+            }
         }
         while refused.count < 2 && Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }
         require(refused == ["WBP_LAUNCHER_OFFLINE", "WBP_LAUNCHER_OFFLINE"], "no replay on timeout")
+        require(reason.contains("профил"), "show the actual blocked stage")
+        var recovered = ""
+        stalled.send(["action": "status"]) { packet in recovered = packet.s("marker") }
+        let retryLimit = Date().addingTimeInterval(2)
+        while recovered.isEmpty && Date() < retryLimit {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        require(recovered == "recovered", "a hung first check left a worker blocking the next status")
+        func check(_ pipe: ControllerPipe) -> Packet {
+            var packet: Packet?
+            pipe.send(["action": "status"]) { packet = $0 }
+            let limit = Date().addingTimeInterval(2)
+            while packet == nil && Date() < limit {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            require(packet != nil, "closed pipe cannot wait indefinitely on a running process")
+            return packet!
+        }
+        let incomplete = check(ControllerPipe(URL(fileURLWithPath: closed), checkMilliseconds: 350))
+        require(incomplete.s("status") == "blocked" && !incomplete.b("offerFolder"))
+        let running = ControllerPipe(URL(fileURLWithPath: active), checkMilliseconds: 350)
+        require(check(running).b("opened"))
+        let timeout = check(running)
+        require(timeout.s("status") == "blocked" && !timeout.b("offerFolder"))
+        require(check(running).s("human_message").contains("активны"))
+        let intact = active + ".intact", finish = Date().addingTimeInterval(2)
+        while !FileManager.default.fileExists(atPath: intact) && Date() < finish {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        require(FileManager.default.fileExists(atPath: intact), "the established controller was killed")
+    }
+
+    static func folderTest(_ settings: String, _ root: String) throws {
+        let config = URL(fileURLWithPath: settings)
+        let folder = URL(fileURLWithPath: root, isDirectory: true)
+        let parent = folder.deletingLastPathComponent()
+        let mount = parent.deletingLastPathComponent()
+        let fm = FileManager.default
+        let binding = folder.appendingPathComponent("workflow-companion.json")
+        require(DeploymentFolder.read(config: config) == nil, "not a mounted volume")
+        let pinned = DeploymentFolder.read(config: config, volume: mount)
+        require(pinned?.matches(folder) == true)
+        require(pinned?.matches(parent) == false && pinned?.matches(folder.appendingPathComponent("home")) == false)
+        let alias = parent.appendingPathComponent("alias")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: folder)
+        require(pinned?.matches(alias) == false)
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: config.path)
+        require(DeploymentFolder.read(config: config, volume: mount) == nil)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: config.path)
+        let original = binding.appendingPathExtension("original")
+        try fm.moveItem(at: binding, to: original)
+        try fm.createSymbolicLink(at: binding, withDestinationURL: original)
+        require(DeploymentFolder.read(config: config, volume: mount) == nil)
+        try fm.removeItem(at: binding)
+        try fm.copyItem(at: original, to: binding)
+        require(DeploymentFolder.read(config: config, volume: mount) != nil)
+        require(pinned?.matches(folder) == false, "changed binding allowed")
     }
 
     static func main() throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
-        if CommandLine.arguments.count == 3 { streamTest(CommandLine.arguments[1], CommandLine.arguments[2]) }
+        let args = CommandLine.arguments
+        if args.count == 7 {
+            streamTest(args[1], args[2], args[3], args[4])
+            try folderTest(args[5], args[6])
+        }
         let config = try JSONSerialization.jsonObject(with: Data(readLine()!.utf8)) as! Packet
         let host = StartApplication(URL(fileURLWithPath: "/unused"))
         let view = host.area
@@ -90,6 +158,25 @@ struct StartChecks {
         require(!view.start.isEnabled)
         refresh(unavailable)
         require(!view.start.isEnabled && view.info.stringValue == unavailable["human_message"])
+        require(view.storage.isHidden)
+        var storageError: Packet = unavailable
+        storageError["offerFolder"] = true
+        refresh(storageError)
+        var chosen: ((Bool?) -> Void)?
+        view.chooseStorage = { chosen = $0 }
+        click(view.storage)
+        view.check()
+        require(chosen != nil && packets.isEmpty && !view.refresh.isEnabled && !view.start.isEnabled)
+        chosen?(nil)
+        require(packets.isEmpty && view.refresh.isEnabled && !view.storage.isHidden)
+        click(view.storage)
+        chosen?(false)
+        require(packets.isEmpty && !view.start.isEnabled && view.info.stringValue.contains("папку"))
+        click(view.storage)
+        chosen?(true)
+        require(expect("status").count == 1 && !view.start.isEnabled && view.storage.isHidden)
+        view.receive(unavailable)
+        require(view.storage.isHidden)
         refresh(config)
         require(view.rows.count == 4 && view.start.isEnabled && view.mode.selectedSegment == 0)
         require(!view.profile.stringValue.hasSuffix("Free · Free"))

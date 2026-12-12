@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.8.0**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.8.1**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.8.0 · Dedicated first-party window on macOS.** Use this candidate only
+**0.8.1 · Dedicated first-party window on macOS.** Use this candidate only
 with the already approved separate desktop login on this Mac. The official
 client supplies its interface, model selector, reasoning controls, project
 tools, conversations and account limits. WBP owns the launcher, connection
@@ -124,7 +124,12 @@ provides no OS-level isolation from other files or applications.
    under the title and press **Проверить статус**. If the deployment is
    on a removable drive, macOS may ask for access to that drive. A pending
    permission, missing approval, unknown identity or occupied profile blocks
-   launch. Leave the primary app and its login alone.
+   launch. Leave the primary app and its login alone. If the first read
+   of the binding stalls, WBP releases that startup check. Retry with
+   **Проверить статус**. **Подтвердить папку WBP…** lets you confirm the
+   configured WBP directory through the macOS picker. Check the directory
+   before confirming. Cancelling leaves launch blocked. Confirmation only
+   repeats status and never changes the deployment or accepts an update.
 2. Select **Codex + API** or **Только Codex** and the roles for this run.
    **Открыть Codex** starts the installed signed executable with a separate
    window directory, home, Codex home, file-based login and pinned workspace.
@@ -437,6 +442,11 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+To roll back 0.8.1, finish work in the dedicated window, quit it, verify
+its exit in WBP and quit WBP. Restore the saved 0.8.0 WBP bundle in
+Applications. Keep the profile, external storage and approvals in place.
+The earlier release lacks the bounded initial read and folder confirmation.
 
 To roll back 0.8.0, finish any work in the dedicated window, quit that
 instance, and check that WBP sees it close. Quit WBP. Restore the saved

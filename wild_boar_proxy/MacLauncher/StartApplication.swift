@@ -17,9 +17,15 @@ final class ControllerPipe {
         self.checkMilliseconds = checkMilliseconds
     }
 
-    private func disown() {
-        // A late packet must not be interpreted as the next reply. Closing
-        // our pipes cannot kill a live workspace or discard its draft.
+    private func disown(firstStatus: Bool = false) {
+        // A new controller has received exactly one read-only status and
+        // cannot own a workspace. Closing the pipe alone won't wake a file
+        // open. Never terminate a controller after its initial handshake.
+        if firstStatus, let child = worker, child.isRunning {
+            child.terminate()
+            let limit = DispatchTime.now() + .milliseconds(500)
+            while child.isRunning && DispatchTime.now() < limit { Thread.sleep(forTimeInterval: 0.01) }
+        }
         try? input?.close()
         try? output?.close()
         input = nil
@@ -33,7 +39,7 @@ final class ControllerPipe {
         process.executableURL = executable
         process.currentDirectoryURL = URL(fileURLWithPath: "/")
         process.arguments = ["--native-launcher"]
-        process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8",
+        process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "WBP_BOOT_EVENTS": "1",
                                "TMPDIR": NSTemporaryDirectory()]
         process.standardInput = requests
         process.standardOutput = replies
@@ -43,75 +49,117 @@ final class ControllerPipe {
         input = requests.fileHandleForWriting
         output = replies.fileHandleForReading
     }
-    private func exchange(_ request: Packet) -> Packet {
+    private func startupTimeout(_ stage: String) -> String {
+        let stalled: String
+        switch stage {
+        case "settings": stalled = "WBP не смог прочитать локальные настройки."
+        case "storage": stalled = "Диск с данными WBP не ответил."
+        case "profile": return "Не удалось прочитать привязку профиля.\nПодтвердите папку WBP или проверьте статус ещё раз."
+        case "controller": stalled = "Контроллер WBP не запустился."
+        case "checking": stalled = "Проверка профиля и версии Codex задержалась."
+        default: stalled = "Локальный запуск WBP задержался."
+        }
+        return stalled + "\nНажмите «Проверить статус» ещё раз."
+    }
+
+    private func exchange(_ request: Packet, _ progress: @escaping (String) -> Void) -> Packet {
         let failure = ["status": "blocked", "machine_error_code": "WBP_LAUNCHER_OFFLINE",
                      "human_message": "Запуск недоступен. Проверьте локальную установку WBP."]
+        let first = worker?.isRunning != true
+        let stages = ["settings", "storage", "profile", "controller", "checking"]
+        var stage = 0
+        func interrupted() -> Packet {
+            disown(firstStatus: first)
+            return failure
+        }
         do {
-            if worker?.isRunning != true {
+            if first {
                 guard request.s("action") == "status" else { return failure }
                 if retiring?.isRunning == true {
                     return ["status": "blocked", "machine_error_code": "WBP_LAUNCHER_OFFLINE",
-                            "human_message": "Предыдущая проверка ещё идёт. Проверьте запрос macOS на доступ к диску."]
+                            "human_message": "Предыдущее окно или операция ещё активны. Повторите проверку позже."]
                 }
                 retiring = nil
                 try start()
             }
-            guard let input, let output else { return failure }
+            guard let input, let output else { return interrupted() }
             var data = try JSONSerialization.data(withJSONObject: request)
             data.append(10)
-            guard data.count <= 131072 else { return failure }
+            guard data.count <= 131072 else { return interrupted() }
             try input.write(contentsOf: data)
             var reply = Data()
             // A controller keeps stdout open across requests. A buffered
             // read can wait for the rest of the block after a short reply.
             var part = [UInt8](repeating: 0, count: 16384)
             let budget = request.s("action") == "status" ? checkMilliseconds : 120000
-            let end = DispatchTime.now() + .milliseconds(budget)
+            let begin = DispatchTime.now()
+            let end = begin + .milliseconds(budget)
+            let bootEnd = begin + .milliseconds(min(budget, 30000))
             var fd = pollfd(fd: output.fileDescriptor, events: Int16(POLLIN), revents: 0)
-            repeat {
+            var bytes = 0
+            while true {
                 let now = DispatchTime.now()
-                let left = now >= end ? 0 : Int32((end.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000)
+                let until = first && stage < stages.count ? bootEnd : end
+                let left = now >= until ? 0 : Int32((until.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000)
                 let ready = poll(&fd, 1, left)
                 if ready < 0 && errno == EINTR { continue }
                 if ready == 0 {
-                    disown()
-                    return ["status": "blocked", "machine_error_code": "WBP_LAUNCHER_OFFLINE",
-                            "human_message": request.s("action") == "status" ?
-                                "Проверьте запрос macOS на доступ к диску с профилем. Затем обновите статус." :
-                                "Ответ задержался. Проверьте статус перед повторным запуском."]
+                    var result = interrupted()
+                    if first && stage > 0 && stages[stage - 1] == "profile" { result["offerFolder"] = true }
+                    result["human_message"] = first ? startupTimeout(stage == 0 ? "" : stages[stage - 1]) :
+                        "Ответ задержался. Проверьте статус перед повторным запуском."
+                    return result
                 }
-                guard ready > 0 else { disown(); return failure }
+                guard ready > 0 else { return interrupted() }
                 let count = part.withUnsafeMutableBytes { buffer in
                     Darwin.read(output.fileDescriptor, buffer.baseAddress!, buffer.count)
                 }
                 if count < 0 && errno == EINTR { continue }
-                guard count > 0, reply.count + count <= 131072 else {
-                    defer { disown() }
+                bytes += count
+                guard count > 0, bytes <= 131072 else {
+                    defer { disown(firstStatus: first) }
                     if count == 0, let child = worker {
-                        child.waitUntilExit()
+                        // EOF is not proof of process exit. Do not block the
+                        // launcher if a controller closed stdout early.
+                        let limit = DispatchTime.now() + .milliseconds(500)
+                        while child.isRunning && DispatchTime.now() < limit { Thread.sleep(forTimeInterval: 0.01) }
+                        guard !child.isRunning, child.terminationReason == .exit else { return failure }
                         if child.terminationStatus == 3 {
                             return ["status": "blocked", "machine_error_code": "WBP_CONTROLLER_BUSY",
                                     "human_message": "Этот профиль уже открыт в другом WBP. Закройте его и проверьте статус."]
                         }
                         if child.terminationStatus == 4 {
                             return ["status": "blocked", "machine_error_code": "WBP_LAUNCHER_OFFLINE",
+                                    "offerFolder": first && stage > 0 && stages[stage - 1] == "profile",
                                     "human_message": "У WBP нет доступа к папке профиля. Проверьте доступ к диску в macOS."]
                         }
                     }
                     return failure
                 }
                 reply.append(contentsOf: part.prefix(count))
-            } while reply.last != 10
-            guard let packet = try JSONSerialization.jsonObject(with: reply) as? Packet else {
-                disown()
-                return failure
+                while let newline = reply.firstIndex(of: 10) {
+                    guard let packet = try JSONSerialization.jsonObject(with: reply[..<newline]) as? Packet else {
+                        return interrupted()
+                    }
+                    reply.removeSubrange(...newline)
+                    if packet["boot"] != nil {
+                        guard first, packet.count == 1, stage < stages.count,
+                              packet.s("boot") == stages[stage] else { return interrupted() }
+                        let label = stages[stage]
+                        stage += 1
+                        DispatchQueue.main.async { progress(label) }
+                        continue
+                    }
+                    guard reply.isEmpty, stage == 0 || stage == stages.count else { return interrupted() }
+                    return packet
+                }
             }
-            return packet
-        } catch { disown(); return failure }
+        } catch { return interrupted() }
     }
-    func send(_ request: Packet, _ reply: @escaping (Packet) -> Void) {
+    func send(_ request: Packet, progress: @escaping (String) -> Void = { _ in },
+              _ reply: @escaping (Packet) -> Void) {
         queue.async {
-            let result = self.exchange(request)
+            let result = self.exchange(request, progress)
             DispatchQueue.main.async { reply(result) }
         }
     }
@@ -159,13 +207,19 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         window.contentView = area
         window.center()
         area.adjustSize = { [weak self] in self?.fitTeam() }
+        area.chooseStorage = { [weak self] reply in
+            guard let self else { reply(false); return }
+            DeploymentPicker.choose(in: self.window, completion: reply)
+        }
         area.deliver = { [weak self] request in
             if request.s("action") == "status" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
                     self?.area.explainWait()
                 }
             }
-            self?.channel.send(request) { [weak self] packet in
+            self?.channel.send(request, progress: { [weak self] stage in
+                self?.area.explainWait(stage)
+            }) { [weak self] packet in
                 guard let self else { return }
                 self.area.receive(packet)
                 self.fitTeam()
