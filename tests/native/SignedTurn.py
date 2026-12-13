@@ -3,7 +3,7 @@
 """Opt-in macOS turn protocol check: python3 -m tests.native.SignedTurn.
 
 The vendor app-server, MCP, role routing and approval requests are real.
-Both the model's choices and the provider reply are scripted, with no login.
+Both model decisions and provider answers are scripted, with no login.
 Only the private test socket and one ephemeral loopback port are accessible.
 """
 from __future__ import annotations
@@ -23,8 +23,11 @@ from unittest.mock import patch
 
 from tests import test_desktop_team as fixture
 from tests.native import SignedCodex as signed
+from tests.test_custom_providers import slot
 from wild_boar_proxy import desktop_bridge, desktop_profile
+from wild_boar_proxy.custom_workspace import _instruction
 from wild_boar_proxy.desktop_skill import SkillLease
+from wild_boar_proxy.external_models import credentials
 
 PROMPT = "$wbp Кодекс, поручи Дипу как ревьюеру проверить 17 × 19."
 TASK = {"recipient": "DIP", "role": "reviewer", "task": "Сколько будет 17 × 19?"}
@@ -38,34 +41,41 @@ class ScriptedModel(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0))
         state = self.server.state
         if (self.path != "/v1/responses" or "Authorization" in self.headers or "Cookie" in self.headers
-                or not 1 <= length <= 1_000_000 or state.requests >= 3):
+                or not 1 <= length <= 1_000_000 or state.phase > len(state.calls) or state.requests >= 12):
             state.invalid = True
             self.send_error(400)
             return
         body = json.loads(self.rfile.read(length))
         state.requests += 1
         context = json.dumps(body["input"], ensure_ascii=False)
-        if state.requests == 1:
-            state.prepared = (PROMPT in context and "Кому адресовано задание" in context
+        if state.phase == 0:
+            state.prepared = (state.prompt in context and "Кому адресовано задание" in context
                               and any(tool["type"] == "namespace" and tool.get("name") == "mcp__wbp"
                                       for tool in body["tools"]))
         else:
             outputs = [i for i in body["input"] if i["type"] == "function_call_output"]
-            # Keep only the structured WBP result. Runtime timing text can
-            # contain the same digits as the arithmetic reply.
+            if not outputs or outputs[-1]["call_id"] != state.expected_id:
+                state.invalid = True
+                self.send_error(400)
+                return
+            # A tool may report timing and other text before its JSON result.
             result = {}
             for block in outputs[-1]["output"]:
                 if isinstance(block, dict) and block.get("text", "").startswith("{"):
                     result = json.loads(block["text"])
-            state.outputs.append((outputs[-1]["call_id"], result))
-        if state.requests <= 2:
-            name, args = ("team", {}) if state.requests == 1 else ("ask", TASK)
+            state.outputs.append(result)
+        if state.phase < len(state.calls):
+            name, args = state.calls[state.phase]
+            state.expected_id = f"call_{state.requests}_{name}"
             item = {"type": "function_call", "namespace": "mcp__wbp", "name": name,
-                    "call_id": "call_" + name, "arguments": json.dumps(args, ensure_ascii=False)}
+                    "call_id": state.expected_id, "arguments": json.dumps(args, ensure_ascii=False)}
         else:
-            reply = "fixture received" if state.outputs[-1][1].get("reply") == "323" else "fixture withheld"
-            item = {"type": "message", "id": "msg", "role": "assistant",
+            reply = "fixture received" if state.outputs[-1].get("reply") else "fixture withheld"
+            if len(state.calls) == 1:
+                reply = "fixture roster"
+            item = {"type": "message", "id": f"msg_{state.requests}", "role": "assistant",
                     "content": [{"type": "output_text", "text": reply}]}
+        state.phase += 1
         rid = f"resp_{state.requests}"
         events = [{"type": "response.created", "response": {"id": rid}},
                   {"type": "response.output_item.done", "item": item},
@@ -101,11 +111,21 @@ def notifications(rpc):
 
 @unittest.skipUnless(sys.platform == "darwin", "Requires macOS")
 class SignedTurn(unittest.TestCase):
-    def exercise(self, decision):
+    def start_thread(self, *, three_providers=False, prompts=True):
         desktop_profile.signature()
         setup = fixture.TeamTests()
         self.addCleanup(setup.doCleanups)
         setup.setUp()
+        if three_providers:
+            extra = [slot("kimi", "Moon", nicknames=["Ким"]), slot("glm", "Analyst")]
+            for member in extra:
+                credentials.admit_native_credential(setup.providers.paths, provider=member["provider"],
+                                                     value="only-in-fixture", replace=False)
+            self.slots = [slot(nicknames=["Scout", "Скаут"]), *extra]
+            setup.providers.save(self.slots, 1)
+            setup.team = setup.make(choices={"Codex": "orchestrator", "DIP": "developer",
+                                             "Moon": "researcher", "Analyst": "tester"})
+        self.fixture = setup
         root = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/private/tmp"))).resolve()
         home = root / "codex-home"
         home.mkdir(mode=0o700)
@@ -120,7 +140,7 @@ class SignedTurn(unittest.TestCase):
         overlay = desktop_profile.Overlay(base, "12345678-2222-4111-bbbb-222222222222", bridge.endpoint)
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), ScriptedModel)
-        server.state = state = SimpleNamespace(requests=0, prepared=False, outputs=[], invalid=False)
+        server.state = self.script = SimpleNamespace(requests=0, phase=1, calls=[], invalid=False)
         service = Thread(target=server.serve_forever, daemon=True)
         service.start()
         self.addCleanup(server.server_close)
@@ -144,28 +164,40 @@ class SignedTurn(unittest.TestCase):
         rpc.request("initialize", clientInfo={"name": "wbp_check", "version": "0.8"},
                     capabilities={"experimentalApi": True})
         rpc.send({"method": "initialized", "params": {}})
-        policy = "on-request" if decision else "never"
+        policy = "on-request" if prompts else "never"
         thread = rpc.request("thread/start", ephemeral=True, cwd=str(root),
                              sandbox="read-only", approvalPolicy=policy)
         self.assertEqual((thread["sandbox"]["type"], thread["modelProvider"], thread["approvalPolicy"]),
                          ("readOnly", "fixture", policy))
-        tid = thread["thread"]["id"]
-        run = rpc.request("turn/start", threadId=tid, input=[
-            {"type": "text", "text": PROMPT, "textElements": []},
-            {"type": "skill", "name": "wbp", "path": str(skill.path)}])
-        approved = decision == "accept"
+        self.tid, self.rpc, self.skill = thread["thread"]["id"], rpc, skill
+        self.turns = set()
+
+    def turn(self, prompt, steps=()):
+        """Only the fake model chooses tools. The signed engine must request each decision."""
+        state, rpc, setup = self.script, self.rpc, self.fixture
+        state.prompt, state.phase, state.outputs, state.prepared = prompt, 0, [], False
+        state.calls = [("team", {})] + [("ask", args) for args, _ in steps]
+        before = setup.network.call_count
+        run = rpc.request("turn/start", threadId=self.tid, input=[
+            {"type": "text", "text": prompt, "textElements": []},
+            {"type": "skill", "name": "wbp", "path": str(self.skill.path)}])
+        turn_id = run["turn"]["id"]
+        self.assertNotIn(turn_id, self.turns)
+        self.turns.add(turn_id)
         choices, tools, answers = [], [], []
         for packet in notifications(rpc):
             method, params = packet.get("method"), packet.get("params", {})
             if "id" in packet:
                 self.assertEqual(method, "mcpServer/elicitation/request")
-                self.assertEqual((params["threadId"], params["serverName"]), (tid, "wbp"))
-                self.assertEqual(params["_meta"]["tool_params"], TASK)
+                self.assertEqual((params["threadId"], params["serverName"]), (self.tid, "wbp"))
+                self.assertLess(len(choices), len(steps))
+                task, decision = steps[len(choices)]
+                self.assertEqual(params["_meta"]["tool_params"], task)
                 self.assertIn(decision, ("accept", "decline", "cancel"))
-                self.assertFalse(choices)
-                setup.network.assert_not_called()
+                self.assertEqual(setup.network.call_count, before + choices.count("accept"))
                 choices.append(decision)
-                rpc.send({"id": packet["id"], "result": {"action": decision, "content": {} if approved else None}})
+                result = {"action": decision, "content": {} if decision == "accept" else None}
+                rpc.send({"id": packet["id"], "result": result})
             if method == "item/completed":
                 item = params["item"]
                 if item["type"] == "mcpToolCall":
@@ -173,23 +205,37 @@ class SignedTurn(unittest.TestCase):
                 if item["type"] == "agentMessage":
                     answers.append(item["text"])
             if method == "turn/completed":
-                self.assertEqual((params["turn"]["id"], params["turn"]["status"]), (run["turn"]["id"], "completed"))
+                self.assertEqual(params["threadId"], self.tid)
+                self.assertEqual((params["turn"]["id"], params["turn"]["status"]), (turn_id, "completed"))
                 break
-        self.assertEqual((state.requests, state.prepared, state.invalid), (3, True, False))
-        self.assertEqual(choices, [decision] if decision else [])
-        self.assertEqual(tools, [("wbp", "team", "completed"), ("wbp", "ask", "completed" if approved else "failed")])
-        self.assertEqual((setup.network.call_count, setup.team.answer_count), (int(approved), int(approved)))
-        self.assertEqual([x[0] for x in state.outputs], ["call_team", "call_ask"])
-        actors = state.outputs[0][1]["participants"]
-        self.assertEqual([(actor["name"], actor["role"]) for actor in actors],
-                         [("Codex", "Оркестратор"), ("DIP", "Разработчик")])
-        self.assertEqual(answers, ["fixture received" if approved else "fixture withheld"])
-        if approved:
-            result = state.outputs[1][1]
-            self.assertEqual((result["recipient"], result["provider"], result["role"], result["reply"]),
-                             ("DIP", "deepseek", "Ревьюер", "323"))
+        self.assertEqual((state.phase, state.prepared, state.invalid), (len(steps) + 2, True, False))
+        self.assertEqual(choices, [choice for _, choice in steps if choice])
+        expected = [("wbp", "team", "completed")]
+        expected.extend(("wbp", "ask", "completed" if d == "accept" else "failed") for _, d in steps)
+        self.assertEqual(tools, expected)
+        total = before + choices.count("accept")
+        self.assertEqual((setup.network.call_count, setup.team.answer_count), (total, total))
+        self.assertEqual(len(state.outputs), len(steps) + 1)
+        for (_, decision), output in zip(steps, state.outputs[1:], strict=True):
+            if decision == "accept":
+                self.assertTrue(output["reply"])
+            else:
+                self.assertEqual(output, {})
+        if steps:
+            self.assertEqual(answers, ["fixture received" if steps[-1][1] == "accept" else "fixture withheld"])
         else:
-            self.assertEqual(state.outputs[1][1], {})
+            self.assertEqual(answers, ["fixture roster"])
+        roster = [(row["name"], row["role"]) for row in state.outputs[0]["participants"]]
+        return roster, state.outputs[1:]
+
+    def exercise(self, decision):
+        self.start_thread(prompts=decision is not None)
+        actors, results = self.turn(PROMPT, [(TASK, decision)])
+        self.assertEqual(actors, [("Codex", "Оркестратор"), ("DIP", "Разработчик")])
+        if decision == "accept":
+            result, = results
+            self.assertEqual((result["recipient"], result["provider"], result["role"], result["model"],
+                              result["reply"]), ("DIP", "deepseek", "Ревьюер", "deepseek-flash", "323"))
 
     def test_confirmed(self):
         self.exercise("accept")
@@ -202,6 +248,57 @@ class SignedTurn(unittest.TestCase):
 
     def test_prompts_unavailable(self):
         self.exercise(None)
+
+    def sequence(self, stop):
+        # The marker is private to the scripted conversation. None of the
+        # three external steps should see it or another participant's reply.
+        marker = "LOCAL_ONLY_CONTEXT_314"
+        self.start_thread(three_providers=True)
+        tasks = [
+            {"recipient": "Скауту", "role": "planner", "task": "Составь план проверки 17 × 19."},
+            {"recipient": "Киму", "role": "developer", "task": "Вычисли произведение 17 и 19."},
+            {"recipient": "agent_3", "role": "reviewer", "task": "Проверь равенство 17 × 19 = 323."},
+            {"recipient": "Дип", "task": "Вычисли 29 × 13."},
+        ]
+        steps = [(tasks[0], "accept"), (tasks[1], "decline" if stop else "accept")]
+        if not stop:
+            steps.append((tasks[2], "accept"))
+        expected = [("DIP", "deepseek", "Планировщик"), ("Moon", "kimi", "Разработчик"),
+                    ("Analyst", "glm", "Ревьюер"), ("DIP", "deepseek", "Разработчик")]
+        replies = ["fixture-plan", "fixture-323", "fixture-checked", "fixture-377"]
+        accepted = [0, 3] if stop else [0, 1, 2, 3]
+        transport = self.fixture.network
+        transport.side_effect = [
+            SimpleNamespace(status_code=200, payload={"choices": [{"message": {"content": replies[i]}}]})
+            for i in accepted
+        ]
+        roster, first = self.turn("$wbp /build Кодекс, план у Скаута, реализация у Кима, проверка у agent_3. "
+                                  + marker, steps)
+        self.assertEqual(roster, [("Codex", "Оркестратор"), ("DIP", "Разработчик"),
+                                  ("Moon", "Исследователь"), ("Analyst", "Тестировщик")])
+        again, follow = self.turn("$wbp Дип, вычисли 29 × 13 как обычно.", [(tasks[3], "accept")])
+        self.assertEqual(again, roster)
+        self.assertEqual(self.turn("$wbp /roles Назови только роли."), (roster, []))
+        self.assertEqual(len(self.turns), 3)
+        results = (first[:1] if stop else first) + follow
+        self.assertEqual(len(results), transport.call_count)
+        for index, result, call in zip(accepted, results, transport.call_args_list, strict=True):
+            self.assertEqual((result["recipient"], result["provider"], result["role"]), expected[index])
+            self.assertEqual(result["reply"], replies[index])
+            payload = call.kwargs["payload"]
+            selected = self.slots[index if index < 3 else 0]
+            self.assertEqual(result["model"], selected["model"])
+            self.assertEqual(payload["model"], selected["model"])
+            sent = json.dumps(payload["messages"], ensure_ascii=False)
+            self.assertIn(_instruction(tasks[index].get("role", "developer")), sent)
+            self.assertEqual([row["task"] in sent for row in tasks], [i == index for i in range(4)])
+            self.assertFalse(any(value in sent for value in [marker, *replies]))
+
+    def test_three_providers_then_default_role_in_same_thread(self):
+        self.sequence(stop=False)
+
+    def test_declined_second_step_then_direct_follow_up(self):
+        self.sequence(stop=True)
 
 
 if __name__ == "__main__":
