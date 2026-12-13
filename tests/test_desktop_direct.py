@@ -14,6 +14,7 @@ import uuid
 
 from tests import test_desktop_team as fixture
 from tests.test_custom_providers import slot
+from wild_boar_proxy.custom_client import ROLES
 from wild_boar_proxy import desktop_direct as direct
 from wild_boar_proxy import desktop_responses as responses
 from wild_boar_proxy.external_models import credentials
@@ -146,6 +147,40 @@ class DirectTests(unittest.TestCase):
         self.assertEqual(team.deliveries[-1]["recipient"], "Moon")
         self.assertEqual(team.deliveries[-1]["role"], "Тестировщик")
         self.fx.network.assert_called_once()
+
+    def test_three_picker_slots_honor_aliases_and_roles_without_charging_the_wrong_actor(self):
+        for provider in ("kimi", "glm"):
+            credentials.admit_native_credential(self.fx.providers.paths, provider=provider,
+                                               value="only-in-fixture", replace=False)
+        self.fx.providers.save([slot(nicknames=["Scout", "Скаут"]), slot("kimi", "Moon", nicknames=["Ким"]),
+                                slot("glm", "Analyst")], 1)
+        names = {
+            "DIP": ["ДИП", "дип", "дипа", "дипу", "Дипсик", "Дипсика", "Дипсику", "deep", "Scout",
+                    "Скаута", "скауту", "DeepSeek", "Agent 2", "@2", "agent_1"],
+            "Moon": ["Kimi", "Ким", "@Кима", "Киму", "кими", "Агент 3", "@3", "agent_2"],
+            "Analyst": ["GLM", "@ГЛМ", "агент 4", "Agent 4", "@4", "agent_3"],
+        }
+        for index, role in enumerate([*ROLES, {"custom": "Проверь вычисление."}]):
+            team = self.fx.make("api_only", dict.fromkeys(names, role))
+            turns = responses.DirectTurns(team)
+            models = list(turns.entries)
+            self.assertEqual([row["name"] for row in turns.entries.values()], list(names))
+            for position, (recipient, aliases) in enumerate(names.items()):
+                for alias in aliases if index == 0 else aliases[:1]:
+                    with self.subTest(role=role, alias=alias):
+                        count = self.fx.network.call_count
+                        content = [message(f"{alias}: посчитай 17 × 19 + {count}.")]
+                        wrong, chosen = models[(position + 1) % 3], models[position]
+                        meta = dict(self.meta, turn_id=str(uuid.uuid4()))
+                        with self.assertRaises(CompanionError) as rejected:
+                            turns.send(dict(self.body, model=wrong, input=content), dict(meta, model=wrong), self.sid)
+                        self.assertEqual(rejected.exception.code, "WBP_DIRECT_DIFFERENT")
+                        self.assertEqual(self.fx.network.call_count, count)
+                        turns.send(dict(self.body, model=chosen, input=content), dict(meta, model=chosen), self.sid)
+                        self.assertEqual(self.fx.network.call_count, count + 1)
+                        self.assertEqual(team.deliveries[-1]["recipient"], recipient)
+                        expected = "Своя инструкция" if isinstance(role, dict) else ROLES[role][0]
+                        self.assertEqual(team.deliveries[-1]["role"], expected)
 
     def overlay(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
