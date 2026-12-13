@@ -18,6 +18,7 @@ import sys
 import tempfile
 import tomllib
 import uuid
+from xml.parsers.expat import ExpatError
 
 from . import desktop_mcp
 from .custom_local import read_record, write_record
@@ -32,6 +33,12 @@ BINARY = APP / "Contents/MacOS/ChatGPT"
 REQUIREMENT = 'identifier "com.openai.codex" and anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2"'
 APPROVAL = "desktop-profile-approval.json"
 PREVIOUS = "desktop-profile-previous.json"
+MOUNT_RECORD = "desktop-profile-mount.json"
+VOLUME_RECHECK = "WBP_DESKTOP_VOLUME_REPROOF_REQUIRED"
+STORAGE_ERRORS = {
+    "WBP_DESKTOP_VOLUME": "Не удалось подтвердить диск профиля. Проверьте подключение и разблокировку диска.",
+    "WBP_DESKTOP_BINDING": "Привязка отдельного профиля не совпадает. Запуск остановлен.",
+}
 _VERSION = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,9}){2,3}", re.ASCII)
 PROFILE_ERROR = "Вход или окно не совпадают с разрешённым профилем. Запуск остановлен."
 _GUARD = "# WBP dedicated workspace"
@@ -113,8 +120,62 @@ def signature() -> tuple[str, str, str]:
     return digest[0], app["CFBundleShortVersionString"], version
 
 
-def identity(base) -> tuple[str, str]:
-    """The owner record pins the original window and profile, never a global account."""
+def _volume_uuid(root: Path, device: int) -> str:
+    """Use a stable identity on removable macOS storage, never the transient disk number."""
+    if sys.platform != "darwin" or root.parts[:2] != ("/", "Volumes"):
+        return ""
+    try:
+        mount = Path(*root.parts[:3])
+        if (len(root.parts) < 5 or mount.stat().st_dev != device
+                or mount.parent.stat().st_dev == device or mount.resolve(strict=True) != mount):
+            raise ValueError
+        raw = subprocess.check_output(
+            ["/usr/sbin/diskutil", "info", "-plist", str(mount)], stdin=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=5,
+        )
+        info = plistlib.loads(raw)
+        node = info["DeviceNode"]
+        volume = uuid.UUID(info["VolumeUUID"])
+        if (not volume.int or info["MountPoint"] != str(mount) or info["FilesystemType"] != "apfs"
+                or info["FileVault"] is not True or info["Locked"] is not False or info["Writable"] is not True
+                or not re.fullmatch(r"/dev/disk[0-9]+s[0-9]+", node)):
+            raise ValueError
+        disk = os.lstat(node)
+        if not stat.S_ISBLK(disk.st_mode) or disk.st_rdev != device or root.stat().st_dev != device:
+            raise ValueError
+        return str(volume).upper()
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError,
+            plistlib.InvalidFileException, ExpatError, OverflowError):
+        raise CompanionError("WBP_DESKTOP_VOLUME", STORAGE_ERRORS["WBP_DESKTOP_VOLUME"]) from None
+
+
+def _observed_device(folder: Path, volume: str, original: bytes, current: int) -> int:
+    """A private observation can explain only the old device field of one exact record."""
+    try:
+        item = read_record(folder / MOUNT_RECORD, 1024)
+        if (set(item) != {"schema", "volume", "device", "approval_sha256"}
+                or type(item["schema"]) is not int or item["schema"] != 1
+                or type(item["device"]) is not int or not 0 < item["device"] < 2**32
+                or item["volume"] != volume or item["approval_sha256"] != hashlib.sha256(original).hexdigest()):
+            raise ValueError
+        return item["device"]
+    except FileNotFoundError:
+        # Without an observation, only an unchanged original fingerprint can match.
+        return current
+    except (ValueError, OSError):
+        raise CompanionError("WBP_DESKTOP_BINDING", STORAGE_ERRORS["WBP_DESKTOP_BINDING"]) from None
+
+
+@dataclass(frozen=True)
+class _Location:
+    key: str
+    framework: str
+    device: int
+    stable_key: str
+
+
+def _location(base, legacy: bytes | None = None) -> _Location:
+    """Pin the original window, account and directories across a verified APFS remount."""
     binding, candidate = Profiles(base).capture()
     if candidate is not base or candidate.enrolled or candidate.plan != "free":
         refuse()
@@ -123,16 +184,40 @@ def identity(base) -> tuple[str, str]:
     paths = [root, root / "home", root / "codex-home", root / "electron-user-data", root / "runtime"]
     if any(p.resolve(strict=True) != p or not _private_directory(p) for p in paths):
         refuse()
-    ids = [(p.stat().st_dev, p.stat().st_ino) for p in paths]
-    if len(set(ids)) != len(paths):
+    entries = [p.stat() for p in paths]
+    device = entries[0].st_dev
+    inodes = [entry.st_ino for entry in entries]
+    if (len(set(inodes)) != len(paths) or root.parent.stat().st_dev != device
+            or any(entry.st_dev != device for entry in entries)):
         refuse()
     version = paths[3] / "Last Version"
     info = version.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_size > 64:
         refuse()
-    key = hashlib.sha256(json.dumps([binding.profile, binding.account, binding.plan, binding.label,
-                                     str(root), ids], ensure_ascii=True).encode()).hexdigest()
-    return key, version.read_text().strip()
+    prefix = [binding.profile, binding.account, binding.plan, binding.label, str(root)]
+    volume = _volume_uuid(root, device)
+    stable = ""
+    if volume:
+        stable = hashlib.sha256(json.dumps([*prefix, "apfs-v3", volume, inodes, binding.stamp],
+                                            ensure_ascii=True).encode()).hexdigest()
+    if stable and legacy is None:
+        key = stable
+    else:
+        original = (_observed_device(root.parent, volume, legacy, device)
+                    if volume and legacy is not None else device)
+        # Match the entire v1/v2 fingerprint. The historical device alone can
+        # never grant approval, nor can a legacy external approval open a window.
+        ids = [(original, ino) for ino in inodes]
+        key = hashlib.sha256(json.dumps([*prefix, ids], ensure_ascii=True).encode()).hexdigest()
+    current = [p.stat() for p in paths]
+    if any((entry.st_dev, entry.st_ino) != (device, ino) for entry, ino in zip(current, inodes)):
+        refuse()
+    return _Location(key, version.read_text().strip(), device, stable)
+
+
+def identity(base) -> tuple[str, str]:
+    location = _location(base)
+    return location.key, location.framework
 
 
 def vendor_settings(base) -> None:
@@ -194,6 +279,8 @@ class Inspection:
     number: int
     changed: bool
     code: str
+    device: int
+    stable_key: str
 
     def check_workspace(self, workspace: str) -> str:
         value = hashlib.sha256(workspace.encode()).hexdigest()
@@ -210,18 +297,27 @@ def _parts(value: str) -> tuple[int, ...]:
 
 def inspection(base) -> Inspection:
     """W09. Inspection never admits a new build, account, profile, or unobserved image."""
-    key, framework_version = identity(base)
-    record = read_record(base.root.parent / APPROVAL, 2048)
+    folder = base.root.parent
+    if folder.resolve(strict=True) != folder or not _private_directory(folder):
+        refuse()
+    raw = _private_file(folder / APPROVAL, 2048)
+    record = json.loads(raw)
+    if not isinstance(record, dict):
+        refuse()
     schema = record.get("version")
     fields = {"profile", "build", "digest", "framework", "version"}
-    if schema == 2:
+    if schema in (2, 3):
         fields.update(("number", "workspace"))
         if (type(record.get("number")) is not int or record["number"] < 1
                 or not re.fullmatch("[a-f0-9]{64}", record.get("workspace", ""))):
             refuse()
-    if (type(schema) is not int or schema not in (1, 2) or set(record) != fields
-            or record["profile"] != key or not re.fullmatch("[a-f0-9]{40}", record["digest"])):
+    if (type(schema) is not int or schema not in (1, 2, 3) or set(record) != fields
+            or not re.fullmatch("[a-f0-9]{40}", record["digest"])):
         refuse()
+    location = _location(base, raw if schema < 3 else None)
+    if record["profile"] != location.key or (schema == 3 and not location.stable_key):
+        raise CompanionError("WBP_DESKTOP_BINDING", STORAGE_ERRORS["WBP_DESKTOP_BINDING"])
+    framework_version = location.framework
     vendor_settings(base)
     digest, version, framework = signature()
     number = build_number()
@@ -237,11 +333,16 @@ def inspection(base) -> Inspection:
             or (changed and (digest == record["digest"] or number <= record.get("number", 0)
                              or (_parts(version) == _parts(previous) and schema == 1)))):
         refuse()
-    return Inspection(record, digest, version, framework, number, changed, code)
+    if not changed and location.stable_key and schema < 3:
+        changed, code = True, VOLUME_RECHECK
+    return Inspection(record, digest, version, framework, number, changed, code,
+                      location.device, location.stable_key)
 
 
 def approved(base) -> dict:
     state = inspection(base)
+    if state.code == VOLUME_RECHECK:
+        raise CompanionError(state.code, "Подтвердите отдельный профиль в WBP.")
     if state.changed:
         raise CompanionError(state.code, "Codex обновился. Проверьте обновление в WBP.")
     return state.record
@@ -391,7 +492,8 @@ def reprove(base, presented: Inspection) -> Inspection:
     before = _private_file(path, 2048)
     if json.loads(before) != presented.record:
         refuse()
-    new = {"version": 2, "profile": presented.record["profile"], "build": presented.version,
+    new = {"version": 3 if presented.stable_key else 2,
+           "profile": presented.stable_key or presented.record["profile"], "build": presented.version,
            "digest": presented.digest, "number": presented.number, "framework": presented.framework,
            "workspace": tag}
     write_record(path.parent / PREVIOUS, presented.record)
@@ -399,7 +501,7 @@ def reprove(base, presented: Inspection) -> Inspection:
     _swap(path, before, after)
     try:
         state = inspection(base)
-        if state.changed or state.record != new:
+        if state.changed or state.record != new or state.device != presented.device:
             refuse()
         return state
     except Exception:

@@ -212,8 +212,10 @@ final class BoarPanel: Surface {
         else if selectedMode == "api_only" {
             destination = rows.contains { $0.actor.s("transport") == "cli" } ? "окно агентов" : "окно API"
         } else { destination = "Codex" }
-        start.emphasize(verifyingUpdate ? "Проверить обновление" : (opened ? "Перейти в " : "Открыть ") + destination)
-        start.toolTip = verifyingUpdate ? "Проверить новую версию без открытия окна (⌘O)" :
+        let storageCheck = snapshot.s("desktopCode") == "WBP_DESKTOP_VOLUME_REPROOF_REQUIRED"
+        let verificationTitle = storageCheck ? "Проверить профиль" : "Проверить обновление"
+        start.emphasize(verifyingUpdate ? verificationTitle : (opened ? "Перейти в " : "Открыть ") + destination)
+        start.toolTip = verifyingUpdate ? "\(verificationTitle) без открытия окна (⌘O)" :
             (opened ? "Вернуться в своё окно (⌘O)" : "Открыть отдельное окно (⌘O)")
         info.textColor = .secondaryLabelColor
         checked.isHidden = true
@@ -228,6 +230,8 @@ final class BoarPanel: Surface {
             if !note.isEmpty {
                 info.stringValue = note
                 if noteError { info.textColor = .systemRed }
+            } else if verifyingUpdate && storageCheck {
+                info.stringValue = "Подтвердите профиль на подключённом диске.\nОкно Codex останется закрытым."
             } else if verifyingUpdate {
                 info.stringValue = "Codex \(snapshot.s("desktopVersion")) обновлён. Окно после перезапуска вне WBP.\nПроверьте версию и откройте Codex здесь."
             } else if officialState == "blocked" {

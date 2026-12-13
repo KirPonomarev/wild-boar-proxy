@@ -61,7 +61,8 @@ class OfficialDesktop:
         if child is None or child.poll() is not None or state is None:
             return False
         base = self.client.companion
-        return (profile.image_stamp(state.framework) == self.stamp
+        return (base.root.stat().st_dev == state.device
+                and profile.image_stamp(state.framework) == self.stamp
                 and profile.read_record(base.root.parent / profile.APPROVAL, 2048) == state.record
                 and profile.check_window(base.root, child.pid)
                 and process(child.pid) == (os.getpid(), str(profile.BINARY)) and child.poll() is None)
@@ -91,9 +92,12 @@ class OfficialDesktop:
                 self.presented = state
                 return {"desktopState": "update" if state.changed else "ready",
                         "desktopVersion": state.version, "desktopCode": state.code}
-            except _ERRORS:
+            except _ERRORS as error:
                 if self.bridge is not None:
                     self.bridge.team.stopped.set()
+                if self.child is None and isinstance(error, CompanionError) and error.code in profile.STORAGE_ERRORS:
+                    return {"desktopState": "blocked", "desktopCode": error.code,
+                            "desktopMessage": profile.STORAGE_ERRORS[error.code]}
                 return {"desktopState": "blocked", "desktopMessage": _UPDATED if self.child else _CHECK}
 
     def update(self, version: str) -> dict:

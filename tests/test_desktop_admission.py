@@ -7,7 +7,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import socket
+import stat
+import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -54,6 +57,191 @@ class AdmissionTests(unittest.TestCase):
 
     def upgrade(self):
         self.sign.return_value = ("b" * 40, "26.101.1245", BROWSER)
+
+    def mount_record(self, volume, previous=777):
+        binding, _ = profile.Profiles(self.base).capture()
+        paths = (self.root, self.root / "home", self.store, self.data, self.root / "runtime")
+        # Generate the original v1 format independently of the new reader.
+        original = [binding.profile, binding.account, binding.plan, binding.label, str(self.root),
+                    [(previous, x.stat().st_ino) for x in paths]]
+        old = {**self.initial, "profile": hashlib.sha256(json.dumps(original).encode()).hexdigest()}
+        write_record(self.approval, old)
+        observation = {"schema": 1, "volume": volume, "device": previous,
+                       "approval_sha256": hashlib.sha256(self.approval.read_bytes()).hexdigest()}
+        path = self.approval.parent / profile.MOUNT_RECORD
+        write_record(path, observation)
+        return old, path, observation
+
+    def test_external_remount_and_upgrade_requires_exact_profile_then_signed_check(self):
+        old, observation, _ = self.mount_record(WORKSPACE)
+        self.upgrade()
+        app = desktop.OfficialDesktop(Mock(companion=self.base, process=None))
+        before = self.cfg.read_bytes()
+        with patch.object(profile, "_volume_uuid", return_value=WORKSPACE), \
+             patch.object(profile, "confirm", return_value=WORKSPACE) as confirm, \
+             patch.object(profile, "catalogue_check") as models, patch.object(desktop.subprocess, "Popen") as run:
+            status = app.status()
+            self.assertEqual(status["desktopState"], "update")
+            self.assertEqual(status["desktopCode"], "OFFICIAL_CODEX_VERSION_DRIFT_REPROOF_REQUIRED")
+            self.assertEqual(read_record(self.approval), old)
+            self.assertEqual(app.launch("chatgpt_only", {}, "demo")["machine_error_code"], "WBP_DESKTOP_CHECK_REQUIRED")
+            self.assertFalse(confirm.called)
+            self.assertEqual(app.update(status["desktopVersion"])["status"], "blocked")
+            self.assertEqual(app.update(app.status()["desktopVersion"])["status"], "ok")
+            self.assertEqual((confirm.call_count, models.call_count), (2, 1))
+            self.assertEqual(read_record(self.approval.parent / profile.PREVIOUS), old)
+            self.assertEqual(self.cfg.read_bytes(), before)
+            current = profile.approved(self.base)
+            self.assertEqual(current["version"], 3)
+            self.assertNotEqual(current["profile"], old["profile"])
+            self.assertNotIn(WORKSPACE, json.dumps(current))
+            observation.unlink()
+            self.assertEqual(app.status()["desktopState"], "ready")
+            self.assertFalse(app.opened)
+            run.assert_not_called()
+        for volume in ("", "b3bdd2cf-aad5-45eb-9c43-402c6bc723dd"):
+            with patch.object(profile, "_volume_uuid", return_value=volume):
+                self.assertEqual(app.status()["desktopState"], "blocked")
+        self.assertEqual(read_record(self.approval), current)
+
+    def test_external_no_automatic_open_if_only_mount_number_changed(self):
+        self.mount_record(WORKSPACE)
+        with patch.object(profile, "_volume_uuid", return_value=WORKSPACE):
+            state = profile.inspection(self.base)
+            self.assertTrue(state.changed)
+            self.assertEqual(state.code, "WBP_DESKTOP_VOLUME_REPROOF_REQUIRED")
+            with self.assertRaises(CompanionError):
+                profile.approved(self.base)
+            with patch.object(profile, "confirm", return_value=WORKSPACE), patch.object(profile, "catalogue_check"):
+                proof = profile.reprove(self.base, state)
+            self.assertFalse(proof.changed)
+            self.assertEqual(proof.record["version"], 3)
+            self.assertEqual(proof.record["build"], self.initial["build"])
+
+    def test_wrong_volume_device_witness_or_directory_never_matches_legacy(self):
+        initial, path, valid = self.mount_record(WORKSPACE)
+        self.upgrade()
+        app = desktop.OfficialDesktop(Mock(companion=self.base, process=None))
+        with patch.object(profile, "_volume_uuid", return_value=WORKSPACE), \
+             patch.object(profile, "confirm") as check:
+            self.assertEqual(app.status()["desktopState"], "update")
+            for change in ({"schema": True}, {"device": True}, {"device": 778}, {"device": -1},
+                           {"approval_sha256": "0"*64}, {"volume": "other"}, {"extra": "value"}):
+                with self.subTest(field=next(iter(change))):
+                    write_record(path, {**valid, **change})
+                    self.assertEqual(app.status()["desktopState"], "blocked")
+            path.unlink()
+            self.assertEqual(app.status()["desktopState"], "blocked")
+            write_record(path, valid)
+            path.chmod(0o644)
+            self.assertEqual(app.status()["desktopState"], "blocked")
+            path.chmod(0o600)
+            self.assertEqual(app.status()["desktopState"], "update")
+            self.base.label = "Another"
+            self.assertEqual(app.status()["desktopState"], "blocked")
+            self.base.label = "Secondary"
+            self.assertEqual(app.status()["desktopState"], "update")
+            path.rename(path.with_suffix(".old"))
+            path.symlink_to(path.with_suffix(".old"))
+            self.assertEqual(app.status()["desktopState"], "blocked")
+            path.unlink()
+            path.with_suffix(".old").rename(path)
+            self.assertEqual(app.status()["desktopState"], "update")
+            (self.root / "home").rename(self.root / "previous-home")
+            (self.root / "home").mkdir(0o700)
+            self.assertEqual(app.status()["desktopState"], "blocked")
+            self.assertFalse(check.called)
+            self.assertEqual(read_record(self.approval), initial)
+
+    def test_external_volume_requires_the_current_unlocked_encrypted_apfs_mount(self):
+        folder = Path("/Volumes/Fixture/private/profile")
+        mount = folder.parent.parent
+        info = dict(DeviceNode="/dev/disk4s2", VolumeUUID=WORKSPACE, FileVault=True, Locked=False,
+                    Writable=True, FilesystemType="apfs", MountPoint=str(mount))
+        disk = Mock(st_mode=stat.S_IFBLK, st_rdev=782)
+        with patch.object(profile.sys, "platform", "darwin"), \
+             patch.object(Path, "stat", lambda p: Mock(st_dev=1 if p == mount.parent else 782)), \
+             patch.object(Path, "resolve", lambda p, strict: p), patch.object(os, "lstat", return_value=disk), \
+             patch.object(profile.subprocess, "check_output", return_value=plistlib.dumps(info)) as read:
+            self.assertEqual(profile._volume_uuid(folder, 782), WORKSPACE.upper())
+            read.assert_called_once_with(["/usr/sbin/diskutil", "info", "-plist", str(mount)],
+                                         stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            for change in (dict(VolumeUUID="missing"), dict(VolumeUUID="0"*32), dict(Locked=True),
+                           dict(FileVault=False), dict(Writable=False), dict(FilesystemType="hfs"),
+                           dict(MountPoint="/Volumes/Other"), dict(DeviceNode="/dev/disk3")):
+                with self.subTest(field=next(iter(change))):
+                    read.return_value = plistlib.dumps({**info, **change})
+                    with self.assertRaises(CompanionError) as failed:
+                        profile._volume_uuid(folder, 782)
+                    self.assertEqual(failed.exception.code, "WBP_DESKTOP_VOLUME")
+            for raw in (b"", b'<?xml version="1.0"?><plist><dict>', plistlib.dumps({}), plistlib.dumps([])):
+                read.return_value = raw
+                with self.assertRaises(CompanionError):
+                    profile._volume_uuid(folder, 782)
+            read.return_value = plistlib.dumps(info)
+            disk.st_rdev = 783
+            with self.assertRaises(CompanionError):
+                profile._volume_uuid(folder, 782)
+            read.side_effect = subprocess.TimeoutExpired("diskutil", 5)
+            with self.assertRaises(CompanionError):
+                profile._volume_uuid(folder, 782)
+
+    def test_later_remount_preserves_v3_but_invalidates_live_window_and_stale_check(self):
+        _, path, _ = self.mount_record(WORKSPACE)
+        app = desktop.OfficialDesktop(Mock(companion=self.base, process=None))
+        with patch.object(profile, "_volume_uuid", return_value=WORKSPACE), \
+             patch.object(profile, "confirm", return_value=WORKSPACE) as confirm, \
+             patch.object(profile, "catalogue_check"):
+            proof = profile.reprove(self.base, profile.inspection(self.base))
+            path.unlink()
+            self.upgrade()
+            self.code.return_value += 1
+            before = profile.inspection(self.base)
+            self.assertTrue(before.changed)
+            real_stat = Path.stat
+
+            def reconnected(p, *args, **kwargs):
+                entry = real_stat(p, *args, **kwargs)
+                if stat.S_ISDIR(entry.st_mode) and (p == self.root.parent or p.is_relative_to(self.root)):
+                    fields = list(entry)
+                    fields[stat.ST_DEV] = proof.device + 1
+                    return os.stat_result(fields)
+                return entry
+
+            with patch.object(Path, "stat", reconnected):
+                current = profile.inspection(self.base)
+                self.assertEqual(current.stable_key, proof.stable_key)
+                self.assertNotEqual(before.device, current.device)
+                confirm.reset_mock()
+                with self.assertRaises(CompanionError):
+                    profile.reprove(self.base, before)
+                confirm.assert_not_called()
+                app.child, app.active, app.bridge = Mock(), proof, Mock()
+                app.child.poll.return_value = None
+                self.assertEqual(app.status()["desktopState"], "blocked")
+                app.bridge.team.stopped.set.assert_called_once()
+            self.assertEqual(read_record(self.approval), proof.record)
+            self.base.pin["st_size"] += 1
+            with self.assertRaises(CompanionError):
+                profile.inspection(self.base)
+
+    def test_v2_migration_does_not_rebind_workspace(self):
+        prior, path, observation = self.mount_record(WORKSPACE)
+        old = {**prior, "version": 2, "number": 124, "workspace": hashlib.sha256(WORKSPACE.encode()).hexdigest()}
+        write_record(self.approval, old)
+        write_record(path, {**observation, "approval_sha256": hashlib.sha256(self.approval.read_bytes()).hexdigest()})
+        self.upgrade()
+        with patch.object(profile, "_volume_uuid", return_value=WORKSPACE), \
+             patch.object(profile, "confirm", return_value="b3bdd2cf-aad5-45eb-9c43-402c6bc723dd") as confirm, \
+             patch.object(profile, "catalogue_check") as models:
+            presented = profile.inspection(self.base)
+            with self.assertRaises(CompanionError):
+                profile.reprove(self.base, presented)
+            models.assert_not_called()
+            self.assertEqual(read_record(self.approval), old)
+            confirm.return_value = WORKSPACE
+            new = profile.reprove(self.base, presented)
+            self.assertEqual((new.record["version"], new.record["workspace"]), (3, old["workspace"]))
 
     def test_update_is_observed_never_implied_by_existing_approval(self):
         self.assertFalse(profile.inspection(self.base).changed)

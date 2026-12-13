@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.8.6**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.8.7**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.8.6 · Dedicated first-party window on macOS.** Use this candidate only
+**0.8.7 · Dedicated first-party window on macOS.** Use this candidate only
 with the already approved separate desktop login on this Mac. The official
 client supplies its interface, model selector, reasoning controls, project
 tools, conversations and account limits. WBP owns the launcher, connection
@@ -211,6 +211,20 @@ the signature is unknown, the account changed, or a conflicting process
 holds the profile, launch stays blocked. Never reset a lock, copy a login,
 or create an approval by hand. WBP leaves the installed app and its
 updater unchanged.
+
+On an external APFS volume, macOS can assign a different device number
+after a restart. WBP checks the volume UUID, encryption, current mount,
+original directory identities and dedicated login. An older approval must
+match in full. If the device number changed, recovery also requires a private
+observation of the old number for this volume and that exact approval.
+The observation cannot approve a profile or open a window. Leave a failed
+match blocked and keep the original files intact.
+
+Press **Проверить профиль** for a one-time migration, or **Проверить
+обновление** if Codex also changed. Both actions verify the signed engine
+and dedicated workspace before WBP saves the new binding. Later remounts
+of the same volume retain the binding. A remount during verification
+invalidates the pending check. Press **Проверить статус** again.
 
 WBP adds a scoped configuration block and its own temporary skill to the
 dedicated profile during a launch. It removes its exact additions on normal
@@ -478,6 +492,11 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+To roll back 0.8.7, save your work, close the dedicated client and WBP
+helpers, then quit WBP and restore only the verified 0.8.6 application.
+Keep the profile and all WBP records in place. Version 0.8.6 blocks a
+migrated v3 profile. Reinstall 0.8.7 to use that profile again.
 
 To roll back 0.8.6, save your work, close the dedicated client and WBP
 helpers, then quit WBP and restore the verified 0.8.5 application only.

@@ -428,6 +428,12 @@ struct StartChecks {
         require(view.indicatorName(active: true).isEmpty)
         require(view.verifyingUpdate && !view.ready && view.info.stringValue.contains("26.1.40"))
         require(view.start.attributedTitle.string == "Проверить обновление")
+        upgrade["desktopCode"] = "WBP_DESKTOP_VOLUME_REPROOF_REQUIRED"
+        refresh(upgrade)
+        require(view.verifyingUpdate && !view.ready && view.info.stringValue.contains("подключённом диске"))
+        require(view.start.attributedTitle.string == "Проверить профиль")
+        upgrade.removeValue(forKey: "desktopCode")
+        refresh(upgrade)
         select(1)
         require(view.verifyingUpdate)
         select(0)
