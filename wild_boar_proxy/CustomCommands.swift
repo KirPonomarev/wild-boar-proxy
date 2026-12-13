@@ -77,7 +77,8 @@ extension Chat {
         let work = "Чат", team = "Участники", role = "Роли", models = "Модели", chains = "Цепочки"
         var items: [LocalCommand] = [
             .init("status", work, "Профиль и команда", "Текущий состав, адреса и роли", .show(team)),
-            .init("team", work, "Выбрать адресата", "Один участник или поручение через Codex", .show(team)),
+            .init("team", work, "Выбрать адресата",
+                  groups.isEmpty ? "Имена и роли участников" : "Один участник или поручение через Codex", .show(team)),
             .init("roles", work, "Выбрать роль", "Для \(roleTarget)", .show(role)),
             .init("model", work, "Модель и рассуждение", "Список текущего профиля", .show(models),
                   primary ? "" : "В режиме «Только API» модель выбирается в настройках участника."),

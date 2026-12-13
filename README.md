@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.8.3**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.8.4**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.8.3 · Dedicated first-party window on macOS.** Use this candidate only
+**0.8.4 · Dedicated first-party window on macOS.** Use this candidate only
 with the already approved separate desktop login on this Mac. The official
 client supplies its interface, model selector, reasoning controls, project
 tools, conversations and account limits. WBP owns the launcher, connection
@@ -156,8 +156,10 @@ provides no OS-level isolation from other files or applications.
    controller exposes no key or history field to this tool. Review the
    outgoing text yourself. If approvals are disabled, the client can block
    the request. The launcher reports confirmed delivery counts.
-5. **Настройки** opens the bundled WBP settings helper. **Только API**
-   opens the separate API workspace. Neither is the first-party client.
+5. **Настройки** opens the bundled WBP settings helper. Save participants
+   and click **Готово** to return. WBP checks the roster after the helper
+   exits, including when WBP is in the background. Review the roles if the
+   team changed. **Только API** opens the separate **API · WBP** workspace.
    A failed official launch never switches to either helper. Quit the
    dedicated client before changing the team, updating or quitting WBP.
 
@@ -453,6 +455,12 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+To roll back 0.8.4, save your work and quit WBP's open workspace or
+settings window. Verify exit in WBP, quit WBP and restore only the saved
+0.8.3 application. Leave all accounts, profile data and the shared vendor
+application in place. In 0.8.3, press **Проверить статус** after closing
+settings if the launcher still offers to return to them.
 
 To roll back 0.8.3, save your work, quit the dedicated window, verify its
 exit in WBP and quit WBP. The 0.8.2 bundle is preserved separately.

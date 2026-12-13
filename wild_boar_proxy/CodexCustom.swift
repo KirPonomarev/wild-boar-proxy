@@ -174,7 +174,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     window.contentView = nil
                     let alert = NSAlert()
                     alert.messageText = "Профиль изменился"
-                    alert.informativeText = "Проверьте выбранный аккаунт в WBP и откройте Codex Custom заново."
+                    alert.informativeText = "Проверьте профиль в WBP и заново откройте нужное окно."
                     alert.addButton(withTitle: "Закрыть")
                     alert.runModal()
                     window.performClose(nil)

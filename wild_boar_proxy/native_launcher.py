@@ -47,6 +47,19 @@ class Launcher:
         self.official = official
         self.presented = ""
 
+    def _helper(self, result: dict | None = None) -> dict:
+        # A status may label an existing window. Only a successful private
+        # launch/focus reply for that very child can start exit observation.
+        child, workspace = self.client.process, self.client.workspace
+        if self.official is None or child is None or workspace is None or workspace.mode not in ("settings", "api_only"):
+            return {}
+        info = {"helperMode": workspace.mode}
+        if result is not None:
+            pid = result.get("pid")
+            if type(pid) is int and pid > 1 and pid == child.pid and child.poll() is None:
+                info["helperPid"] = pid
+        return info
+
     def _snapshot(self) -> dict:
         binding, registry, connections, revision = self.client._launch_snapshot()
         selected, engine = Profiles(self.client.companion).capture()
@@ -80,7 +93,7 @@ class Launcher:
             "official": self.official is not None, "apiReady": api_ready,
             "primaryReady": sum(a["primary"] for a in actors) == 1,
             "roles": [{"id": role, "title": titles[0]} for role, titles in ROLES.items()],
-            **desktop,
+            **desktop, **self._helper(),
         }
 
     def handle(self, request: object) -> dict:
@@ -147,7 +160,7 @@ class Launcher:
                             "desktopPid": result["window"], "toolsConnected": result["toolsConnected"],
                             "desktopVersion": result["desktopVersion"], "desktopState": result["desktopState"],
                             "answers": result["answers"]}
-                return {"status": "ok", "machine_error_code": "OK", "opened": True}
+                return {"status": "ok", "machine_error_code": "OK", "opened": True, **self._helper(result)}
             code = result.get("machine_error_code")
             if code == "WBP_CUSTOM_LAUNCH_CHANGED":
                 self.presented = ""

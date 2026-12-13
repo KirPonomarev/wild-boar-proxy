@@ -190,6 +190,30 @@ struct StartChecks {
         render("ready")
         view.mode.selectedSegment = 2
         require(ExitReview().step(view, read: { "old" }) == .finish)
+        let settings = ExitReview(helper: true)
+        packet.removeValue(forKey: "desktopState")
+        packet["opened"] = true
+        packet["helperMode"] = "settings"
+        view.check()
+        view.receive(packet)
+        var reads = 0
+        func sample() -> String? { reads += 1; return "unexpected" }
+        require(settings.step(view, read: sample) == .status)
+        view.check()
+        require(settings.step(view, read: sample) == .wait)
+        packet["opened"] = false
+        packet.removeValue(forKey: "helperMode")
+        packet["desktopState"] = "update"
+        view.receive(packet)
+        require(settings.step(view, read: sample) == .finish)
+        let api = ExitReview(helper: true)
+        packet.removeValue(forKey: "desktopState")
+        packet["opened"] = true
+        packet["helperMode"] = "api_only"
+        view.check()
+        view.receive(packet)
+        for _ in 0..<4 { require(api.step(view, read: sample) == .status) }
+        require(api.step(view, read: sample) == .finish && reads == 0)
         require(sent.allSatisfy { $0 == "status" })
     }
 
@@ -356,6 +380,32 @@ struct StartChecks {
         view.receive(["status": "blocked", "machine_error_code": "WBP_CUSTOM_CLOSED"])
         _ = expect("status")
         view.receive(config)
+        var settings = config
+        settings["official"] = true
+        settings["desktopState"] = "update"
+        refresh(settings)
+        for i in [2, 1, 0] {
+            select(i)
+            click(view.preferences)
+            _ = expect("settings")
+            let helper: Packet = ["status": "ok", "opened": true, "helperMode": "settings"]
+            view.receive(helper)
+            require(view.start.attributedTitle.string == "Перейти в настройки", "wrong destination in API mode")
+            require(view.indicatorName(active: true).isEmpty && !view.verifyingUpdate)
+            click(view.start)
+            _ = expect("focus")
+            view.receive(helper)
+            require(view.start.attributedTitle.string == "Перейти в настройки")
+            refresh(settings)
+            require(!view.opened && packets.isEmpty && view.verifyingUpdate == (i != 2))
+        }
+        select(2)
+        click(view.start)
+        _ = expect("open")
+        view.receive(["status": "ok", "opened": true, "helperMode": "api_only"])
+        require(view.start.attributedTitle.string == "Перейти в окно API")
+        require(view.indicatorName(active: true).isEmpty)
+        refresh(config)
         select(0)
         click(view.start)
         _ = expect("open")

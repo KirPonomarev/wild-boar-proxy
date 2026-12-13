@@ -368,9 +368,9 @@ class Workspace:
                 except Exception:
                     self.close()
                     return {**self.settings(), "reset": True, "message":
-                            "Настройки сохранены. Окно отключено. Проверьте профиль и откройте Custom через WBP."}
+                            "Настройки сохранены. Окно отключено. Проверьте профиль в WBP."}
                 return {"setup": setup, **self.settings(), "message": "Настройки применены."}
-            return {**self.settings(), "message": "Настройки сохранены. Закройте окно и откройте Custom через WBP."}
+            return {**self.settings(), "message": "Настройки сохранены. Нажмите «Готово» и выберите режим в WBP."}
         return self.settings()
 
     def _require_team(self) -> None:

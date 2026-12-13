@@ -202,8 +202,12 @@ final class BoarPanel: Surface {
         preferences.isEnabled = idle && valid && (!opened || !snapshot.b("official"))
         start.isEnabled = idle && (verifyingUpdate || ((opened || ready) && officialState != "blocked"))
         let official = snapshot.b("official")
-        let destination = !valid ? "Codex" : !official ? "Codex Custom" : selectedMode == "api_only" ? "окно API" :
-            opened && officialState.isEmpty ? "настройки" : "Codex"
+        let destination: String
+        if !valid { destination = "Codex" }
+        else if !official { destination = "Codex Custom" }
+        else if opened && snapshot.s("helperMode") == "settings" { destination = "настройки" }
+        else if selectedMode == "api_only" { destination = "окно API" }
+        else { destination = "Codex" }
         start.emphasize(verifyingUpdate ? "Проверить обновление" : (opened ? "Перейти в " : "Открыть ") + destination)
         start.toolTip = verifyingUpdate ? "Проверить новую версию без открытия окна (⌘O)" :
             (opened ? "Вернуться в своё окно (⌘O)" : "Открыть отдельное окно (⌘O)")
@@ -360,7 +364,7 @@ final class BoarPanel: Surface {
         }
         if request != "status" && request != "verify_update" {
             opened = result.b("opened")
-            for key in ["desktopState", "desktopVersion", "toolsConnected", "answers"] {
+            for key in ["desktopState", "desktopVersion", "toolsConnected", "answers", "helperMode"] {
                 snapshot[key] = result[key]
             }
             show(opened ? "" : "Проверьте статус окна.", error: !opened)

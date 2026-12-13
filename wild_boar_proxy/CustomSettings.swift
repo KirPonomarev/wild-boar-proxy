@@ -245,7 +245,7 @@ final class Settings: Surface, NSTextFieldDelegate {
     let links = [Click("Участники", "participants", flat: true), Click("Провайдеры", "providers", flat: true),
                  Click("Аккаунты", "accounts", flat: true)]
     let panes = [Surface(), Surface(), Surface()]
-    let teamIntro = wrap("Первое имя появится на вкладке. Можно добавить до трёх сокращений через запятую, например DIP, Scout, Скаут.")
+    let teamIntro = wrap("Первое имя станет основным. Можно добавить до трёх сокращений через запятую, например DIP, Scout, Скаут.")
     let slots = [Slot(0), Slot(1), Slot(2)]
     let apply = Click("Сохранить участников", "saveSlots", primary: true)
     let restore = Click("Вернуть команду WBP", "resetSlots", symbol: "arrow.uturn.backward")
@@ -571,7 +571,7 @@ final class Settings: Surface, NSTextFieldDelegate {
     func restoreSlots() {
         let defaults = data.p("defaults")
         guard loaded, !defaults.s("id").isEmpty, app.confirm("Вернуть команду WBP?",
-            "Настройки участников Custom заменятся исходными.\n" + defaults.strings("labels").joined(separator: "\n") +
+            "WBP вернёт исходный состав команды.\n" + defaults.strings("labels").joined(separator: "\n") +
             "\nАккаунты, ключи и чаты сохранятся.", "Вернуть") else { return }
         app.request(["action": "resetSlots", "revision": data.n("revision"), "defaults": defaults.s("id")])
     }

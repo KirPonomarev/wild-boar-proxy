@@ -138,6 +138,43 @@ class NativeStartTests(unittest.TestCase):
         self.client.focus.assert_called_once()
         self.client.launch.assert_not_called()
 
+    def test_only_a_confirmed_private_helper_can_be_observed(self):
+        desktop = Mock(opened=False)
+        desktop.status.return_value = {"desktopState": "update", "desktopVersion": "26.1.40"}
+        launcher = panel.Launcher(self.client, desktop)
+        child = Mock(pid=42)
+        child.poll.return_value = None
+        self.client.process = child
+        self.client.workspace = SimpleNamespace(mode="settings")
+        result = launcher.handle({"action": "settings"})
+        self.assertEqual((result.get("helperMode"), result.get("helperPid")), ("settings", 42))
+        self.assertNotIn("desktopPid", result)
+        status = launcher.handle({"action": "status"})
+        self.assertEqual(status["helperMode"], "settings")
+        self.assertNotIn("helperPid", status)
+        self.assertNotIn("desktopState", status)
+        self.client.focus.return_value = self.client.launch.return_value.copy()
+        self.client.workspace.mode = "api_only"
+        target = launcher.handle({"action": "focus"})
+        self.assertEqual((target.get("helperMode"), target.get("helperPid")), ("api_only", 42))
+        for value in (None, 1, True, 42.0, "42", 43):
+            with self.subTest(value=value):
+                self.client.focus.return_value["pid"] = value
+                self.assertNotIn("helperPid", launcher.handle({"action": "focus"}))
+        self.client.focus.return_value["pid"] = 42
+        child.poll.return_value = 0
+        self.assertNotIn("helperPid", launcher.handle({"action": "focus"}))
+        child.poll.return_value = None
+        self.client.workspace.mode = "chatgpt_plus_api"
+        self.assertNotIn("helperMode", launcher.handle({"action": "status"}))
+        self.assertNotIn("helperPid", launcher.handle({"action": "focus"}))
+        self.client.process = None
+        self.client.workspace = None
+        self.assertNotIn("helperPid", launcher.handle({"action": "focus"}))
+        self.assertEqual(launcher.handle({"action": "status"})["desktopState"], "update")
+        desktop.update.assert_not_called()
+        desktop.launch.assert_not_called()
+
     def test_exclusive_owner_without_persistent_markers(self):
         with tempfile.TemporaryDirectory() as path:
             root=Path(path).resolve()

@@ -380,7 +380,7 @@ struct ChatRoute {
 final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
     unowned let app: Application
     let sidebar = Surface(), composer = Surface(), line = NSBox()
-    let logo = label("Codex Custom", 17, .semibold, .labelColor)
+    let logo = label("", 17, .semibold, .labelColor)
     let create = Click("Новый чат", "new", symbol: "square.and.pencil", flat: true)
     let folder = Click("Выбрать проект", "chooseProject", symbol: "folder", flat: true)
     let flow = Click("Цепочки", "sequences", symbol: "arrow.triangle.branch", flat: true)
@@ -495,6 +495,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         choices = config["selected"] as? [String: String] ?? [:]
         customText = config["custom"] as? [String: String] ?? [:]
         super.init(frame: .zero)
+        logo.stringValue = primary ? "Codex Custom" : "API · WBP"
         line.boxType = .separator
         search.placeholderString = "Поиск чатов"
         search.delegate = self
@@ -506,7 +507,8 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
                     search, recent, archived, threadList, noThreads)
         add(sidebar, title, rename, archive, fork, model, effort, roles, roleLabel, line, transcript, empty, intro, hint,
             composer, destination, status, reconnect, custom)
-        composer.add(editor, placeholder, files, code, policy, quote, send)
+        // The transparent editor must receive clicks on top of its hint.
+        composer.add(placeholder, editor, files, code, policy, quote, send)
         let plan = config.s("plan").clean
         let account = config.s("label").clean
         let namedPlan = account.split(separator: " ").last?.lowercased() == plan.lowercased()
@@ -803,7 +805,7 @@ final class Chat: Surface, NSTextViewDelegate, NSSearchFieldDelegate {
         if !ControlFixture.folder.isEmpty { app.request(["action": "project", "path": ControlFixture.folder]) }
 #else
         let panel = NSOpenPanel()
-        panel.title = "Проект Codex Custom"
+        panel.title = primary ? "Проект Codex Custom" : "Проект для участников API"
         panel.message = "Выберите папку. Какие файлы передать модели, вы решите отдельно."
         panel.prompt = "Выбрать проект"
         panel.canChooseDirectories = true

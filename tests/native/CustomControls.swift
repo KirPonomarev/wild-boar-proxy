@@ -919,6 +919,15 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
             if !native { input["models"] = [Packet](); input["plan"] = ""; input["label"] = "Только API" }
             reset(input)
             check(chat.tabs.count == (native ? 1 : 3))
+            let content = app.window.contentView!
+            check(!chat.placeholder.isHidden)
+            for inset in [10.0, chat.placeholder.bounds.midX] {
+                let point = NSPoint(x: inset, y: chat.placeholder.bounds.midY)
+                let hit = content.hitTest(chat.placeholder.convert(point, to: content.superview))
+                check(hit === chat.input || hit?.isDescendant(of: chat.input) == true, "prompt hint intercepted click")
+            }
+            check(chat.logo.stringValue == (native ? "Codex Custom" : "API · WBP"), "wrong window label")
+            check(chat.catalogue.first { $0.id == "team" }?.detail.contains("через Codex") == false)
             type(native ? "DIP: task" : "GPT: task")
             check(!chat.send.isEnabled)
             type(native ? "GPT: task" : "agent_1: task")

@@ -169,10 +169,12 @@ final class ControllerPipe {
 // registrations are explicitly removed, including when a window is replaced.
 final class TrackedDesktop {
     let application: NSRunningApplication
+    let helper: Bool
     private var observations = [NSKeyValueObservation]()
 
-    init(_ app: NSRunningApplication, change: @escaping () -> Void) {
+    init(_ app: NSRunningApplication, helper: Bool = false, change: @escaping () -> Void) {
         application = app
+        self.helper = helper
         let notify: (NSRunningApplication, NSKeyValueObservedChange<Bool>) -> Void = { [weak self] _, _ in
             DispatchQueue.main.async { [weak self] in
                 guard self != nil else { return }
@@ -204,7 +206,11 @@ final class ExitReview {
     private var settled = false
     private var cleanupChecks = 0
 
-    init(now: DispatchTime = .now()) { deadline = now + .seconds(30) }
+    let helper: Bool
+    init(now: DispatchTime = .now(), helper: Bool = false) {
+        self.helper = helper
+        deadline = now + .seconds(30)
+    }
 
     static func image() -> String? {
         var info = stat()
@@ -215,8 +221,16 @@ final class ExitReview {
 
     func step(_ area: BoarPanel, now: DispatchTime = .now(),
               read: () -> String? = ExitReview.image) -> Step {
-        guard now < deadline, area.snapshot.b("official"), area.selectedMode != "api_only",
-              !area.verifyingUpdate else { return .finish }
+        guard now < deadline, area.snapshot.b("official") else { return .finish }
+        if helper {
+            // Refresh the roster when the local helper closes. Never probe
+            // the vendor image or bring the launcher forward on this path.
+            guard area.opened, !area.snapshot.s("helperMode").isEmpty, cleanupChecks < 4 else { return .finish }
+            guard area.waiting.isEmpty else { return .wait }
+            cleanupChecks += 1
+            return .status
+        }
+        guard area.selectedMode != "api_only", !area.verifyingUpdate else { return .finish }
         guard area.waiting.isEmpty, !area.editingInstruction else { return .wait }
         if first || area.opened {
             // An in-flight tool can delay the controller's cleanup on exit.
@@ -296,7 +310,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
                 self.fitTeam()
                 if self.exitReview != nil && request.s("action") == "status" {
                     if packet.s("status") != "ok" { self.exitReview = nil }
-                    if self.area.verifyingUpdate {
+                    if self.area.verifyingUpdate && self.exitReview?.helper == false {
                         self.exitReview = nil
                         self.front()
                     }
@@ -312,6 +326,14 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
                     // Yield only to this verified process, never to its shared bundle ID.
                     if #available(macOS 14.0, *), NSApp.isActive { NSApp.yieldActivation(to: app) }
                     app.activate(options: [])
+                } else if packet.s("status") == "ok", packet.b("opened"),
+                          ["open", "settings", "focus"].contains(request.s("action")),
+                          ["settings", "api_only"].contains(packet.s("helperMode")),
+                          let pid = packet["helperPid"] as? Int32, pid > 1,
+                          let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
+                          app.bundleIdentifier == "com.kirponomarev.wildboarproxy.custom",
+                          app.executableURL?.path == Bundle.main.bundlePath + "/Contents/Helpers/Codex Custom.app/Contents/MacOS/CodexCustom" {
+                    self.track(app, helper: true)
                 }
                 self.updateIndicator()
             }
@@ -322,17 +344,18 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
     // Both clients have the same Dock icon. Follow only the process obtained
     // from a successful private launch. Never adopt a system relaunch.
-    private func track(_ app: NSRunningApplication) {
+    private func track(_ app: NSRunningApplication, helper: Bool = false) {
         exitReview = nil
         if let current = desktop, !current.isTerminated,
            current.processIdentifier == app.processIdentifier { return }
-        tracked = TrackedDesktop(app) { [weak self] in self?.updateIndicator() }
+        tracked = TrackedDesktop(app, helper: helper) { [weak self] in self?.updateIndicator() }
     }
 
     private func updateIndicator() {
+        let helper = tracked?.helper == true
         let gone = desktop != nil && (desktop?.isTerminated == true || !area.opened)
         if gone { tracked = nil }
-        let name = area.indicatorName(active: desktop?.isActive == true)
+        let name = area.indicatorName(active: !helper && desktop?.isActive == true)
         if name.isEmpty {
             if let item = indicator { NSStatusBar.system.removeStatusItem(item) }
             indicator = nil
@@ -344,8 +367,8 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
             indicator?.button?.action = #selector(showPanel)
         }
         if gone {
-            if area.verifyingUpdate { front(); return }
-            let review = ExitReview()
+            if !helper && area.verifyingUpdate { front(); return }
+            let review = ExitReview(helper: helper)
             exitReview = review
             observeExit(review)
         }
