@@ -16,9 +16,17 @@ from .workflow_companion import CompanionError, _blocked
 
 _FAILED = "Штатное окно не подтвердило отдельный профиль. Запуск остановлен."
 _BUSY = "Профиль занят. WBP не будет открывать второе окно или переключать аккаунт."
-_RESTORE = "Настройки отдельного окна изменились. WBP сохранил их и остановил повторный запуск."
+_RESTORE = "Не удалось восстановить настройки профиля.\nЗапуск остановлен. Сохраните файлы для проверки."
 _UPDATED = "Codex обновился. Вернитесь в WBP для проверки. Перезапущенное системой окно не подключено."
 _CHECK = "Проверьте подпись Codex и отдельный профиль. Запуск остановлен."
+_UPDATE_FAILURE = {
+    "identity": "Не удалось подтвердить версию Codex и профиль.",
+    "account": "Codex не подтвердил аккаунт и рабочее пространство.",
+    "settings": "Не удалось применить настройки отдельного профиля.",
+    "workspace": "Codex не подтвердил настройки рабочего пространства.",
+    "models": "Не удалось проверить доступные модели профиля.",
+    "approval": "Не удалось сохранить подтверждение версии Codex.",
+}
 _ERRORS = (CompanionError, OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError,
            EOFError, RuntimeError)
 
@@ -106,13 +114,18 @@ class OfficialDesktop:
             if (self.problem or self.child is not None or self.client.process is not None or expected is None
                     or version != expected.version or not expected.changed):
                 return _blocked("WBP_DESKTOP_UPDATE_STALE", "Проверьте статус перед проверкой обновления.")
+            progress = profile.UpdateProgress()
             try:
-                self.presented = profile.reprove(self.client.companion, expected)
+                self.presented = profile.reprove(self.client.companion, expected, progress)
                 return {"status": "ok", "machine_error_code": "OK", "desktopState": "ready",
                         "desktopVersion": self.presented.version}
             except _ERRORS:
-                return _blocked("WBP_DESKTOP_UPDATE_BLOCKED",
-                                "Проверка обновления не пройдена. Профиль сохранён. Окно не запущено.")
+                if progress.step == "restore":
+                    self.problem = True
+                    message = _RESTORE
+                else:
+                    message = _UPDATE_FAILURE[progress.step] + "\nНажмите «Проверить статус» перед повтором."
+                return {**_blocked("WBP_DESKTOP_UPDATE_BLOCKED", message), "verificationStep": progress.step}
 
     def focus(self):
         with self.lock:

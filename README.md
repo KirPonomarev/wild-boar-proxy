@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.8.7**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.8.8**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.8.7 · Dedicated first-party window on macOS.** Use this candidate only
+**0.8.8 · Dedicated first-party window on macOS.** Use this candidate only
 with the already approved separate desktop login on this Mac. The official
 client supplies its interface, model selector, reasoning controls, project
 tools, conversations and account limits. WBP owns the launcher, connection
@@ -211,6 +211,14 @@ the signature is unknown, the account changed, or a conflicting process
 holds the profile, launch stays blocked. Never reset a lock, copy a login,
 or create an approval by hand. WBP leaves the installed app and its
 updater unchanged.
+
+Version 0.8.8 checks the workspace before adding the WBP team bridge.
+During that check it disables only the servers already defined for the
+profile. The launch check also disables the bridge when it is present.
+If verification fails, the panel identifies the stage without exposing
+private engine output. Press **Проверить статус** to retry only when the
+panel offers that option. If WBP could not restore its settings, leave
+the profile intact and stop.
 
 On an external APFS volume, macOS can assign a different device number
 after a restart. WBP checks the volume UUID, encryption, current mount,
@@ -492,6 +500,11 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+To roll back 0.8.8, close the dedicated client and any WBP helper, then
+quit WBP and restore only the saved 0.8.7 application. It reads the same
+profile binding but can fail to verify a new version of Codex. Keep the
+dedicated login, approval and configuration in place.
 
 To roll back 0.8.7, save your work, close the dedicated client and WBP
 helpers, then quit WBP and restore only the verified 0.8.6 application.

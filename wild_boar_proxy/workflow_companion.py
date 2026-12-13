@@ -161,8 +161,14 @@ class _Channel:
             "approval_policy": "never", "log_dir": str(scratch), "sqlite_home": str(scratch),
         }
         if desktop_check:
-            # The signed account probe must never start a desktop MCP process.
-            overrides["mcp_servers.wbp.enabled"] = False
+            # A dotted override also creates a missing server table. The
+            # update guard has no bridge, so that table would lack a transport.
+            servers = tomllib.loads(_private_file(profile / "config.toml", 65536).decode()).get("mcp_servers")
+            if not isinstance(servers, dict) or set(servers) not in ({"node_repl"}, {"node_repl", "wbp"}):
+                raise CompanionError("WBP_COMPANION_CONFIG", "Проверьте настройки отдельного профиля.")
+            if "wbp" in servers:
+                # The actual launch overlay has a bridge. Never start it for a probe.
+                overrides["mcp_servers.wbp.enabled"] = False
         if enroll:
             # The only writable login home is a freshly allocated scratch child.
             if (profile != scratch / "codex-home" or scratch.resolve(strict=True) != scratch

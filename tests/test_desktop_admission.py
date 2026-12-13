@@ -20,7 +20,7 @@ from wild_boar_proxy import desktop_bridge as bridge, desktop_profile as profile
 from wild_boar_proxy.custom_local import read_record, write_record
 from wild_boar_proxy.desktop_skill import SkillLease
 from wild_boar_proxy import official_desktop as desktop
-from wild_boar_proxy.workflow_companion import CompanionError, WorkflowCompanion
+from wild_boar_proxy.workflow_companion import _Channel, CompanionError, WorkflowCompanion
 
 WORKSPACE = "683b5fbf-c6ba-48de-a6bc-bd86eea348ce"
 BROWSER = "159.0.10.1"
@@ -57,6 +57,73 @@ class AdmissionTests(unittest.TestCase):
 
     def upgrade(self):
         self.sign.return_value = ("b" * 40, "26.101.1245", BROWSER)
+
+    def test_check_disables_existing_servers_without_creating_a_transportless_entry(self):
+        original = self.cfg.read_bytes()
+        for endpoint in (None, self.root / "runtime" / "fixture.sock"):
+            with self.subTest(launch=endpoint is not None):
+                guard = profile.Overlay(self.base, WORKSPACE, endpoint)
+                guard.install()
+                try:
+                    servers = tomllib.loads(self.cfg.read_text())["mcp_servers"]
+                    with patch.object(subprocess, "Popen") as run:
+                        _Channel(self.store, self.root / "runtime", desktop_check=True)
+                    args = run.call_args.args[0]
+                    switches = {value for value in args if value.startswith("mcp_servers.")}
+                    self.assertEqual(switches, {f"mcp_servers.{key}.enabled=false" for key in servers})
+                    self.assertEqual("wbp" in servers, endpoint is not None)
+                    self.assertIn("cli_auth_credentials_store=\"file\"", args)
+                    self.assertEqual(run.call_args.kwargs["env"]["CODEX_HOME"], str(self.store))
+                finally:
+                    guard.restore()
+                self.assertEqual(self.cfg.read_bytes(), original)
+
+    def test_check_refuses_an_unrecognized_server_before_starting_the_engine(self):
+        self.cfg.write_text(self.cfg.read_text() + '\n[mcp_servers.extra]\ncommand = "/usr/bin/false"\n')
+        with patch.object(subprocess, "Popen") as run, self.assertRaises(CompanionError) as failed:
+            _Channel(self.store, self.root / "runtime", desktop_check=True)
+        run.assert_not_called()
+        self.assertEqual(failed.exception.code, "WBP_COMPANION_CONFIG")
+
+    def test_update_failure_names_only_the_safe_stage_and_consumes_the_request(self):
+        self.upgrade()
+        app = desktop.OfficialDesktop(Mock(companion=self.base, process=None))
+        before = self.cfg.read_bytes(), self.approval.read_bytes()
+        failure = EOFError("untrusted private diagnostic")
+        for stage, checks, models, fragment in (
+                ("account", [failure], None, "аккаунт"),
+                ("workspace", [WORKSPACE, failure], None, "настройки"),
+                ("models", [WORKSPACE, WORKSPACE], failure, "модел")):
+            with self.subTest(stage=stage), patch.object(profile, "confirm", side_effect=checks), \
+                 patch.object(profile, "catalogue_check", side_effect=models):
+                version = app.status()["desktopVersion"]
+                result = app.update(version)
+                self.assertEqual(result["machine_error_code"], "WBP_DESKTOP_UPDATE_BLOCKED")
+                self.assertEqual(result["verificationStep"], stage)
+                self.assertIn(fragment, result["human_message"])
+                self.assertIn("Проверить статус", result["human_message"])
+                self.assertNotIn("untrusted", json.dumps(result))
+                self.assertEqual((self.cfg.read_bytes(), self.approval.read_bytes()), before)
+                self.assertEqual(app.update(version)["machine_error_code"], "WBP_DESKTOP_UPDATE_STALE")
+                self.assertIsNone(self.base._desktop_config)
+                self.assertFalse(app.opened)
+
+    def test_failed_restore_stops_retries_without_claiming_recovery(self):
+        self.upgrade()
+        app = desktop.OfficialDesktop(Mock(companion=self.base, process=None))
+        version = app.status()["desktopVersion"]
+        before = self.approval.read_bytes()
+        with patch.object(profile, "confirm", return_value=WORKSPACE), \
+             patch.object(profile, "catalogue_check", side_effect=ValueError("private")), \
+             patch.object(profile.Overlay, "restore", side_effect=OSError("private")):
+            answer = app.update(version)
+        self.assertEqual(answer["verificationStep"], "restore")
+        self.assertNotIn("private", json.dumps(answer))
+        self.assertNotIn("Проверить статус", answer["human_message"])
+        self.assertEqual(self.approval.read_bytes(), before)
+        self.assertFalse(app.opened)
+        self.assertEqual(app.status()["desktopState"], "blocked")
+        self.assertEqual(app.launch("chatgpt_only", {}, "test")["machine_error_code"], "WBP_DESKTOP_CONFIG_CHANGED")
 
     def mount_record(self, volume, previous=777):
         binding, _ = profile.Profiles(self.base).capture()

@@ -470,24 +470,40 @@ def catalogue_check(base) -> None:
             rpc.close()
 
 
-def reprove(base, presented: Inspection) -> Inspection:
+@dataclass
+class UpdateProgress:
+    step: str = "identity"
+
+
+def reprove(base, presented: Inspection, progress: UpdateProgress | None = None) -> Inspection:
     """Re-admit a verified forward update on user request. Never open or search for a window."""
+    progress = progress or UpdateProgress()
     if not presented.changed or not check_window(base.root) or inspection(base) != presented:
         refuse()
+    progress.step = "account"
     workspace = confirm(base)
     tag = presented.check_workspace(workspace)
+    progress.step = "settings"
     if not check_window(base.root):
         refuse()
     guard = Overlay(base, workspace, None)
     guard.install()
     try:
+        progress.step = "workspace"
         if confirm(base, workspace) != workspace:
             refuse()
+        progress.step = "models"
         catalogue_check(base)
     finally:
-        guard.restore()
+        try:
+            guard.restore()
+        except Exception:
+            progress.step = "restore"
+            raise
+    progress.step = "identity"
     if inspection(base) != presented or not check_window(base.root):
         refuse()
+    progress.step = "approval"
     path = base.root.parent / APPROVAL
     before = _private_file(path, 2048)
     if json.loads(before) != presented.record:

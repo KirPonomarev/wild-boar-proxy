@@ -86,6 +86,46 @@ class OfflineServer(engine._Channel):
 
 @unittest.skipUnless(sys.platform == "darwin", "Requires macOS")
 class SignedCodex(unittest.TestCase):
+    def test_signed_engine_accepts_verify_and_launch_settings_with_no_network(self):
+        """Use the production overrides for both phases. All state belongs to this test."""
+        desktop_profile.signature()
+        engine.verify_executable()
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/private/tmp"))).resolve()
+        store, scratch = root / "codex-home", root / "runtime"
+        store.mkdir(0o700)
+        scratch.mkdir(0o700)
+        cfg = store / "config.toml"
+        cfg.touch(mode=0o600)
+        initial = '[mcp_servers.node_repl]\ncommand = "/usr/bin/false"\nenabled = false\n'
+        cfg.write_text(initial)
+        workspace = "12345678-2222-4111-bbbb-222222222222"
+        base = SimpleNamespace(root=root, _desktop_config=None)
+        self.enterContext(patch.object(engine, "_SANDBOX", engine._SANDBOX + "\n(deny network-outbound)\n"))
+
+        def settings(directory, checking):
+            rpc = engine._Channel(store, directory, desktop_check=checking)
+            try:
+                rpc.request("initialize", clientInfo={"name": "wbp", "version": "0.1.0"})
+                rpc.send({"method": "initialized", "params": {}})
+                config = rpc.request("config/read", includeLayers=False)["config"]
+                if checking:
+                    self.assertEqual(config["forced_login_method"], "chatgpt")
+                    self.assertEqual(config["forced_chatgpt_workspace_id"], workspace)
+                    self.assertEqual(config["cli_auth_credentials_store"], "file")
+                    self.assertIsInstance(rpc.request("model/list", limit=50, includeHidden=False)["data"], list)
+            finally:
+                rpc.close()
+
+        # Initialize the empty home once, then restrict writes to the separate
+        # scratch directory exactly as for an already provisioned profile.
+        settings(root, False)
+        for endpoint in (None, root / "unused.sock"):
+            with self.subTest(launch=endpoint is not None):
+                overlay = desktop_profile.Overlay(base, workspace, endpoint)
+                cfg.write_text(overlay.header + initial + overlay.tail)
+                settings(scratch, True)
+                self.assertFalse((store / "auth.json").exists())
+
     def test_signed_update_cannot_admit_a_profile_without_login(self):
         """Drive the production controller up to refusal by the offline, signed CLI."""
         _, version, framework = desktop_profile.signature()
