@@ -257,11 +257,14 @@ class SignedCodex(unittest.TestCase):
             return result.get("structuredContent") or json.loads(result["content"][0]["text"])
 
         self.assertEqual(len(call("team")["participants"]), 2)
-        self.assertEqual(len(call("participants")["roles"]), 9)
+        roles = call("participants")["roles"]
+        self.assertEqual(len(roles), 10)
+        self.assertIn({"value": "free", "title": "Свободная", "command": "/free"}, roles)
         self.assertEqual([x["name"] for x in call("mentions", query="Дип")["items"]], ["DIP"])
         team.network.assert_not_called()
-        answer = call("ask", recipient="DIP", task="17 × 19")
-        self.assertEqual((answer["recipient"], answer["reply"]), ("DIP", "323"))
+        answer = call("ask", recipient="DIP", task="17 × 19", role="free")
+        self.assertEqual((answer["recipient"], answer["reply"], answer["role"]), ("DIP", "323", "Свободная"))
+        self.assertEqual(team.network.call_args.kwargs["payload"]["messages"], [{"role": "user", "content": "17 × 19"}])
         self.assertEqual(team.team.answer_count, 1)
         team.network.assert_called_once()
         self.assertTrue(bridge.connected.is_set())

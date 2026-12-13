@@ -110,10 +110,12 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
     const name = target.name;
     let draft;
     if (mode === 'chain') {
+      // The workflow sets the task. Keep a free participant's role intact.
+      const preset = id => target.role === roleTitle('free') ? '' : ' (' + id + ')';
       const flow = {
-        build: 'Codex, составь план. Поручи @' + name + ' реализацию (developer), затем сам проверь её и подведи итог. ',
-        audit: 'Codex, найди риски. Поручи @' + name + ' их анализ (reasoner), затем сам предложи тесты. ',
-        handoff: 'Codex, поручи @' + name + ' исследование (researcher), проверь факты и дай итог. '
+        build: 'Codex, составь план. Поручи @' + name + ' реализацию' + preset('developer') + ', затем сам проверь её и подведи итог. ',
+        audit: 'Codex, найди риски. Поручи @' + name + ' их анализ' + preset('reasoner') + ', затем сам предложи тесты. ',
+        handoff: 'Codex, поручи @' + name + ' исследование' + preset('researcher') + ', проверь факты и дай итог. '
       };
       draft = flow[el('scenario').value];
     } else if (mode === 'delegate') {
@@ -166,7 +168,10 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
     const aliases = [...new Set(actor.aliases.filter(x => x !== actor.name.toLowerCase()))];
     el('names').textContent = aliases.length ? 'Также ' + aliases.map(x=>'@'+x).join(' · ') : '';
     el('role').replaceChildren(new Option('Из WBP · ' + actor.role, 'default'));
-    for (const entry of roster.roles) el('role').add(new Option(entry.title + '  ' + entry.command, entry.value));
+    for (const entry of roster.roles) {
+      if (actor.native && entry.value === 'free') continue;
+      el('role').add(new Option(entry.title + '  ' + entry.command, entry.value));
+    }
     preview();
   }
   function theme(value) {

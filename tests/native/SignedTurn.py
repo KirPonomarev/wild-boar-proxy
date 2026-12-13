@@ -111,7 +111,7 @@ def notifications(rpc):
 
 @unittest.skipUnless(sys.platform == "darwin", "Requires macOS")
 class SignedTurn(unittest.TestCase):
-    def start_thread(self, *, three_providers=False, prompts=True):
+    def start_thread(self, *, three_providers=False, prompts=True, dip_role="developer"):
         desktop_profile.signature()
         setup = fixture.TeamTests()
         self.addCleanup(setup.doCleanups)
@@ -125,6 +125,8 @@ class SignedTurn(unittest.TestCase):
             setup.providers.save(self.slots, 1)
             setup.team = setup.make(choices={"Codex": "orchestrator", "DIP": "developer",
                                              "Moon": "researcher", "Analyst": "tester"})
+        elif dip_role != "developer":
+            setup.team = setup.make(choices={"Codex": "orchestrator", "DIP": dip_role})
         self.fixture = setup
         root = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/private/tmp"))).resolve()
         home = root / "codex-home"
@@ -239,6 +241,16 @@ class SignedTurn(unittest.TestCase):
 
     def test_confirmed(self):
         self.exercise("accept")
+
+    def test_orchestrator_passes_a_brief_to_free_dip(self):
+        self.start_thread(dip_role="free")
+        brief = "Сколько будет 17 × 19?"
+        actors, results = self.turn("$wbp Кодекс, забрифуй Дипа и проверь результат.",
+                                    [({"recipient": "Дип", "task": brief}, "accept")])
+        self.assertEqual(actors, [("Codex", "Оркестратор"), ("DIP", "Свободная")])
+        self.assertEqual((results[0]["role"], results[0]["reply"]), ("Свободная", "323"))
+        self.assertEqual(self.fixture.network.call_args.kwargs["payload"]["messages"],
+                         [{"role": "user", "content": brief}])
 
     def test_declined(self):
         self.exercise("decline")

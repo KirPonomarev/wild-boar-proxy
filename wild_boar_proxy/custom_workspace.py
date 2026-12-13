@@ -14,7 +14,7 @@ from threading import Event
 import time
 from typing import Callable
 
-from .custom_client import ROLES, _options
+from .custom_client import API_ROLES, ROLES, _options
 from .custom_local import check_text, directory, public_text, read_record, write_record
 from .custom_profiles import ProfileBinding, Profiles
 from .custom_project import Project
@@ -142,6 +142,8 @@ def _instruction(choice, *, checked=False) -> str:
         if set(choice) != {"custom"}:
             raise ValueError("Invalid role")
         return check_text(choice["custom"], 4096)
+    if choice == "free":
+        return ""
     if choice not in ROLES:
         raise ValueError("Invalid role")
     if checked and choice:
@@ -286,7 +288,9 @@ class Workspace:
             self.choices = {name: self.choices.get(name, "orchestrator" if a["primary"] else "developer")
                             for name, a in self.actors.items()}
         self.recipients = pins
-        selected = _options(opened["actors"], self.choices)
+        api_only = self._api_only_roles()
+        selected = _options(opened["actors"], self.choices, allow_free=api_only)
+        presets = API_ROLES if api_only else ROLES
         namespace = self.owner + "/" + self.engine.account_sha256 + ("/api" if self.mode == "api_only" else "/chat")
         storage = directory(directory(self.providers.path.parent, "users"), hashlib.sha256(namespace.encode()).hexdigest())
         if self.storage != storage:
@@ -298,9 +302,12 @@ class Workspace:
                 "actors": opened["actors"], "selected": selected, "model": opened.get("model", ""),
                 "models": opened.get("models", []), "plan": opened.get("plan", ""),
                 "custom": {k: v["custom"] for k, v in self.choices.items() if isinstance(v, dict)},
-                "roles": [{"id": key, "title": value[0], "description": value[1]} for key, value in ROLES.items()],
+                "roles": [{"id": key, "title": value[0], "description": value[1]} for key, value in presets.items()],
                 "delegate": bool(opened.get("delegate_sequence")), "chat": self.conversations.data(),
                 "project": self.project.status(), "sequences": self._saved()}
+
+    def _api_only_roles(self) -> bool:
+        return self.mode == "api_only" and all(a.get("transport", "api") == "api" for a in self.actors.values())
 
     def settings(self):
         offered = self.profiles.bindings()
@@ -412,7 +419,7 @@ class Workspace:
         actor = self.actors[alias]
         text = check_text(data["text"]).strip()
         selection = data["choices"]
-        _options(list(self.actors.values()), selection)
+        _options(list(self.actors.values()), selection, allow_free=self._api_only_roles())
         instructions = {name: _instruction(choice, checked=bool(rule)) for name, choice in selection.items()}
         targets = data["targets"]
         model, effort = data["model"], data["effort"]
@@ -422,6 +429,8 @@ class Workspace:
                 or len(set(targets)) != len(targets) or (targets and not actor["primary"])
                 or data["attachments"] != list(self.project.selected)):
             raise ValueError("Invalid native turn")
+        if coding and selection[alias] == "free":
+            raise CompanionError("WBP_CUSTOM_ROLE", "Для свободной роли отключите «Правки» или выберите «Без роли».")
         if coding and not self.project.root:
             raise CompanionError("WBP_CUSTOM_PROJECT", "Выберите папку для правок.")
         if coding and self.project.status().get("recovery"):
@@ -486,7 +495,8 @@ class Workspace:
             delivery = {
                 "run": _digest("run", run or data["request"]),
                 "dispatch": _digest(transport, dispatch_id),
-                "assignment": _digest(who, instructions[who], policy),
+                "assignment": _digest(who, instructions[who], policy, "free") if role == "free"
+                              else _digest(who, instructions[who], policy),
                 "context": _digest(who, reference, suffix if operation == "handoff" else ""),
                 "operation": operation, "step": position, "total": total, "from": source_step,
                 "duration_ms": round((time.monotonic() - started) * 1000),
@@ -536,7 +546,8 @@ class Workspace:
             label += "  ·  Проверка"
         else:
             result = self.engine.message(self.state, self.opened["session"], alias,
-                                         prompt + suffix, instructions[alias], coding=coding)
+                                         prompt + suffix, instructions[alias], coding=coding,
+                                         free_role=selection[alias] == "free")
         # A reply (including a proposed edit) may arrive after the selection changed.
         self._require_team()
         if self.cancel.is_set() and result.get("status") != "ok":

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .custom_client import ROLES
+from .custom_client import API_ROLES
 
 TAB = "ui://wild-boar-proxy/team"
 HTML = "text/html;profile=mcp-app"
@@ -14,7 +14,7 @@ _PREFIX = "wbp://participants/"
 _READ = {"readOnlyHint": True, "openWorldHint": False, "destructiveHint": False}
 _COMMANDS = {"orchestrator": "lead", "scanner": "scan", "reasoner": "think",
              "researcher": "research", "planner": "plan", "developer": "code",
-             "reviewer": "review", "tester": "test", "": "plain"}
+             "reviewer": "review", "tester": "test", "": "plain", "free": "free"}
 
 
 def tools() -> list:
@@ -36,7 +36,7 @@ def roster(actors: list) -> dict:
     # host context or local paths are needed to draw this tab.
     return {"participants": actors, "roles": [
         {"value": role or "plain", "title": entry[0], "command": "/" + _COMMANDS[role]}
-        for role, entry in ROLES.items()
+        for role, entry in API_ROLES.items()
     ]}
 
 

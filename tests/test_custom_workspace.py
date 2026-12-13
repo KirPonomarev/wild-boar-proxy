@@ -276,6 +276,19 @@ class WorkspaceTests(TestCase):
                    "policy": "fresh", "model": "", "effort": "", "attachments": [], "fileRecipients": []}
         return self.workspace.handle({**payload, **overrides}, self.notify)
 
+    def test_free_role_in_api_workspace_preserves_only_the_requested_text(self):
+        self.assertIn("free", [row["id"] for row in self.start["roles"]])
+        result = self.submit(choices={"DIP": "free"}, text="Сравни варианты.")
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(self.network.call_args.kwargs["payload"]["messages"],
+                         [{"role": "user", "content": "Сравни варианты."}])
+        receipt = self.workspace.conversations.data()["messages"][-1]["delivery"]
+        self.assertEqual(receipt["role"], "free")
+        self.assertFalse(ledger.valid_delivery(dict(receipt, transport="codex", provider="chatgpt")))
+        blocked = self.submit(choices={"DIP": "free"}, coding=True, request="c"*32)
+        self.assertEqual(blocked["machine_error_code"], "WBP_CUSTOM_ROLE")
+        self.network.assert_called_once()
+
     def test_native_paths_are_private_and_replay_stops(self):
         self.assertNotIn("unit-value-only", json.dumps(self.start))
         self.assertNotIn(self.workspace.opened["session"], json.dumps(self.start))

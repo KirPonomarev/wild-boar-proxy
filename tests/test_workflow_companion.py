@@ -297,7 +297,8 @@ class WorkflowCompanionTest(unittest.TestCase):
             dispatch.return_value = {"status": "ok", "output_text": "answer", "live_provider_proven": True}
             result = instance.message(state, sid, "DIP", "agent 2: question", "independent check")
             self.assertEqual(result["alias"], "DIP")
-            dispatch.assert_called_once_with(state, state.registry_document(), "DIP", "question", "independent check")
+            dispatch.assert_called_once_with(state, state.registry_document(), "DIP", "question", "independent check",
+                                             free_role=False)
             state.registry_document()["slot_bindings"][1]["aliases"].append("Other")
             changed = instance.message(state, sid, "DIP", "question", "")
             self.assertEqual(changed["machine_error_code"], "WBP_CHAT_REGISTRY_CHANGED")

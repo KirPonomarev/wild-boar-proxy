@@ -217,6 +217,24 @@ class NativeStartTests(unittest.TestCase):
         self.assertTrue(launcher.handle(helpers)["opened"])
         self.client.launch.assert_called_once_with("api_only", helpers["roles"], launch_revision=self.revision)
 
+    def test_free_is_a_distinct_api_role_in_the_official_pair(self):
+        desktop = Mock(opened=False)
+        desktop.status.return_value = {"desktopState": "ready"}
+        desktop.launch.return_value = {"status": "ok", "window": 101, "toolsConnected": False, "answers": 0,
+                                       "desktopState": "running", "desktopVersion": "26.1.40"}
+        launcher = panel.Launcher(self.client, desktop)
+        roles = launcher.handle({"action": "status"})["roles"]
+        self.assertIn({"id": "free", "title": "Свободная"}, roles)
+        self.assertIn({"id": "", "title": "Без роли"}, roles)
+        invalid = dict(self.request, roles={"Codex": "free", "DIP": "developer"})
+        self.assertEqual(launcher.handle(invalid)["status"], "blocked")
+        desktop.launch.assert_not_called()
+        launcher.handle({"action": "status"})
+        pair = {"Codex": "orchestrator", "DIP": "free"}
+        launcher.handle(dict(self.request, roles=pair))
+        desktop.launch.assert_called_once_with("chatgpt_plus_api", pair, self.revision)
+        self.client.launch.assert_not_called()
+
     def test_api_only_uses_signed_desktop_and_never_falls_back_to_helper(self):
         desktop = Mock(opened=False)
         launcher = panel.Launcher(self.client, desktop)

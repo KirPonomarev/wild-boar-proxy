@@ -108,10 +108,11 @@ extension Chat {
         }
         let keys = ["planner": "plan", "developer": "code", "reviewer": "review", "tester": "test",
                     "orchestrator": "lead", "scanner": "scan", "reasoner": "think", "researcher": "research",
-                    "": "plain", "custom": "custom"]
+                    "": "plain", "free": "free", "custom": "custom"]
         for (i, option) in options.enumerated() {
             let desc = option.s("description")
-            let note = option.s("id") == "orchestrator" ? "Готовит бриф для исполнителя и независимо проверяет результат." :
+            let note = option.s("id") == "free" ? "Передать задание без инструкций WBP" :
+                option.s("id") == "orchestrator" ? "Готовит бриф для исполнителя и независимо проверяет результат." :
                 desc.isEmpty ? (option.s("id") == "custom" ? "Введите свою инструкцию" : "Убрать роль") : desc
             items.append(.init(keys[option.s("id")] ?? "role-\(i)", role, option.s("title"), note, .role(i)))
         }

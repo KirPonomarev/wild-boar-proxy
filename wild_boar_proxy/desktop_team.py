@@ -11,7 +11,7 @@ import re
 from threading import Event, Lock
 import time
 
-from .custom_client import NativeClient, ROLES, _options
+from .custom_client import API_ROLES, NativeClient, _options
 from .custom_local import check_text, public_text
 from .custom_profiles import Profiles
 from . import desktop_panel
@@ -61,7 +61,7 @@ def _names(actor: dict) -> set[str]:
 
 
 def _role(choice) -> str:
-    return "Своя инструкция" if isinstance(choice, dict) else ROLES[choice][0]
+    return "Своя инструкция" if isinstance(choice, dict) else API_ROLES[choice][0]
 
 
 def _schema(properties: dict) -> dict:
@@ -88,7 +88,7 @@ class DesktopTeam:
         self.binding = binding
         self.direct = mode == "api_only"
         self.actors = members[1:] if self.direct else members[:1] if mode == "chatgpt_only" else members
-        _options(self.actors, choices)
+        _options(self.actors, choices, allow_free=True)
         self.roles = deepcopy(choices)
         self.primary = None if self.direct else members[0]["alias"]
         self.routes = {c["alias"]: c for c in connections}
@@ -135,8 +135,8 @@ class DesktopTeam:
                 "task": {"type": "string", "minLength": 1, "maxLength": 8000},
             })
             schema["properties"]["role"] = {
-                "type": "string", "enum": [key or "plain" for key in ROLES],
-                "description": "Только если пользователь указал роль для этого шага. Иначе пропусти это поле.",
+                "type": "string", "enum": [key or "plain" for key in API_ROLES],
+                "description": "Только при явном выборе роли на этот шаг. free передаёт задание без инструкций WBP.",
             }
             tools.append({
                 "name": "ask", "title": "Поручить задачу через WBP",
@@ -185,7 +185,7 @@ class DesktopTeam:
                 return _ok({"participants": self.descriptions, "primary_instruction": instruction})
             if (not isinstance(data, dict) or data.get("op") != "ask"
                     or set(data) not in ({"op", "recipient", "task"}, {"op", "recipient", "task", "role"})
-                    or ("role" in data and data["role"] not in [key or "plain" for key in ROLES])):
+                    or ("role" in data and data["role"] not in [key or "plain" for key in API_ROLES])):
                 return _blocked("WBP_DESKTOP_INPUT", "Неверные поля задания.")
             return self._ask(data)
         except (ValueError, KeyError, TypeError, CompanionError, OSError):
@@ -216,7 +216,8 @@ class DesktopTeam:
         self.verify()
         try:
             with self.client.state.adapter.native_turn(self.stopped):
-                result = run_chat_turn(self.client.state, self.registry, alias, task, role)
+                result = run_chat_turn(self.client.state, self.registry, alias, task, role,
+                                       free_role=selected == "free")
             self.verify()
             if (result.get("status") != "ok" or result.get("provider") != actor["provider"]
                     or result.get("live_provider_proven") is not True or not result.get("dispatch_id")):

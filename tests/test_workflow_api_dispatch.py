@@ -123,6 +123,20 @@ class WorkflowApiDispatchTests(unittest.TestCase):
             workflow_run_id="workflow-test",
         )
 
+    def test_free_role_cannot_remove_workflow_instructions_or_cross_step_boundaries(self):
+        first = _step(self.registry, "DIP", "first")
+        second = _step(self.registry, "Kimi", "second")
+        with patch.object(self.adapter, "dispatch") as dispatch:
+            for single, steps in ((False, [first]), (True, [first, second]), (True, [first])):
+                result = wad.run_registry_bound_api_workflow(
+                    steps, registry_document=self.registry, adapter=self.adapter,
+                    execution_mode=wad.EXECUTION_MODE_CONTROLLED, lease_root=self.lease_root,
+                    single_chat_turn=single, free_role=True,
+                )
+                self.assertNotEqual(result["status"], "ok")
+                self.assertFalse(result.get("live_provider_proven"))
+            dispatch.assert_not_called()
+
     def test_controlled_path_uses_real_registry_and_adapter_boundary(self):
         steps = [
             _step(self.registry, "DIP", "s1"),

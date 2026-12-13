@@ -402,12 +402,27 @@ struct StartChecks {
         select(2)
         require(view.verifyingUpdate && !view.ready)
         settings["desktopState"] = "ready"
+        settings["revision"] = "free-role"
+        settings["roles"] = config.rows("roles") + [["id": "free", "title": "Свободная"]]
         refresh(settings)
+        select(0)
+        require(!view.rows[0].ids.contains("free"))
+        let free = view.rows[1].ids.firstIndex(of: "free")!
+        require(view.rows[1].roleMenu.item(at: free)?.title == "Свободная")
+        choose(view.rows[1].roleMenu, free)
+        refresh(settings)
+        click(view.start)
+        let joint = expect("open").p("roles")
+        require(joint.s("Codex") == "orchestrator" && joint.s("DIP") == "free")
+        view.receive(["status": "ok", "opened": true, "desktopState": "running"])
+        refresh(settings)
+        select(2)
         require(view.ready && view.directAPI && view.start.attributedTitle.string == "Открыть Codex")
         require(view.info.stringValue.contains("Codex · Только API"))
         click(view.start)
         let direct = expect("open")
         require(direct.s("mode") == "api_only" && (direct["roles"] as! Packet)["Codex"] == nil)
+        require(direct.p("roles").s("DIP") == "free")
         view.receive(["status": "ok", "opened": true, "desktopState": "running",
                       "directModel": "deepseek-flash", "answers": 1])
         require(view.start.attributedTitle.string == "Перейти в Codex")

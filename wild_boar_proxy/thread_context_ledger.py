@@ -127,8 +127,9 @@ def valid_delivery(data: Any) -> bool:
              or (transport == "cli" and provider in ("kimi", "qwen")))
         and isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,143}", model)
         and redact_text(model) == model and not model.lower().startswith(("sk-", "ghp_", "github_pat_", "eyj"))
-        and data["role"] in ("", "orchestrator", "scanner", "developer", "reviewer", "tester",
-                             "reasoner", "researcher", "planner", "custom")
+        and (data["role"] in ("", "orchestrator", "scanner", "developer", "reviewer", "tester",
+                              "reasoner", "researcher", "planner", "custom")
+             or (transport == "api" and data["role"] == "free"))
         and data["operation"] in ("direct", "proposal", "sequence", "brief", "handoff", "review")
         and data["policy"] in ("fresh", "continue", "shared", "prior", "brief", "results")
     )

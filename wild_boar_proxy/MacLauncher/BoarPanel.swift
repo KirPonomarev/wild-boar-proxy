@@ -20,8 +20,11 @@ final class RoleRow: Surface {
         return ids.indices.contains(roleMenu.indexOfSelectedItem) ? ids[roleMenu.indexOfSelectedItem] : ""
     }
 
-    init(_ actor: Packet, _ roles: [Packet], _ number: Int) {
+    init(_ actor: Packet, _ available: [Packet], _ number: Int) {
         self.actor = actor
+        let roles = available.filter {
+            $0.s("id") != "free" || (!actor.b("primary") && actor.s("transport") == "api")
+        }
         ids = roles.map { $0.s("id") }
         let alias = actor.s("alias")
         roleMenu = popup("start-role-\(number)", "Роль для \(alias)")
@@ -46,6 +49,9 @@ final class RoleRow: Surface {
         source.toolTip = source.stringValue
         separator.boxType = .separator
         roleMenu.options(roles.map { $0.s("title") } + ["Своя инструкция"])
+        if let index = ids.firstIndex(of: "free") {
+            roleMenu.item(at: index)?.toolTip = "Только ваш запрос или бриф Codex. WBP не добавляет инструкций."
+        }
         roleMenu.selectItem(at: ids.firstIndex(of: actor.b("primary") ? "orchestrator" : "developer") ?? 0)
         roleMenu.target = self
         roleMenu.action = #selector(select)

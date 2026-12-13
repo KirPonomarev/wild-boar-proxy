@@ -11,7 +11,7 @@ import stat
 from typing import BinaryIO
 
 from .actor_registry import desktop_registry
-from .custom_client import NativeClient, ROLES, _options
+from .custom_client import API_ROLES, NativeClient, ROLES, _options
 from .custom_profiles import Profiles
 from .custom_providers import DesktopProviders
 from .web_design_live_server import build_workflow_health_snapshot, owner_authorization_phrase_present
@@ -89,6 +89,7 @@ class Launcher:
                 item.update(model=route["model"], transport=route["transport"], ready=route["ready"] is True)
             team.append(item)
         desktop = self.official.status() if self.official is not None and self.client.process is None else {}
+        roles = API_ROLES if self.official is not None and desktop_supported else ROLES
         return {
             "status": "ok", "machine_error_code": "OK", "revision": revision,
             "profile": binding.label, "plan": binding.plan, "actors": team,
@@ -96,7 +97,7 @@ class Launcher:
             "official": self.official is not None, "apiReady": api_ready,
             "desktopTeamSupported": desktop_supported,
             "primaryReady": sum(a["primary"] for a in actors) == 1,
-            "roles": [{"id": role, "title": titles[0]} for role, titles in ROLES.items()],
+            "roles": [{"id": role, "title": titles[0]} for role, titles in roles.items()],
             **desktop, **self._helper(),
         }
 
@@ -147,7 +148,8 @@ class Launcher:
                 addresses = [a for a in current["actors"] if
                              mode != ("api_only" if a["primary"] else "chatgpt_only")]
                 try:
-                    _options(addresses, request["roles"])
+                    _options(addresses, request["roles"],
+                             allow_free=current["official"] and current["desktopTeamSupported"])
                 except ValueError:
                     return _invalid()
                 # The standalone editor is opt-in. The separate CLI-only/mixed

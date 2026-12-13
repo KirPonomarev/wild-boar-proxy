@@ -606,12 +606,18 @@ _CHAT_FAILURES = {
 
 def run_chat_turn(
     state: WorkflowControlState, registry: Mapping[str, Any], alias: str, text: str, role: str,
+    *, free_role: bool = False,
 ) -> dict[str, Any]:
     """Exactly one explicit address. Never bridge the CLI through the browser API."""
     from .custom_providers import DesktopProviders
 
     actor = next((a for a in chat_actors(registry) if a["alias"] == alias), None)
-    if actor and isinstance(state.adapter, DesktopProviders):
+    if free_role:
+        # A local API selection, never a directive parsed from user text.
+        if (free_role is not True or role != "" or not actor or actor["primary"]
+                or actor.get("transport", "api") != "api" or not isinstance(state.adapter, DesktopProviders)):
+            return _bad_request("Free role requires a single API participant.", WC_SCHEMA_INVALID)
+    elif actor and isinstance(state.adapter, DesktopProviders):
         from .custom_local import addressed_task
 
         text = addressed_task(actor["alias"], text)
@@ -624,7 +630,7 @@ def run_chat_turn(
         "execution_mode": DISPATCH_MODE_LIVE,
         "steps": [{"alias": alias, "prompt": text, "role_instruction": role,
                    "context_policy": "fresh", "repo_touching": False}],
-    }, expected_registry=registry)
+    }, expected_registry=registry, free_role=free_role)
     receipts = packet.get("receipts") or []
     receipt = receipts[0] if isinstance(receipts, list) and len(receipts) == 1 and isinstance(receipts[0], dict) else {}
     ref = actor_registry.resolve_binding_reference(registry, alias=alias)
@@ -654,6 +660,7 @@ def run_chat_turn(
 
 def _run_packet(
     state: WorkflowControlState, payload: Mapping[str, Any], *, expected_registry: Mapping[str, Any] | None = None,
+    free_role: bool = False,
 ) -> dict[str, Any]:
     execution_mode, raw_steps, error = _parse_run_payload(payload)
     if error is not None:
@@ -683,6 +690,7 @@ def _run_packet(
             lease_root=state.lease_root,
             workflow_run_id=uuid.uuid4().hex,
             single_chat_turn=expected_registry is not None,
+            free_role=free_role,
         )
         state.history.append(
             _history_entry(packet, execution_mode=execution_mode, steps=steps)

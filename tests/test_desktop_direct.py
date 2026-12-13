@@ -56,6 +56,17 @@ class DirectTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_free_direct_turn_omits_all_role_and_workflow_boilerplate(self):
+        team = self.fx.make("api_only", {"DIP": "free"})
+        turns = responses.DirectTurns(team)
+        question = "Сколько будет 17 × 19?"
+        body = dict(self.body, input=[message("hidden", "developer"), message(question)])
+        self.assertEqual(turns.send(body, self.meta, self.sid), "323")
+        self.assertEqual(team.deliveries[-1]["role"], "Свободная")
+        self.assertEqual(self.fx.network.call_args.kwargs["payload"]["messages"],
+                         [{"role": "user", "content": question}])
+        self.fx.network.assert_called_once()
+
     def test_receipt_stream_and_paid_replay_guard(self):
         status, stream = self.post()
         self.assertEqual(status, 200)

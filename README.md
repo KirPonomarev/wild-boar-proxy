@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.0**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.1**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.0 · Dedicated first-party window on macOS.** Use this candidate only
+**0.9.1 · Dedicated first-party window on macOS.** Use this candidate only
 with the already approved separate desktop login on this Mac. The official
 client supplies its interface, model selector, reasoning controls, project
 tools, conversations and account limits. WBP owns the launcher, connection
@@ -169,6 +169,21 @@ provides no OS-level isolation from other files or applications.
    the earlier **API · WBP** workspace explicitly.
    A failed official launch never switches to either helper. Quit the
    dedicated client before changing the team, updating or quitting WBP.
+
+#### Free role for API participants
+
+In **Codex + API**, select **Оркестратор** for Codex and **Свободная**
+for DIP. You can ask DIP directly or ask Codex to prepare a brief. With
+**Свободная**, WBP sends the question or brief without adding a role,
+persona, goals, name, response format or workflow heading. **Без роли**
+retains the participant name and the standard formatting reminder.
+The normal launch defaults stay the same.
+
+The WBP team panel also offers **Свободная** for an API participant.
+Use `$wbp /free Дип, сравни эти варианты` for one step. The next step
+uses the launch choice again. A free role keeps the existing routing,
+context limits, payment checks and permissions. In **Только API** the
+same participant can still see the verified prior turns described below.
 
 #### Direct API in Codex
 
@@ -424,7 +439,9 @@ public name. The user's profile label and the list of nicknames stay local.
 alone. Commands do not send a chat message. Use `/status`, `/team`,
 `/model` or `/roles` to see the current options. The shortcuts `/plan`,
 `/code`, `/review`, `/test`, `/scan`, `/think`, `/research`, `/lead`,
-`/custom` and `/plain` select the role of the visible recipient.
+`/custom` and `/plain` select the role of the visible recipient. In the
+API workspace, `/free` selects **Свободная** for a text request. For
+structured edits choose another role, such as **Без роли**.
 `/build`, `/audit` and `/handoff` open editable sequences. Enter the first
 task, check the selected participants and sources, then confirm the run.
 
@@ -529,6 +546,12 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+To roll back 0.9.1, save drafts, quit the dedicated client or helper and
+wait for WBP to show that it has closed. Quit WBP and restore only the
+saved 0.9.0 application. Leave all accounts, profile data and history
+in place. Version 0.9.0 lacks the free preset and cannot display its
+delivery details in the earlier workspace.
 
 To roll back 0.9.0, save drafts and quit the dedicated client. Wait for
 WBP to confirm the window has closed. Quit the helper and WBP and restore

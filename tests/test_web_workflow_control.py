@@ -153,7 +153,7 @@ class WebWorkflowControlTests(unittest.TestCase):
             run.assert_called_once_with(self.state, {
                 "execution_mode": "live", "steps": [{"alias": "DIP", "prompt": "test",
                 "role_instruction": "review", "context_policy": "fresh", "repo_touching": False}],
-            }, expected_registry=self.registry)
+            }, expected_registry=self.registry, free_role=False)
             for change in ({"binding_id": "other"}, {"provider": "kimi"}, {"live_provider_proven": False},
                            {"fallback_used": True}, {"actor_substitution_used": True}, {"output_text": ""},
                            {"dispatch_id": None}, {"delivered": False}):

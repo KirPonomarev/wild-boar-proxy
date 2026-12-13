@@ -43,6 +43,8 @@ ROLES = {
         "Подбери проверки для основного сценария, пограничных случаев и ошибок. Для каждой укажи ожидаемый результат."),
     "": ("Без роли", ""),
 }
+# An API-only delivery choice. Its display name must never become prompt text.
+API_ROLES = {**ROLES, "free": ("Свободная", "")}
 
 
 def build_helper(artifact: Path, version: str) -> None:
@@ -103,18 +105,22 @@ def _stop(child: subprocess.Popen) -> None:
             child.wait()
 
 
-def _options(actors: list, choices: dict) -> dict:
+def _options(actors: list, choices: dict, *, allow_free: bool = False) -> dict:
     from .api_transport_adapter import ApiTransportAdapter
     from .custom_local import PRIVATE_CONTENT
 
     if not isinstance(choices, dict) or set(choices) != {a["alias"] for a in actors}:
         raise ValueError
-    for choice in choices.values():
+    for actor in actors:
+        choice = choices[actor["alias"]]
         if not isinstance(choice, str):
             if (not isinstance(choice, dict) or set(choice) != {"custom"} or not isinstance(choice["custom"], str)
                     or not choice["custom"].strip() or len(choice["custom"]) > 4096
                     or PRIVATE_CONTENT.search(choice["custom"])
                     or ApiTransportAdapter._contains_secret_shaped_value(choice["custom"])):
+                raise ValueError
+        elif choice == "free":
+            if not allow_free or actor.get("primary") is not False or actor.get("transport", "api") != "api":
                 raise ValueError
         elif choice not in ROLES:
             raise ValueError

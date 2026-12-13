@@ -8,7 +8,7 @@ const fs=require('node:fs');
 const view=fs.readFileSync('wild_boar_proxy/desktop_panel.html','utf-8');
 const data=JSON.parse(fs.readFileSync(0,'utf-8'));
 assert.equal(data.participants.length, 2);
-assert.equal(data.roles.length, 9);
+assert.equal(data.roles.length, 10);
 let tests=0;
 function run(writes,group,theme) {
  const dom = new JSDOM(view,{runScripts:'outside-only'});
@@ -21,6 +21,7 @@ function run(writes,group,theme) {
  const id=k=>d.getElementById(k);
  const enable={id:1,result:{hostCapabilities:{experimental:writes?{'openai/message':{}}:{},message:{text:{}}},hostContext:{theme}}};
  const roster=structuredClone(data);
+ if (group > 1) roster.participants[1].role = 'Свободная';
  if (group===1) roster.participants.pop();
  if (group>=3) {
    roster.participants.push({name:'<script>fake</script>',aliases:['@foo'],role:'Сканер',model:'glm-5.3'});
@@ -62,6 +63,10 @@ function run(writes,group,theme) {
     d.querySelectorAll('.person')[index].click();
     assert.ok(id('draft').textContent.includes(roster.participants[index].name));
     for(const entry of roster.roles) {
+      if (!index && entry.value === 'free') {
+        assert.equal(id('role').querySelector('option[value=free]'), null);
+        continue;
+      }
       id('role').value=entry.value;
       id('role').dispatchEvent(new w.Event('change'));
       assert.ok(id('draft').textContent.includes(entry.title));
@@ -72,12 +77,13 @@ function run(writes,group,theme) {
       assert.equal(d.querySelectorAll('.person').length,group-1);
       assert.ok(id('draft').textContent.startsWith('Codex,'));
       assert.ok(id('draft').textContent.includes(roster.participants[index].name));
-      assert.ok(id('draft').textContent.includes('plain'));
+      assert.ok(id('draft').textContent.includes('free'));
       insert();tests++;
       id('chain').click();
       for(const entry of ['build','handoff','audit']){
         id('scenario').value=entry;id('scenario').dispatchEvent(new w.Event('change'));
         assert.ok(id('draft').textContent.includes(roster.participants[index].name));
+        assert.equal(/\((developer|reasoner|researcher)\)/.test(id('draft').textContent), index !== 1);
         insert();tests++;
       }
     }

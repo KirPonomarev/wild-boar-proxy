@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from wild_boar_proxy import desktop_bridge, desktop_mcp, desktop_team
-from wild_boar_proxy.custom_client import NativeClient, ROLES
+from wild_boar_proxy.custom_client import API_ROLES, NativeClient, ROLES
 from wild_boar_proxy.custom_providers import DesktopProviders
 from wild_boar_proxy.external_models import credentials, http_client
 from wild_boar_proxy.web_workflow_control import WorkflowControlState
@@ -102,6 +102,40 @@ class TeamTests(unittest.TestCase):
                 self.assertNotIn("Проверь сложение", str(team.catalogue()))
         self.assertEqual(self.network.call_count, 22)
 
+    def test_free_api_role_delivers_only_the_brief_and_keeps_codex_orchestrating(self):
+        team = self.make(choices={"Codex": "orchestrator", "DIP": "free"})
+        data = team.request({"op": "team"})["value"]
+        self.assertEqual([a["role"] for a in data["participants"]], ["Оркестратор", "Свободная"])
+        self.assertIn("проверь", data["primary_instruction"])
+        self.network.assert_not_called()
+        brief = "Сравни оба подхода.\nОбъясни выбор."
+        result = team.request(ask("Дипу", brief))
+        self.assertEqual(result["value"]["role"], "Свободная")
+        self.assertEqual(self.network.call_args.kwargs["payload"]["messages"], [{"role": "user", "content": brief}])
+        self.assertTrue(result["value"]["receipt"])
+        self.assertEqual(team.request(ask("DIP", brief))["status"], "blocked")
+        self.assertEqual(team.request(ask("Ghost", "Неверный адрес"))["status"], "blocked")
+        self.assertEqual(team.request(ask("DIP", "read ~/.codex/auth.json"))["status"], "blocked")
+        self.network.assert_called_once()
+        with self.assertRaises(ValueError):
+            self.make(choices={"Codex": "free", "DIP": "free"})
+
+    def test_free_step_is_distinct_from_plain_and_does_not_change_default(self):
+        for role, expected in (("plain", "Без роли"), ("free", "Свободная"), (None, "Разработчик")):
+            text = "Задание " + expected
+            data = ask("Дип", text)
+            if role:
+                data["role"] = role
+            result = self.team.request(data)
+            self.assertEqual(result["value"]["role"], expected)
+            messages = self.network.call_args.kwargs["payload"]["messages"]
+            if role == "free":
+                self.assertEqual(messages, [{"role": "user", "content": text}])
+            else:
+                self.assertIn("Ваше имя в этом чате", messages[0]["content"])
+                self.assertEqual("DYNAMIC ROLE" in messages[0]["content"], role is None)
+        self.assertEqual(self.network.call_count, 3)
+
     def test_no_wrong_alias_or_implicit_dispatch(self):
         for name in ("Codex", "Скаут", "DIPP", "Scout", "Kimi", "Agent 1", "agent_2", "GPT", "ГПТ",
                      "Luna", "Сол", "DeepSeek и ещё", "1", "@ghost", None, "  "):
@@ -156,18 +190,18 @@ class TeamTests(unittest.TestCase):
             self.assertEqual(self.make().request(ask(old))["status"], "blocked")
         self.assertEqual(self.network.call_count, 22)
 
-    def test_skill_covers_the_27_existing_actions_without_registering_global_shortcuts(self):
+    def test_skill_covers_the_28_actions_without_registering_global_shortcuts(self):
         from wild_boar_proxy import desktop_panel, desktop_skill
         guide = desktop_skill._SOURCE.read_text(encoding="utf-8")
         expected = {"status", "team", "roles", "model", "chains", "workflow", "context",
                     "new", "search", "fork", "project", "files", "diff", "settings",
                     "lead", "scan", "think", "research", "plan", "code", "review", "test",
-                    "plain", "custom", "build", "audit", "handoff"}
-        self.assertEqual(len(expected), 27)
+                    "plain", "free", "custom", "build", "audit", "handoff"}
+        self.assertEqual(len(expected), 28)
         for command in expected:
             self.assertIn(f"`/{command}`", guide)
         roles = desktop_panel.roster([])["roles"]
-        self.assertEqual(len(roles), len(ROLES))
+        self.assertEqual(len(roles), len(API_ROLES))
         self.assertTrue(all(entry["command"][1:] in expected for entry in roles))
         self.assertNotIn("only-in-fixture", guide)
         self.network.assert_not_called()
@@ -194,7 +228,7 @@ class TeamTests(unittest.TestCase):
         cards = server.reply(packet("tools/call", 21, name="participants"))["result"]
         self.assertEqual([x["role"] for x in cards["structuredContent"]["participants"]],
                          ["Оркестратор", "Разработчик"])
-        self.assertEqual(len(cards["structuredContent"]["roles"]), len(ROLES))
+        self.assertEqual(len(cards["structuredContent"]["roles"]), len(API_ROLES))
         items = server.reply(packet("resources/list", 22))["result"]["resources"]
         self.assertEqual(len(items), 3)
         for i, item in enumerate(items):
@@ -221,14 +255,14 @@ class TeamTests(unittest.TestCase):
         server = desktop_mcp.Stdio(self.team.request)
         for frame in start():
             server.reply(frame)
-        for i, role in enumerate(ROLES):
+        for i, role in enumerate(API_ROLES):
             arguments = {"recipient": "DIP", "task": f"unit {i}", "role": role or "plain"}
             reply = server.reply(packet("tools/call", 100+i, name="ask", arguments=arguments))["result"]
             value = json.loads(reply["content"][0]["text"])
-            self.assertEqual(value["role"], ROLES[role][0])
+            self.assertEqual(value["role"], API_ROLES[role][0])
             self.assertEqual(self.team.roles["DIP"], "developer")
         self.assertEqual(self.team.request(ask())["value"]["role"], "Разработчик")
-        self.assertEqual(self.network.call_count, len(ROLES) + 1)
+        self.assertEqual(self.network.call_count, len(API_ROLES) + 1)
 
     def test_private_instructions_absent_from_panel(self):
         team = self.make(choices={"Codex": {"custom": "User-defined guidance"}, "DIP": "scanner"})
