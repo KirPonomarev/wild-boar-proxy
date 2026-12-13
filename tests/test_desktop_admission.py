@@ -100,6 +100,79 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(self.approval.stat().st_mode & 0o777, 0o600)
         self.assertEqual(profile.approved(self.base), now)
 
+    def test_each_forward_build_needs_its_own_check_and_preserves_last_success(self):
+        app = desktop.OfficialDesktop(Mock(companion=self.base, process=None))
+        previous = self.approval.parent / profile.PREVIOUS
+        before = self.cfg.read_bytes()
+        last = self.initial
+        with patch.object(profile, "confirm", return_value=WORKSPACE) as check, \
+             patch.object(profile, "catalogue_check") as models, patch.object(desktop.subprocess, "Popen") as run:
+            for number, release, digest in ((125, "26.101.1245", "b"), (126, "26.101.1245", "c"),
+                                            (127, "26.101.1246", "d")):
+                with self.subTest(number=number):
+                    self.sign.return_value = (digest * 40, release, BROWSER)
+                    self.code.return_value = number
+                    self.assertEqual(app.update(release)["machine_error_code"], "WBP_DESKTOP_UPDATE_STALE")
+                    self.assertEqual(app.status()["desktopState"], "update")
+                    self.assertEqual(read_record(self.approval), last)
+                    self.assertEqual(app.update(release)["status"], "ok")
+                    self.assertEqual(read_record(previous), last)
+                    last = profile.approved(self.base)
+                    self.assertEqual((last["build"], last["number"], last["digest"]), (release, number, digest * 40))
+                    self.assertEqual(self.cfg.read_bytes(), before)
+                    self.assertFalse(app.opened)
+            self.assertEqual((check.call_count, models.call_count), (6, 3))
+            run.assert_not_called()
+
+    def test_final_inspection_failure_restores_exact_approval_and_consumes_request(self):
+        app = desktop.OfficialDesktop(Mock(companion=self.base, process=None))
+        self.upgrade()
+        version = app.status()["desktopVersion"]
+        original = self.approval.read_bytes(), self.cfg.read_bytes()
+        observed = []
+        inspect = profile.inspection
+
+        def verify_after_swap(base):
+            state = inspect(base)
+            if not state.changed:
+                observed.append(state.record["build"])
+                raise OSError("fixture: application changed during the last inspection")
+            return state
+
+        with patch.object(profile, "confirm", return_value=WORKSPACE), patch.object(profile, "catalogue_check"), \
+             patch.object(profile, "inspection", side_effect=verify_after_swap):
+            self.assertEqual(app.update(version)["machine_error_code"], "WBP_DESKTOP_UPDATE_BLOCKED")
+        self.assertEqual(observed, [version])
+        self.assertEqual((self.approval.read_bytes(), self.cfg.read_bytes()), original)
+        self.assertIsNone(self.base._desktop_config)
+        self.assertFalse(app.opened)
+        self.assertEqual(app.update(version)["machine_error_code"], "WBP_DESKTOP_UPDATE_STALE")
+        self.assertEqual(app.status()["desktopState"], "update")
+
+    def test_replacement_during_catalogue_check_does_not_admit_either_build(self):
+        app = desktop.OfficialDesktop(Mock(companion=self.base, process=None))
+        self.upgrade()
+        version = app.status()["desktopVersion"]
+        before = self.cfg.read_bytes()
+
+        def replace_again(base):
+            self.assertIs(base, self.base)
+            self.assertIsNotNone(base._desktop_config)
+            self.sign.return_value = ("c" * 40, "26.101.1246", BROWSER)
+            self.code.return_value = 126
+
+        with patch.object(profile, "confirm", return_value=WORKSPACE), \
+             patch.object(profile, "catalogue_check", side_effect=replace_again):
+            self.assertEqual(app.update(version)["machine_error_code"], "WBP_DESKTOP_UPDATE_BLOCKED")
+        self.assertFalse(app.opened)
+        self.assertEqual(self.cfg.read_bytes(), before)
+        self.assertIsNone(self.base._desktop_config)
+        self.assertEqual(read_record(self.approval), self.initial)
+        self.assertFalse((self.approval.parent / profile.PREVIOUS).exists())
+        self.assertEqual(app.status()["desktopVersion"], "26.101.1246")
+        self.assertEqual(app.update(version)["machine_error_code"], "WBP_DESKTOP_UPDATE_STALE")
+        self.assertEqual(app.update("26.101.1246")["machine_error_code"], "WBP_DESKTOP_UPDATE_STALE")
+
     def test_incomplete_or_stale_reproof_never_authorizes(self):
         self.upgrade()
         before = self.cfg.read_bytes()
