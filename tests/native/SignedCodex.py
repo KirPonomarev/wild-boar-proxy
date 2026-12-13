@@ -53,7 +53,7 @@ _POLICY = """
 class OfflineServer(engine._Channel):
     """Use the production JSON framing with no ambient environment or login."""
 
-    def __init__(self, root, endpoint):
+    def __init__(self, root, endpoint, *, window_nonce=None):
         prefix = Path(sys.base_prefix).resolve(strict=True)
         executable = Path(sys.executable)
         # A venv can point into an unrelated home. Do not expand file grants
@@ -80,7 +80,8 @@ class OfflineServer(engine._Channel):
         self.child = subprocess.Popen(
             args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             env={"HOME": str(root), "CFFIXED_USER_HOME": str(root), "CODEX_HOME": str(root / "codex-home"),
-                 "TMPDIR": str(root), "PATH": "/usr/bin:/bin"}, cwd=root,
+                 "TMPDIR": str(root), "PATH": "/usr/bin:/bin",
+                 **({"WBP_DIRECT_WINDOW": window_nonce} if window_nonce else {})}, cwd=root,
         )
 
 

@@ -579,7 +579,7 @@ class Overlay:
 
     def plain(self, text: str) -> str:
         if (text.count(self.header) != 1 or (self.tail and text.count(self.tail) != 1)
-                or text.count(_GUARD) != 1 or text.count(_MCP) != int(bool(self.tail))):
+                or text.count(_GUARD) != 1 or text.count(_MCP) != self.tail.count(_MCP)):
             refuse()
         # A first model choice can insert a native top-level key before
         # our block. Remove only exact WBP text, then compare parsed tables.
@@ -595,10 +595,13 @@ class Overlay:
             refuse()
         return body
 
+    def compose(self, text: str) -> str:
+        return self.header + text + self.tail
+
     def install(self):
         self.base._verify_profile()
         data = _private_file(self.path, 65536)
-        combined = self.header + data.decode() + self.tail
+        combined = self.compose(data.decode())
         if self.plain(combined).encode() != data:
             refuse()
         _swap(self.path, data, combined.encode())

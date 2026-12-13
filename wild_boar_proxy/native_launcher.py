@@ -130,7 +130,8 @@ class Launcher:
                 result = (self.official.focus() if self.official is not None and self.official.opened
                           else self.client.focus())
             elif (isinstance(request, dict) and request.keys() == {"action", "mode", "revision", "roles"}
-                  and request["action"] == "open" and request["mode"] in _MODES):
+                  and ((request["action"] == "open" and request["mode"] in _MODES)
+                       or (request["action"] == "workspace" and request["mode"] == "api_only"))):
                 if self.client.process is not None or (self.official is not None and self.official.opened):
                     return _blocked("WBP_CUSTOM_OPEN", "Перейдите в окно, которое WBP уже открыл.")
                 if not self.presented or request["revision"] != self.presented:
@@ -149,11 +150,15 @@ class Launcher:
                     _options(addresses, request["roles"])
                 except ValueError:
                     return _invalid()
-                if self.official is not None and mode != "api_only":
+                # The standalone editor is opt-in. The separate CLI-only/mixed
+                # roster has its own "Только агенты" label and no native API route.
+                standalone = request["action"] == "workspace" or (
+                    mode == "api_only" and any(a.get("transport") == "cli" for a in addresses))
+                if self.official is not None and not standalone:
                     if current.get("desktopState") != "ready":
                         return _blocked("WBP_DESKTOP_CHECK_REQUIRED",
                                         current.get("desktopMessage") or "Сначала проверьте обновление Codex.")
-                    if mode == "chatgpt_plus_api" and not current["desktopTeamSupported"]:
+                    if mode != "chatgpt_only" and not current["desktopTeamSupported"]:
                         return _blocked("WBP_DESKTOP_API_ONLY",
                                         "Для работы в Codex переключите участников с CLI на API в настройках.")
                     result = self.official.launch(mode, request["roles"], self.presented)
@@ -166,7 +171,7 @@ class Launcher:
                     return {"status": "ok", "machine_error_code": "OK", "opened": True,
                             "desktopPid": result["window"], "toolsConnected": result["toolsConnected"],
                             "desktopVersion": result["desktopVersion"], "desktopState": result["desktopState"],
-                            "answers": result["answers"]}
+                            "answers": result["answers"], "directModel": result.get("directModel", "")}
                 return {"status": "ok", "machine_error_code": "OK", "opened": True, **self._helper(result)}
             code = result.get("machine_error_code")
             if code == "WBP_CUSTOM_LAUNCH_CHANGED":

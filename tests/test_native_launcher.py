@@ -217,6 +217,30 @@ class NativeStartTests(unittest.TestCase):
         self.assertTrue(launcher.handle(helpers)["opened"])
         self.client.launch.assert_called_once_with("api_only", helpers["roles"], launch_revision=self.revision)
 
+    def test_api_only_uses_signed_desktop_and_never_falls_back_to_helper(self):
+        desktop = Mock(opened=False)
+        launcher = panel.Launcher(self.client, desktop)
+        direct = dict(self.request, mode="api_only", roles={"DIP": "orchestrator"})
+        for state in ("blocked", "update"):
+            desktop.status.return_value = {"desktopState": state}
+            launcher.handle({"action": "status"})
+            self.assertEqual(launcher.handle(direct)["machine_error_code"], "WBP_DESKTOP_CHECK_REQUIRED")
+            desktop.launch.assert_not_called()
+        desktop.status.return_value = {"desktopState": "ready"}
+        launcher.handle({"action": "status"})
+        desktop.launch.return_value = {"status": "blocked", "machine_error_code": "WBP_DESKTOP_PROFILE",
+                                       "human_message": "Проверка не пройдена."}
+        self.assertEqual(launcher.handle(direct)["machine_error_code"], "WBP_DESKTOP_PROFILE")
+        desktop.launch.assert_called_once_with("api_only", direct["roles"], self.revision)
+        self.client.launch.assert_not_called()
+        desktop.launch.return_value = {"status": "ok", "window": 101, "toolsConnected": False, "answers": 0,
+                                       "desktopState": "running", "desktopVersion": "26.1.40",
+                                       "directModel": "test-flash"}
+        desktop.launch.side_effect = lambda *a: setattr(desktop, "opened", True) or desktop.launch.return_value
+        result = launcher.handle(direct)
+        self.assertEqual((result["desktopPid"], result["directModel"]), (101, "test-flash"))
+        self.client.launch.assert_not_called()
+
     def test_native_signed_window_required_and_update_never_opens(self):
         desktop = Mock(opened=False)
         launcher = panel.Launcher(self.client, desktop)

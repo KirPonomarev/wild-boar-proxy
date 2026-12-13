@@ -189,7 +189,7 @@ struct StartChecks {
         require(busy.step(view, read: { "old" }) == .finish, "cleanup checks must be bounded")
         render("ready")
         view.mode.selectedSegment = 2
-        require(ExitReview().step(view, read: { "old" }) == .finish)
+        require(ExitReview().step(view, read: { "old" }) == .status)
         let settings = ExitReview(helper: true)
         packet.removeValue(forKey: "desktopState")
         packet["opened"] = true
@@ -397,11 +397,25 @@ struct StartChecks {
             view.receive(helper)
             require(view.start.attributedTitle.string == "Перейти в настройки")
             refresh(settings)
-            require(!view.opened && packets.isEmpty && view.verifyingUpdate == (i != 2))
+            require(!view.opened && packets.isEmpty && view.verifyingUpdate)
         }
         select(2)
+        require(view.verifyingUpdate && !view.ready)
+        settings["desktopState"] = "ready"
+        refresh(settings)
+        require(view.ready && view.directAPI && view.start.attributedTitle.string == "Открыть Codex")
+        require(view.info.stringValue.contains("Codex · Только API"))
         click(view.start)
-        _ = expect("open")
+        let direct = expect("open")
+        require(direct.s("mode") == "api_only" && (direct["roles"] as! Packet)["Codex"] == nil)
+        view.receive(["status": "ok", "opened": true, "desktopState": "running",
+                      "directModel": "deepseek-flash", "answers": 1])
+        require(view.start.attributedTitle.string == "Перейти в Codex")
+        require(view.info.stringValue.contains("deepseek-flash") && view.info.stringValue.contains("Ответов API"))
+        require(!view.indicatorName(active: true).isEmpty)
+        refresh(settings)
+        view.openWorkspace()
+        require(expect("workspace").s("mode") == "api_only")
         view.receive(["status": "ok", "opened": true, "helperMode": "api_only"])
         require(view.start.attributedTitle.string == "Перейти в окно API")
         require(view.indicatorName(active: true).isEmpty)

@@ -1,0 +1,289 @@
+# SPDX-FileCopyrightText: 2026 Kirill Ponomarev
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""One local Responses endpoint for the lifetime of a verified API-only window.
+
+Accept just interactive turns from that launch. Never proxy the original HTTP
+request or its metadata. Each provider sees only an addressed task through
+the same verified WBP adapter as an explicit MCP ask.
+"""
+from __future__ import annotations
+
+from collections import Counter, OrderedDict
+import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import re
+import secrets
+from threading import Event, Thread
+import uuid
+
+from .custom_local import check_text
+from .custom_providers import _valid_model
+from .desktop_mcp import decode, encode
+from .desktop_team import DesktopTeam, _NATIVE, _fold
+from .workflow_companion import CompanionError
+
+WINDOW_ENV = "WBP_DIRECT_WINDOW"
+WINDOW_HEADER = "X-WBP-Window"
+_LIMIT = 4 * 1024 * 1024
+_UNAVAILABLE = "WBP остановил запрос. Проверьте окно и модель в Кабане."
+_INPUT = "Для запроса через WBP отправьте текст без вложений и закрытых данных."
+_DUPLICATE = "WBP уже принял этот ход. Повторный платный вызов остановлен."
+_INTERNAL = re.compile(
+    r"<(?:environment_context|permissions[ _]|skills_instructions|app-context|user_instructions|"
+    r"subagent_notification|turn_aborted|system-reminder|ide_context|sandbox_mode|context_fragment)"
+    r"|^# AGENTS\.md instructions for |^# Files mentioned by the user:", re.I | re.M)
+_ADDRESS = re.compile(r"^(@?)([\w.-]+(?:[ ]+[1-4])?)([,:—]|\s|$)", re.UNICODE)
+
+
+def models(team: DesktopTeam) -> dict[str, dict]:
+    """Distinct picker entries even when two named actors use one model."""
+    if not team.direct or not team.targets:
+        raise ValueError
+    counts = Counter(row["model"] for row in team.descriptions)
+    result = {}
+    for i, row in enumerate(team.descriptions, 1):
+        model = row["model"]
+        if not _valid_model(model):
+            raise ValueError
+        slug = model if counts[model] == 1 else f"wbp-slot-{i}-{model}"
+        if slug in result:
+            raise ValueError
+        result[slug] = row
+    return result
+
+
+def catalogue(entries: dict) -> dict:
+    return {"models": [
+        {"slug": slug, "display_name": f'{actor["name"]} · {actor["model"]}',
+         "base_instructions": "Respond to the user in the current conversation.",
+         "supported_reasoning_levels": [], "shell_type": "shell_command",
+         "visibility": "list", "supported_in_api": True, "priority": index,
+         "support_verbosity": False, "truncation_policy": {"mode": "tokens", "limit": 10000},
+         "experimental_supported_tools": []}
+        for index, (slug, actor) in enumerate(entries.items())]}
+
+
+def _id(value: str) -> str:
+    if not isinstance(value, str) or str(uuid.UUID(value)) != value:
+        raise ValueError
+    return value
+
+
+def _text(item, role, kind):
+    if (not isinstance(item, dict) or item.get("type") != "message" or item.get("role") != role
+            or not isinstance(item.get("content"), list) or len(item["content"]) != 1):
+        raise ValueError
+    block = item["content"][0]
+    if not isinstance(block, dict) or block.get("type") != kind or not isinstance(block.get("text"), str):
+        raise ValueError
+    return block["text"]
+
+
+def _digest(question, answer):
+    return hashlib.sha256(encode({"question": question, "answer": answer})).digest()
+
+
+class DirectTurns:
+    def __init__(self, team):
+        self.team = team
+        self.entries = models(team)
+        self.seen = set()
+        # Only fingerprints of confirmed exchanges survive between turns.
+        self.history = OrderedDict()
+
+    def _recipient(self, model, text):
+        actor = self.entries[model]
+        if match := _ADDRESS.match(text):
+            at, name, delimiter = match.groups()
+            label = _fold(name)
+            addressed = self.team.targets.get(label)
+            if addressed is not None:
+                if addressed["alias"] != actor["name"]:
+                    raise CompanionError("WBP_DIRECT_DIFFERENT", "Сначала выберите модель адресата в Codex.")
+            elif at or delimiter == ":" or (label in _NATIVE and delimiter in (",", "—")):
+                raise CompanionError("WBP_DIRECT_UNKNOWN", "Проверьте имя и выбранную API-модель. Запрос остановлен.")
+        return actor["name"]
+
+    def _context(self, key, inputs, current):
+        # Codex replays arbitrary native history, project details, skills and tool
+        # output. Reuse only a matching suffix of *our own* confirmed text pairs.
+        pairs = []
+        size = len(current)
+        for offset, fingerprint in enumerate(reversed(self.history.get(key, ())), 1):
+            if len(inputs) < 2 * offset + 1:
+                break
+            try:
+                question = _text(inputs[-2 * offset - 1], "user", "input_text")
+                answer = _text(inputs[-2 * offset], "assistant", "output_text")
+            except ValueError:
+                break
+            if _digest(question, answer) != fingerprint:
+                break
+            pair = f"Пользователь: {question}\nОтвет: {answer}\n"
+            size += len(pair)
+            if size > 7800:
+                break
+            pairs.append(pair)
+        if not pairs:
+            return current
+        return ("Предыдущие реплики с этим участником:\n" + "".join(reversed(pairs))
+                + "\nТекущее задание:\n" + current)
+
+    def send(self, body, meta, thread):
+        model, inputs = body["model"], body["input"]
+        turn = _id(meta["turn_id"])
+        if (_id(thread) != meta["thread_id"] or meta.get("request_kind") != "turn"
+                or meta.get("agent_name") != "/root" or meta.get("model") != model
+                or model not in self.entries or body.get("stream") is not True
+                or body.get("previous_response_id") or not isinstance(inputs, list) or not inputs):
+            raise ValueError
+        current = check_text(_text(inputs[-1], "user", "input_text"))
+        if _INTERNAL.search(current.lstrip()):
+            raise ValueError
+        alias = self._recipient(model, current.strip())
+        key = (thread, alias)
+        if (thread, turn) in self.seen:
+            raise CompanionError("WBP_DIRECT_REPLAY", _DUPLICATE)
+        if len(self.seen) >= 10000:
+            raise ValueError
+        self.seen.add((thread, turn))
+        task = self._context(key, inputs, current)
+        result = self.team.request({"op": "ask", "recipient": alias, "task": task})
+        if result["status"] != "ok":
+            raise CompanionError(result["machine_error_code"], result["human_message"])
+        receipt = result["value"]
+        actor = self.entries[model]
+        if (receipt["recipient"] != alias or receipt["model"] != actor["model"]
+                or receipt["provider"] != actor["provider"] or not receipt["receipt"]):
+            raise ValueError
+        answer = receipt["reply"]
+        self.history[key] = (self.history.pop(key, []) + [_digest(current, answer)])[-6:]
+        if len(self.history) > 64:
+            self.history.popitem(last=False)
+        return answer
+
+
+def _events(model, text):
+    # The upstream WBP API adapter validates a complete receipt before display.
+    # No partial or unverified provider content can become a successful turn.
+    item = {"type": "message", "id": "msg_" + uuid.uuid4().hex, "role": "assistant",
+            "status": "in_progress", "content": []}
+    response = {"id": "resp_" + uuid.uuid4().hex, "object": "response",
+                "model": model, "status": "in_progress", "output": []}
+    yield "response.created", {"response": response}
+    yield "response.output_item.added", {"output_index": 0, "item": item}
+    where = {"output_index": 0, "item_id": item["id"], "content_index": 0}
+    part = {"type": "output_text", "text": "", "annotations": []}
+    yield "response.content_part.added", {**where, "part": part}
+    yield "response.output_text.delta", {**where, "delta": text}
+    yield "response.output_text.done", {**where, "text": text}
+    part = {**part, "text": text}
+    yield "response.content_part.done", {**where, "part": part}
+    item = {**item, "content": [part], "status": "completed"}
+    yield "response.output_item.done", {"output_index": 0, "item": item}
+    yield "response.completed", {"response": {**response, "output": [item], "status": "completed"}}
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def send_error(self, code, message=None, explain=None):
+        self._error(code, _UNAVAILABLE)
+
+    def _error(self, status, message):
+        data = encode({"error": {"message": message, "type": "invalid_request_error", "code": "wbp_direct"}})
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _one(self, header):
+        values = self.headers.get_all(header, [])
+        if len(values) != 1:
+            raise ValueError
+        return values[0]
+
+    def do_POST(self):
+        bridge = self.server.bridge
+        try:
+            if (self.path != "/v1/responses" or self.client_address[0] != "127.0.0.1"
+                    or self._one("Host") != bridge.host
+                    or any(key in self.headers for key in ("Authorization", "Proxy-Authorization", "Cookie",
+                           "ChatGPT-Account-ID", "OpenAI-Account-ID", "Origin", "Transfer-Encoding", "Content-Encoding"))
+                    or not secrets.compare_digest(self._one(WINDOW_HEADER), bridge.nonce)
+                    or self._one("Content-Type").split(";")[0].lower() != "application/json"):
+                raise ValueError
+            length = int(self._one("Content-Length"))
+            if not 0 < length < _LIMIT:
+                raise ValueError
+            thread = self._one("thread-id")
+            meta = decode(self._one("x-codex-turn-metadata").encode() + b"\n")
+            data = self.rfile.read(length)
+            if len(data) != length:
+                raise ValueError
+            body = decode(data + b"\n", _LIMIT)
+            if not bridge.admit() or bridge.team.stopped.is_set():
+                return self._error(403, _UNAVAILABLE)
+            bridge.connected.set()
+            answer = bridge.turns.send(body, meta, thread)
+            if not bridge.admit() or bridge.team.stopped.is_set():
+                return self._error(403, _UNAVAILABLE)
+        except CompanionError as exc:
+            return self._error(400, str(exc))
+        except (ValueError, KeyError, TypeError, RecursionError, UnicodeError):
+            return self._error(400, _INPUT)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        for seq, (event, payload) in enumerate(_events(body["model"], answer)):
+            self.wfile.write(b"event: " + event.encode() + b"\ndata: "
+                             + encode({"type": event, "sequence_number": seq, **payload}) + b"\n")
+            self.wfile.flush()
+
+
+class _LocalServer(HTTPServer):
+    def server_bind(self):
+        # Base HTTPServer performs a hostname lookup. Only bind literal loopback.
+        from socketserver import TCPServer
+        TCPServer.server_bind(self)
+
+    def get_request(self):
+        client, address = super().get_request()
+        client.settimeout(8)
+        return client, address
+
+    def handle_error(self, request, client_address):
+        pass  # Never log headers, bodies, partial requests or provider errors.
+
+
+class DirectBridge:
+    def __init__(self, team: DesktopTeam, admit):
+        self.team = team
+        self.admit = admit
+        self.turns = DirectTurns(team)
+        self.connected = Event()
+        self.nonce = secrets.token_hex(32)
+        self.server = _LocalServer(("127.0.0.1", 0), _Handler)
+        self.server.bridge = self
+        self.server.timeout = 0.2
+        self.host = "127.0.0.1:" + str(self.server.server_address[1])
+        self.worker = Thread(name="WBP API-only", target=self._serve, daemon=True)
+        try:
+            self.worker.start()
+        except BaseException:
+            self.server.server_close()
+            raise
+
+    def _serve(self):
+        with self.server:
+            while not self.team.stopped.is_set():
+                self.server.handle_request()
+
+    def close(self):
+        self.team.stopped.set()
+        self.worker.join(timeout=3)

@@ -10,6 +10,8 @@ import time
 
 from . import desktop_profile as profile
 from .desktop_bridge import Bridge, owns_peer, process
+from .desktop_direct import DirectOverlay
+from .desktop_responses import DirectBridge, WINDOW_ENV
 from .desktop_skill import SkillLease
 from .desktop_team import DesktopTeam
 from .workflow_companion import CompanionError, _blocked
@@ -19,6 +21,7 @@ _BUSY = "Профиль занят. WBP не будет открывать вт�
 _RESTORE = "Не удалось восстановить настройки профиля.\nЗапуск остановлен. Сохраните файлы для проверки."
 _UPDATED = "Codex обновился. Вернитесь в WBP для проверки. Перезапущенное системой окно не подключено."
 _CHECK = "Проверьте подпись Codex и отдельный профиль. Запуск остановлен."
+_DIRECT = "Codex не подтвердил API-модель. Проверьте подключения и обновите статус в WBP."
 _UPDATE_FAILURE = {
     "identity": "Не удалось подтвердить версию Codex и профиль.",
     "account": "Codex не подтвердил аккаунт и рабочее пространство.",
@@ -75,15 +78,34 @@ class OfficialDesktop:
                 and profile.check_window(base.root, child.pid)
                 and process(child.pid) == (os.getpid(), str(profile.BINARY)) and child.poll() is None)
 
+    def _direct_allowed(self):
+        # A listener can exist during preflight, but it never accepts turns
+        # before the signed GUI owns the approved profile's private lock.
+        child, overlay = self.child, self.overlay
+        try:
+            if not isinstance(overlay, DirectOverlay) or not self._owns_window():
+                return False
+            overlay.verify()
+            profile.vendor_settings(self.client.companion)
+            return self.child is child and child.poll() is None
+        except _ERRORS:
+            return False
+
     def _live_status(self):
         if not self._owns_window():
             raise ValueError
         self.bridge.team.verify()
-        self.skill.verify()
+        direct = isinstance(self.overlay, DirectOverlay)
+        if direct:
+            self.overlay.verify()
+        else:
+            self.skill.verify()
         profile.vendor_settings(self.client.companion)
+        deliveries = self.bridge.team.deliveries if direct else []
         return {"desktopState": "running", "desktopVersion": self.active.version,
                 "toolsConnected": self.bridge.connected.is_set(),
-                "answers": self.bridge.team.answer_count}
+                "answers": self.bridge.team.answer_count,
+                **({"directModel": deliveries[-1]["model"] if deliveries else self.overlay.default} if direct else {})}
 
     def status(self) -> dict:
         with self.lock:
@@ -165,6 +187,7 @@ class OfficialDesktop:
 
     def launch(self, mode, choices, revision):
         with self.lock:
+            checking_direct = False
             if self.problem:
                 return _blocked("WBP_DESKTOP_CONFIG_CHANGED", _RESTORE)
             if self.child is not None or self.client.process is not None:
@@ -182,18 +205,40 @@ class OfficialDesktop:
                     return _blocked("WBP_DESKTOP_CHECK_REQUIRED", _UPDATED)
                 workspace = profile.confirm(base)
                 state.check_workspace(workspace)
-                self.bridge = Bridge(team, self._peer)
-                self.overlay = profile.Overlay(base, workspace, self.bridge.endpoint)
+                direct = mode == "api_only"
+                if direct:
+                    # Check the dedicated workspace while the signed client can
+                    # still identify it. The direct provider must have no login.
+                    self.overlay = profile.Overlay(base, workspace, None)
+                    self.overlay.install()
+                    if profile.confirm(base, workspace) != workspace:
+                        profile.refuse()
+                    self.overlay.restore()
+                    checking_direct = True
+                    self.bridge = DirectBridge(team, self._direct_allowed)
+                    self.overlay = DirectOverlay(base, workspace, self.bridge)
+                else:
+                    self.bridge = Bridge(team, self._peer)
+                    self.overlay = profile.Overlay(base, workspace, self.bridge.endpoint)
                 self.overlay.install()
-                if profile.confirm(base, workspace) != workspace:
+                if direct:
+                    self.overlay.check_route(workspace)
+                    checking_direct = False
+                elif profile.confirm(base, workspace) != workspace:
                     profile.refuse()
-                self.skill = SkillLease(base)
-                self.skill.install()
                 argv, env = profile.session_environment(base.root)
+                if direct:
+                    env[WINDOW_ENV] = self.bridge.nonce
+                else:
+                    self.skill = SkillLease(base)
+                    self.skill.install()
                 if profile.inspection(base) != state or not profile.check_window(base.root):
                     profile.refuse()
                 team.verify()
-                self.skill.verify()
+                if direct:
+                    self.overlay.verify()
+                else:
+                    self.skill.verify()
                 if profile.image_stamp(state.framework) != stamp:
                     profile.refuse()
                 self.stamp, self.active = stamp, state
@@ -234,4 +279,8 @@ class OfficialDesktop:
                             self.problem = True
                         else:
                             self._cleanup()
+            if self.problem:
+                return _blocked("WBP_DESKTOP_CONFIG_CHANGED", _RESTORE)
+            if checking_direct:
+                return _blocked("WBP_DESKTOP_DIRECT_UNAVAILABLE", _DIRECT)
             return _blocked("WBP_DESKTOP_PROFILE", _FAILED)

@@ -230,7 +230,7 @@ final class ExitReview {
             cleanupChecks += 1
             return .status
         }
-        guard area.selectedMode != "api_only", !area.verifyingUpdate else { return .finish }
+        guard !area.standaloneAgents, !area.verifyingUpdate else { return .finish }
         guard area.waiting.isEmpty, !area.editingInstruction else { return .wait }
         if first || area.opened {
             // An in-flight tool can delay the controller's cleanup on exit.
@@ -273,6 +273,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         bar.addItem(withTitle: "Файл", action: nil, keyEquivalent: "").submenu = actions
         actions.addItem(withTitle: "Выполнить основное действие", action: #selector(open), keyEquivalent: "o").target = self
         actions.addItem(withTitle: "Проверить статус", action: #selector(refresh), keyEquivalent: "r").target = self
+        actions.addItem(withTitle: "Открыть цепочки и историю API в WBP", action: #selector(workspace), keyEquivalent: "").target = self
         actions.addItem(withTitle: "Закрыть окно", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         bar.addItem(withTitle: "Правка", action: nil, keyEquivalent: "").submenu = edit
         for (text, selector, key) in [("Отменить", "undo:", "z"), ("Вырезать", "cut:", "x"),
@@ -327,7 +328,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
                     if #available(macOS 14.0, *), NSApp.isActive { NSApp.yieldActivation(to: app) }
                     app.activate(options: [])
                 } else if packet.s("status") == "ok", packet.b("opened"),
-                          ["open", "settings", "focus"].contains(request.s("action")),
+                          ["open", "workspace", "settings", "focus"].contains(request.s("action")),
                           ["settings", "api_only"].contains(packet.s("helperMode")),
                           let pid = packet["helperPid"] as? Int32, pid > 1,
                           let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
@@ -398,6 +399,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         window.setFrame(rect, display: true)
     }
     @objc func open() { area.launch() }
+    @objc func workspace() { area.openWorkspace() }
     @objc func settings() { area.settings() }
     @objc func refresh() { area.check() }
     func front() {

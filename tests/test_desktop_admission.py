@@ -576,6 +576,31 @@ class AdmissionTests(unittest.TestCase):
             app.child.terminate.assert_not_called()
             self.assertEqual(app.update("new")["status"], "blocked")
 
+    def test_direct_catalog_failure_closes_listener_restores_model_and_skips_gui(self):
+        app = desktop.OfficialDesktop(Mock(companion=self.base, process=None))
+        original = self.cfg.read_bytes()
+        team = Mock(direct=True)
+        team.descriptions = [{"model": "deepseek-flash", "name": "DIP"}]
+        with patch.object(desktop, "DesktopTeam", return_value=team), \
+             patch.object(profile, "image_stamp", return_value=("baseline",)), \
+             patch.object(profile, "confirm", return_value=WORKSPACE) as confirm, \
+             patch.object(desktop, "DirectBridge") as gateway, \
+             patch.object(desktop.DirectOverlay, "check_route", side_effect=ValueError("private")), \
+             patch.object(desktop.subprocess, "Popen") as run:
+            gateway.return_value.host = "127.0.0.1:12345"
+            gateway.return_value.turns.entries = {"deepseek-flash": team.descriptions[0]}
+            self.assertEqual(app.status()["desktopState"], "ready")
+            packet = app.launch("api_only", {"DIP": "developer"}, "rev")
+            self.assertEqual(packet["machine_error_code"], "WBP_DESKTOP_DIRECT_UNAVAILABLE")
+            self.assertNotIn("private", str(packet))
+            self.assertEqual(confirm.call_count, 2)
+            self.assertFalse(app.opened or app.problem)
+            self.assertEqual(self.cfg.read_bytes(), original)
+            self.assertIsNone(self.base._desktop_config)
+            self.assertFalse(list((self.root / "runtime").iterdir()))
+            gateway.return_value.close.assert_called_once()
+            run.assert_not_called()
+
     def test_failed_launch_rolls_back_settings_and_skill_without_opening_a_window(self):
         app = desktop.OfficialDesktop(Mock(companion=self.base, process=None))
         before = self.cfg.read_bytes()

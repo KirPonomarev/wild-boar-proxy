@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.8.8**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.0**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.8.8 · Dedicated first-party window on macOS.** Use this candidate only
+**0.9.0 · Dedicated first-party window on macOS.** Use this candidate only
 with the already approved separate desktop login on this Mac. The official
 client supplies its interface, model selector, reasoning controls, project
 tools, conversations and account limits. WBP owns the launcher, connection
@@ -130,7 +130,8 @@ provides no OS-level isolation from other files or applications.
    configured WBP directory through the macOS picker. Check the directory
    before confirming. Cancelling leaves launch blocked. Confirmation only
    repeats status and never changes the deployment or accepts an update.
-2. Select **Codex + API** or **Только Codex** and the roles for this run.
+2. Select **Codex + API**, **Только Codex** or [**Только API**](#direct-api-in-codex)
+   and the roles for this run.
    The joint mode requires an API connection for every external participant.
    For a CLI participant, switch to API in **Настройки → Участники** and
    save, or use **Только агенты** for the separate WBP window. Verifying a
@@ -139,12 +140,13 @@ provides no OS-level isolation from other files or applications.
    version checks for the same team. A changed launch revision clears it.
    **Открыть Codex** starts the installed signed executable with a separate
    window directory, home, Codex home, file-based login and pinned workspace.
-   WBP checks the signed engine's account and plan first. No model is forced.
+   WBP checks the signed engine's account and plan first. In the two
+   ChatGPT modes the profile controls the native model.
    **Перейти в Codex** addresses only the verified child. With that process
    in front, look for **WBP ·** and the profile name in the macOS menu bar.
-   Check the account in the window before sending anything. Identical Dock
+   In ChatGPT modes check the account before sending anything. Identical Dock
    icons alone cannot identify the account. If in doubt, stop and check WBP.
-3. Use **Команда WBP** in the thread panel if the host offers the extension.
+3. In **Codex + API**, use **Команда WBP** in the thread panel if the host offers the extension.
    Pick an actor, role or handoff. **Вставить в чат** requests an unsent
    draft in this thread. When draft insertion is unavailable, copy the text.
    The host controls tab and mention availability. The profile-local
@@ -163,9 +165,36 @@ provides no OS-level isolation from other files or applications.
 5. **Настройки** opens the bundled WBP settings helper. Save participants
    and click **Готово** to return. WBP checks the roster after the helper
    exits, including when WBP is in the background. Review the roles if the
-   team changed. **Только API** opens the separate **API · WBP** workspace.
+   team changed. **Файл → Открыть цепочки и историю API в WBP** opens
+   the earlier **API · WBP** workspace explicitly.
    A failed official launch never switches to either helper. Quit the
    dedicated client before changing the team, updating or quitting WBP.
+
+#### Direct API in Codex
+
+Select **Только API**, choose a role for each participant and press
+**Открыть Codex**. Start a **Новый чат** in the dedicated window. Check
+the WBP profile indicator and the model picker, for example **DIP ·
+deepseek-flash**. Ask a question directly. Each accepted turn sends a
+paid request to the selected API participant. You can switch between
+up to three configured participants in the picker. Choose the corresponding
+model before addressing a different participant by name.
+
+WBP verifies the approved separate login and workspace before enabling the
+temporary provider. The signed engine must then report the approved API
+catalogue and no active ChatGPT account for this route. The model handles
+the text directly, without a GPT turn. The local listener accepts requests
+only for this launch. Provider credentials stay in WBP. The adapter sends
+the selected role, current text and up to six verified question and answer
+pairs from this thread and participant during this launch, subject to the
+8,000-character task limit. It displays the answer after checking delivery.
+There is no automatic paid retry or switch to another provider.
+
+Direct mode supports text only. Start a new chat after switching modes.
+For project tools, attachments or shell commands, use **Codex + API**.
+Quit the dedicated client to restore the previous native model settings.
+If the roster includes a CLI participant, **Только агенты** uses the
+separate WBP workspace.
 
 #### Selecting an external chat model
 
@@ -234,7 +263,7 @@ and dedicated workspace before WBP saves the new binding. Later remounts
 of the same volume retain the binding. A remount during verification
 invalidates the pending check. Press **Проверить статус** again.
 
-WBP adds a scoped configuration block and its own temporary skill to the
+In ChatGPT modes WBP adds a scoped configuration block and its own temporary skill to the
 dedicated profile during a launch. It removes its exact additions on normal
 exit, preserving native model and project choices. A pre-existing skill or
 an unexpected change to WBP-owned content blocks reuse. If a crash leaves
@@ -308,7 +337,7 @@ Account files and provider credentials are excluded from the package.
 The nested **Codex Custom.app** is an AppKit client without a network
 entitlement. WBP runs the signed Codex app-server over private pipes.
 The regular ChatGPT desktop app is never launched, copied or patched by
-this path. API-only mode starts no Codex engine. The explicit
+this path. The earlier helper's API workspace starts no Codex engine. The explicit
 `--workflow-only` mode blocks account setup, Custom and Original launches.
 
 A provisioned deployment uses an owner-only `workflow-companion.json`
@@ -500,6 +529,11 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+To roll back 0.9.0, save drafts and quit the dedicated client. Wait for
+WBP to confirm the window has closed. Quit the helper and WBP and restore
+only the saved 0.8.8 WBP application. Keep profile data, login and approval
+in place. In 0.8.8 **Только API** opens the earlier WBP workspace.
 
 To roll back 0.8.8, close the dedicated client and any WBP helper, then
 quit WBP and restore only the saved 0.8.7 application. It reads the same

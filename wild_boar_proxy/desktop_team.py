@@ -79,20 +79,21 @@ class DesktopTeam:
         self.client = client
         binding, registry, connections, current = client._launch_snapshot()
         members = chat_actors(registry)
-        if (mode not in ("chatgpt_plus_api", "chatgpt_only") or not revision or current != revision
+        if (mode not in ("chatgpt_plus_api", "chatgpt_only", "api_only") or not revision or current != revision
                 or not members or not members[0]["primary"] or len(members) > 4
                 or client.state.live_dispatch_authorized is not True):
             raise ValueError("Invalid launch")
         self.registry = registry
         self.revision = revision
         self.binding = binding
-        self.actors = members[:1] if mode == "chatgpt_only" else members
+        self.direct = mode == "api_only"
+        self.actors = members[1:] if self.direct else members[:1] if mode == "chatgpt_only" else members
         _options(self.actors, choices)
         self.roles = deepcopy(choices)
-        self.primary = self.actors[0]["alias"]
+        self.primary = None if self.direct else members[0]["alias"]
         self.routes = {c["alias"]: c for c in connections}
-        if mode == "chatgpt_plus_api" and (len(self.actors) <= 1
-                or len(self.routes) != len(connections) or len(self.routes) != len(self.actors) - 1):
+        if mode != "chatgpt_only" and (len(members) <= 1 or any(a["primary"] for a in members[1:])
+                or len(self.routes) != len(connections) or len(self.routes) != len(members) - 1):
             raise ValueError("No API team")
         names = [_names(actor) for actor in self.actors]
         counts = Counter(name for group in names for name in group)
@@ -175,6 +176,8 @@ class DesktopTeam:
             if isinstance(data, dict) and data.get("op") == "mentions" and set(data) == {"op", "query"}:
                 return _ok({"items": desktop_panel.links(self.descriptions, data["query"])})
             if data == {"op": "team"}:
+                if self.direct:
+                    return _ok({"participants": self.descriptions, "primary_instruction": ""})
                 choice = self.roles[self.primary]
                 instruction = (_instruction(choice) if choice != "orchestrator" else
                                "По явному поручению подготовь задание для указанного участника, "

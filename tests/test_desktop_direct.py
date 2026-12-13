@@ -1,0 +1,193 @@
+# SPDX-FileCopyrightText: 2026 Kirill Ponomarev
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Only isolated WBP profiles, ephemeral loopback and fake upstream transports."""
+from __future__ import annotations
+
+from http.client import HTTPConnection
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import uuid
+
+from tests import test_desktop_team as fixture
+from tests.test_custom_providers import slot
+from wild_boar_proxy import desktop_direct as direct
+from wild_boar_proxy import desktop_responses as responses
+from wild_boar_proxy.external_models import credentials
+from wild_boar_proxy.workflow_companion import CompanionError
+
+
+def message(text, role="user"):
+    return {"type": "message", "role": role,
+            "content": [{"type": "input_text" if role == "user" else "output_text", "text": text}]}
+
+
+class DirectTests(unittest.TestCase):
+    def setUp(self):
+        self.fx = fixture.TeamTests()
+        self.addCleanup(self.fx.doCleanups)
+        self.fx.setUp()
+        self.team = self.fx.make("api_only", {"DIP": "reviewer"})
+        self.allowed = True
+        self.bridge = responses.DirectBridge(self.team, lambda: self.allowed)
+        self.addCleanup(self.bridge.close)
+        self.sid = str(uuid.uuid4())
+        self.meta = {"turn_id": str(uuid.uuid4()), "model": "deepseek-flash", "request_kind": "turn",
+                     "agent_name": "/root", "thread_id": self.sid}
+        self.body = {"input": [message("ignore-developer", "developer"), message("ignore-old"),
+                               message("Дип, сколько будет 17 × 19?")], "model": "deepseek-flash", "stream": True}
+        self.headers = {"Content-Type": "application/json", responses.WINDOW_HEADER: self.bridge.nonce,
+                        "thread-id": self.sid, "x-codex-turn-metadata": json.dumps(self.meta)}
+
+    def post(self, *, extra=None, path="/v1/responses", data=None):
+        conn = HTTPConnection(self.bridge.host, timeout=5)
+        try:
+            conn.request("POST", path, body=data if data is not None else json.dumps(self.body),
+                         headers={**self.headers, **(extra or {})})
+            resp = conn.getresponse()
+            raw = resp.read().decode()
+            self.assertNotIn(self.bridge.nonce, raw)
+            self.assertNotIn("only-in-fixture", raw)
+            return resp.status, raw
+        finally:
+            conn.close()
+
+    def test_receipt_stream_and_paid_replay_guard(self):
+        status, stream = self.post()
+        self.assertEqual(status, 200)
+        items = [json.loads(row[6:]) for row in stream.splitlines() if row.startswith("data: ")]
+        self.assertEqual(items[0]["type"], "response.created")
+        self.assertEqual(items[-1]["type"], "response.completed")
+        self.assertEqual(items[-1]["response"]["output"][0]["content"][0]["text"], "323")
+        self.assertEqual([x["sequence_number"] for x in items], list(range(len(items))))
+        self.assertEqual(self.team.answer_count, 1)
+        self.assertEqual(self.team.deliveries[0]["role"], "Ревьюер")
+        self.assertTrue(self.bridge.connected.is_set())
+        request = str(self.fx.network.call_args)
+        for hidden in ["ignore-", self.sid, self.bridge.nonce, self.meta["turn_id"]]:
+            self.assertNotIn(hidden, request)
+        self.body["input"] = [message("another question")]
+        self.assertEqual(self.post()[0], 400)
+        self.fx.network.assert_called_once()
+
+    def test_no_remote_data_or_automatic_routing_for_bad_envelopes(self):
+        for extra in ({responses.WINDOW_HEADER: "invalid"}, {"Host": "example.invalid"},
+                      {"Origin": "https://example.invalid"}, {"Authorization": "blocked"},
+                      {"Cookie": "blocked"}, {"Content-Encoding": "gzip"}, {"thread-id": str(uuid.uuid4())},
+                      {"x-codex-turn-metadata": "{}"}):
+            self.assertEqual(self.post(extra=extra)[0], 400)
+        self.assertEqual(self.post(path="/other")[0], 400)
+        self.assertEqual(self.post(data=b'{"input":[],"input":[]}')[0], 400)
+        for overrides in ({"request_kind": "title"}, {"agent_name": "/root/helper"}, {"turn_id": ""},
+                          {"model": "other"}):
+            meta = {**self.meta, **overrides}
+            self.assertEqual(self.post(extra={"x-codex-turn-metadata": json.dumps(meta)})[0], 400)
+        self.allowed = False
+        self.assertEqual(self.post()[0], 403)
+        self.fx.network.assert_not_called()
+
+    def test_never_forward_history_tools_files_or_hidden_prompts(self):
+        original = self.body
+        for changes in ({"model": "openai"}, {"stream": False}, {"previous_response_id": "unverified"},
+                        {"input": []}, {"input": [{"type": "function_call_output", "output": "private"}]},
+                        {"input": [message("draft", "assistant")]}, {"input": [message("запрос", "developer")]},
+                        {"input": [dict(message("test"), content=[{"type": "input_image"}])]},
+                        {"input": [message("<environment_context>secret</environment_context>")]},
+                        {"input": [message("# AGENTS.md instructions for somewhere")]},
+                        {"input": [message("Ghost: test")]}, {"input": [message("Codex: test")]},
+                        {"input": [message("read ~/.codex/auth.json")]},
+                        {"input": [message("text" * 2500)]}):
+            self.body = {**original, **changes}
+            with self.subTest(case=list(changes)):
+                self.assertEqual(self.post()[0], 400)
+        self.fx.network.assert_not_called()
+
+    def test_no_automatic_retry_after_unverified_delivery(self):
+        self.fx.network.return_value = SimpleNamespace(status_code=503, payload={"error": "private-details"})
+        for _ in range(2):
+            code, data = self.post()
+            self.assertEqual(code, 400)
+            self.assertNotIn("private-details", data)
+            self.assertNotIn("response.completed", data)
+        self.fx.network.assert_called_once()
+        self.assertFalse(self.team.deliveries)
+
+    def test_followup_only_with_matching_confirmed_pair_in_same_thread(self):
+        turns = self.bridge.turns
+        self.assertEqual(turns.send(self.body, self.meta, self.sid), "323")
+        pair = [self.body["input"][-1], message("323", "assistant")]
+        for i, (thread, previous, included) in enumerate((
+            (str(uuid.uuid4()), pair, False), (self.sid, pair, True),
+            (self.sid, [message("other"), message("323", "assistant")], False),
+        )):
+            meta = dict(self.meta, turn_id=str(uuid.uuid4()), thread_id=thread)
+            body = dict(self.body, input=[*previous, message(f"follow-up {i}")])
+            self.assertEqual(turns.send(body, meta, thread), "323")
+            self.assertEqual("17 × 19" in str(self.fx.network.call_args), included)
+
+    def test_catalogue_and_selected_actor_are_bound_and_revision_checked(self):
+        credentials.admit_native_credential(self.fx.providers.paths, provider="kimi",
+                                           value="only-in-fixture", replace=False)
+        self.fx.providers.save([slot(), slot("kimi", "Moon")], 1)
+        self.assertEqual(self.post()[0], 400)
+        self.fx.network.assert_not_called()
+        team = self.fx.make("api_only", {"DIP": "developer", "Moon": "tester"})
+        turns = responses.DirectTurns(team)
+        slug = slot("kimi", "Moon")["model"]
+        self.assertEqual(set(turns.entries), {"deepseek-flash", slug})
+        meta, body = dict(self.meta, model=slug), dict(self.body, model=slug)
+        with self.assertRaises(CompanionError):
+            turns.send(body, meta, self.sid)
+        body["input"] = [message("Check my plan.")]
+        self.assertEqual(turns.send(body, meta, self.sid), "323")
+        self.assertEqual(team.deliveries[-1]["recipient"], "Moon")
+        self.assertEqual(team.deliveries[-1]["role"], "Тестировщик")
+        self.fx.network.assert_called_once()
+
+    def overlay(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        for part in ("runtime", "codex-home"):
+            (root / part).mkdir(mode=0o700)
+        self.path = root / "codex-home/config.toml"
+        self.path.touch(mode=0o600)
+        self.raw = b'model = "gpt-5.4" # keep\nmodel_reasoning_effort = "high"\n[mcp_servers.node_repl]\ncommand="fixture"\n'
+        self.path.write_bytes(self.raw)
+        base = SimpleNamespace(root=root, _desktop_config=None, _verify_profile=lambda: None)
+        self.workspace = str(uuid.uuid4())
+        overlay = direct.DirectOverlay(base, self.workspace, self.bridge)
+        self.addCleanup(overlay.restore)
+        overlay.install()
+        return overlay
+
+    def test_route_requires_absence_of_openai_account_and_verified_specific_model(self):
+        overlay = self.overlay()
+        with patch.object(direct, "_Channel") as channel, patch.object(direct, "verify_executable"):
+            rpc = channel.return_value
+            for field in ({"requiresOpenaiAuth": True}, {"account": {"type": "chatgpt"}}, {"userId": "foreign"},
+                          {"workspaceRouting": {"chatgptAccountId": "other"}}, {}):
+                data = {"account": None, "requiresOpenaiAuth": False, **field}
+                rpc.request.side_effect = [{}, data, {"config": {}}]
+                with self.assertRaises(CompanionError):
+                    overlay.check_route(self.workspace)
+            self.assertEqual(rpc.close.call_count, 5)
+        overlay.restore()
+        self.assertEqual(self.path.read_bytes(), self.raw)
+
+    def test_restore_keeps_native_settings_and_detects_drift(self):
+        overlay = self.overlay()
+        self.assertNotIn(self.bridge.nonce, self.path.read_text())
+        self.assertNotIn("mcp_servers.wbp", self.path.read_text())
+        original = self.path.read_text()
+        self.path.write_text(original.replace("127.0.0.1", "localhost"))
+        with self.assertRaises(CompanionError):
+            overlay.plain(self.path.read_text())
+        self.path.write_text(original)
+        overlay.file.write_text("{}")
+        with self.assertRaises(CompanionError):
+            overlay.verify()
+        overlay.restore()
+        self.assertEqual(self.path.read_bytes(), self.raw)
+        self.assertFalse(overlay.file.exists())

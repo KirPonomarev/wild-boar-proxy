@@ -154,12 +154,19 @@ final class BoarPanel: Surface {
     var editingInstruction: Bool {
         rows.contains { $0.custom && $0.instruction.currentEditor() != nil }
     }
+    var standaloneAgents: Bool {
+        selectedMode == "api_only" && activeRows.contains { $0.actor.s("transport") == "cli" }
+    }
+    var directAPI: Bool {
+        snapshot.b("official") && selectedMode == "api_only" && !standaloneAgents
+    }
     var officialState: String {
-        selectedMode == "api_only" ? "" : snapshot.s("desktopState")
+        standaloneAgents || (opened && !snapshot.s("helperMode").isEmpty) ? "" : snapshot.s("desktopState")
     }
     var verifyingUpdate: Bool { valid && !opened && officialState == "update" }
     var needsAPITeam: Bool {
-        snapshot.b("official") && selectedMode == "chatgpt_plus_api" && !snapshot.b("desktopTeamSupported")
+        snapshot.b("official") && (selectedMode == "chatgpt_plus_api" || directAPI)
+            && !snapshot.b("desktopTeamSupported")
     }
     func indicatorName(active: Bool) -> String {
         guard active && valid && opened && snapshot.b("official") && officialState == "running" else { return "" }
@@ -167,7 +174,7 @@ final class BoarPanel: Surface {
     }
     var ready: Bool {
         valid && !selectedMode.isEmpty && !activeRows.isEmpty && !needsAPITeam
-            && (!snapshot.b("official") || selectedMode == "api_only" || officialState == "ready")
+            && (!snapshot.b("official") || standaloneAgents || officialState == "ready")
             && (selectedMode == "api_only" || snapshot.b("primaryReady"))
             && (selectedMode == "chatgpt_only" || snapshot.b("apiReady"))
     }
@@ -209,9 +216,9 @@ final class BoarPanel: Surface {
         if !valid { destination = "Codex" }
         else if !official { destination = "Codex Custom" }
         else if opened && snapshot.s("helperMode") == "settings" { destination = "настройки" }
-        else if selectedMode == "api_only" {
-            destination = rows.contains { $0.actor.s("transport") == "cli" } ? "окно агентов" : "окно API"
-        } else { destination = "Codex" }
+        else if standaloneAgents { destination = "окно агентов" }
+        else if opened && snapshot.s("helperMode") == "api_only" { destination = "окно API" }
+        else { destination = "Codex" }
         let storageCheck = snapshot.s("desktopCode") == "WBP_DESKTOP_VOLUME_REPROOF_REQUIRED"
         let verificationTitle = storageCheck ? "Проверить профиль" : "Проверить обновление"
         start.emphasize(verifyingUpdate ? verificationTitle : (opened ? "Перейти в " : "Открыть ") + destination)
@@ -241,7 +248,13 @@ final class BoarPanel: Surface {
                 let count = snapshot.n("answers")
                 let tools = count > 0 ? "Ответов API · \(count)" :
                     snapshot.b("toolsConnected") ? "Роли подключены" : "Роли ожидают подключения"
-                info.stringValue = "Штатный Codex открыт · \(tools)\nПосле обновления откройте его заново через WBP."
+                if directAPI {
+                    let name = snapshot.s("directModel")
+                    let state = count > 0 ? tools : "Новый чат · Текст без вложений · API платный"
+                    info.stringValue = "Codex · Только API · \(name)\n\(state)"
+                } else {
+                    info.stringValue = "Штатный Codex открыт · \(tools)\nПосле обновления откройте его заново через WBP."
+                }
             } else if opened {
                 info.stringValue = official ? "Закройте дополнительное окно, чтобы изменить команду." :
                     "Показаны роли при запуске. Текущие роли можно изменить в Codex Custom."
@@ -256,7 +269,9 @@ final class BoarPanel: Surface {
             } else {
                 checked.isHidden = false
                 let hint: String
-                if official && selectedMode != "api_only" {
+                if directAPI {
+                    hint = "Codex · Только API · Платно"
+                } else if official && selectedMode != "api_only" {
                     hint = selectedMode == "chatgpt_only" ? "Штатный Codex" : "Штатный Codex · API платный"
                 } else if selectedMode == "api_only" && visible.allSatisfy({ $0.actor.s("transport") == "cli" }) {
                     hint = "CLI · По тарифу провайдера"
@@ -264,8 +279,12 @@ final class BoarPanel: Surface {
                     hint = selectedMode == "chatgpt_only" ? "Отдельный профиль" : "Запросы к API платные"
                 }
                 let check = "Проверено в \(checkedAt) · \(hint)"
-                info.stringValue = official && selectedMode != "api_only"
-                    ? check + "\nВ активном окне ищите «WBP» в строке меню." : check
+                if directAPI {
+                    info.stringValue = check + "\nТекст в новом чате получит выбранная API-модель."
+                } else {
+                    info.stringValue = official && selectedMode != "api_only"
+                        ? check + "\nВ активном окне ищите «WBP» в строке меню." : check
+                }
             }
         }
         info.toolTip = info.stringValue
@@ -324,6 +343,16 @@ final class BoarPanel: Surface {
             return
         }
         guard ready else { return }
+        sendRoles("open")
+    }
+    func openWorkspace() {
+        guard valid && waiting.isEmpty && !opened && mode.isEnabled else { return }
+        mode.selectedSegment = 2
+        selectLaunchMode()
+        guard snapshot.b("apiReady") && !activeRows.isEmpty else { return }
+        sendRoles("workspace")
+    }
+    private func sendRoles(_ action: String) {
         var values = Packet()
         for row in activeRows {
             if row.custom {
@@ -337,7 +366,7 @@ final class BoarPanel: Surface {
             }
             values[row.alias] = row.choice
         }
-        send(["action": "open", "mode": selectedMode, "roles": values, "revision": snapshot.s("revision")])
+        send(["action": action, "mode": selectedMode, "roles": values, "revision": snapshot.s("revision")])
     }
     private func reset() {
         window?.makeFirstResponder(nil)
@@ -379,7 +408,7 @@ final class BoarPanel: Surface {
         }
         if request != "status" && request != "verify_update" {
             opened = result.b("opened")
-            for key in ["desktopState", "desktopVersion", "toolsConnected", "answers", "helperMode"] {
+            for key in ["desktopState", "desktopVersion", "toolsConnected", "answers", "helperMode", "directModel"] {
                 snapshot[key] = result[key]
             }
             show(opened ? "" : "Проверьте статус окна.", error: !opened)
