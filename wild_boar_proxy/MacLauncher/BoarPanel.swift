@@ -12,6 +12,8 @@ final class RoleRow: Surface {
     let instruction: NSTextField
     let separator = NSBox()
     var changed: () -> Void = {}
+    private var direct = false
+    private var otherMode: (index: Int, text: String)?
     var custom: Bool { roleMenu.indexOfSelectedItem == ids.count }
     var rowHeight: CGFloat { custom ? 98 : 58 }
     var alias: String { actor.s("alias") }
@@ -60,6 +62,24 @@ final class RoleRow: Surface {
         add(name, source, roleMenu, instruction, separator)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    // Keep an explicit choice (and any unsent instruction) with its mode.
+    // Rebuilding the row for a different launch revision forgets both.
+    func useDirectRole(_ enabled: Bool) {
+        guard direct != enabled, actor.s("provider") == "deepseek",
+              let free = ids.firstIndex(of: "free") else { return }
+        if instruction.currentEditor() != nil {
+            instruction.validateEditing()
+            window?.makeFirstResponder(nil)
+        }
+        let next = otherMode ?? (index: free, text: "")
+        otherMode = (roleMenu.indexOfSelectedItem, instruction.stringValue)
+        direct = enabled
+        roleMenu.selectItem(at: next.index)
+        instruction.stringValue = next.text
+        instruction.isHidden = !custom
+        needsLayout = true
+    }
 
     @objc func select() {
         instruction.isHidden = !custom
@@ -201,6 +221,7 @@ final class BoarPanel: Surface {
         let visible = activeRows
         mode.isEnabled = canEdit
         for row in rows {
+            row.useDirectRole(directAPI)
             let hidden = !visible.contains(row)
             // Until the field loses focus AppKit holds new text in the
             // window editor. Disabling it can revert to a previous value.

@@ -104,7 +104,7 @@ class DirectTurns:
                 raise CompanionError("WBP_DIRECT_UNKNOWN", "Проверьте имя и выбранную API-модель. Запрос остановлен.")
         return actor["name"]
 
-    def _context(self, key, inputs, current):
+    def _context(self, key, inputs, current) -> tuple[str, tuple[str, ...]]:
         # Codex replays arbitrary native history, project details, skills and tool
         # output. Reuse only a matching suffix of *our own* confirmed text pairs.
         pairs = []
@@ -119,15 +119,21 @@ class DirectTurns:
                 break
             if _digest(question, answer) != fingerprint:
                 break
-            pair = f"Пользователь: {question}\nОтвет: {answer}\n"
-            size += len(pair)
+            # Use the same context budget in both modes.
+            size += len(question) + len(answer) + len("Пользователь: \nОтвет: \n")
             if size > 7800:
                 break
-            pairs.append(pair)
+            pairs.append((question, answer))
         if not pairs:
-            return current
-        return ("Предыдущие реплики с этим участником:\n" + "".join(reversed(pairs))
-                + "\nТекущее задание:\n" + current)
+            return current, ()
+        pairs.reverse()
+        if self.team.roles[key[1]] == "free":
+            # Validate the full text through the normal workflow. Preserve
+            # message boundaries separately, never parse them from user text.
+            dialogue = tuple(part for q, a in pairs for part in (q.strip(), a)) + (current.strip(),)
+            return "\n".join(dialogue), dialogue
+        history = "".join(f"Пользователь: {q}\nОтвет: {a}\n" for q, a in pairs)
+        return f"Предыдущие реплики с этим участником:\n{history}\nТекущее задание:\n{current}", ()
 
     def send(self, body, meta, thread):
         model, inputs = body["model"], body["input"]
@@ -147,8 +153,9 @@ class DirectTurns:
         if len(self.seen) >= 10000:
             raise ValueError
         self.seen.add((thread, turn))
-        task = self._context(key, inputs, current)
-        result = self.team.request({"op": "ask", "recipient": alias, "task": task})
+        task, dialogue = self._context(key, inputs, current)
+        result = self.team.request({"op": "ask", "recipient": alias, "task": task},
+                                   direct_dialogue=dialogue)
         if result["status"] != "ok":
             raise CompanionError(result["machine_error_code"], result["human_message"])
         receipt = result["value"]

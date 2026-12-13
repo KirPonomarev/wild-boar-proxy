@@ -160,7 +160,7 @@ class DesktopTeam:
             raise ValueError("Stale team")
         engine._verify_profile()
 
-    def request(self, data: dict) -> dict:
+    def request(self, data: dict, *, direct_dialogue: tuple[str, ...] = ()) -> dict:
         if not self.lock.acquire(blocking=False):
             return _blocked("WBP_DESKTOP_BUSY", "Дождитесь предыдущего ответа. Запрос не отправлен.")
         try:
@@ -187,13 +187,13 @@ class DesktopTeam:
                     or set(data) not in ({"op", "recipient", "task"}, {"op", "recipient", "task", "role"})
                     or ("role" in data and data["role"] not in [key or "plain" for key in API_ROLES])):
                 return _blocked("WBP_DESKTOP_INPUT", "Неверные поля задания.")
-            return self._ask(data)
+            return self._ask(data, direct_dialogue)
         except (ValueError, KeyError, TypeError, CompanionError, OSError):
             return _blocked("WBP_DESKTOP_CHANGED", _CHANGED)
         finally:
             self.lock.release()
 
-    def _ask(self, data: dict) -> dict:
+    def _ask(self, data: dict, direct_dialogue: tuple[str, ...]) -> dict:
         try:
             actor = self.targets.get(_fold(check_text(data["recipient"], 80)))
             task = check_text(data["task"], 8000).strip()
@@ -204,7 +204,9 @@ class DesktopTeam:
         if not actor:
             return _blocked("WBP_DESKTOP_UNKNOWN", "Адресат отсутствует или неоднозначен. Сверьте имена через team.")
         alias = actor["alias"]
-        digest = hashlib.sha256(json.dumps([alias, task]).encode()).hexdigest()
+        if direct_dialogue and (not self.direct or self.roles[alias] != "free" or "role" in data):
+            return _blocked("WBP_DESKTOP_INPUT", "Проверьте режим и роль участника.")
+        digest = hashlib.sha256(json.dumps([alias, direct_dialogue or task]).encode()).hexdigest()
         now = time.monotonic()
         self.last = {k: v for k, v in self.last.items() if now - v < 60}
         if digest in self.last:
@@ -215,7 +217,7 @@ class DesktopTeam:
             return _blocked("WBP_DESKTOP_PRIVATE", "В роли есть закрытые данные.")
         self.verify()
         try:
-            with self.client.state.adapter.native_turn(self.stopped):
+            with self.client.state.adapter.native_turn(self.stopped, dialogue=direct_dialogue):
                 result = run_chat_turn(self.client.state, self.registry, alias, task, role,
                                        free_role=selected == "free")
             self.verify()

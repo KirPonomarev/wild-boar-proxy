@@ -19,12 +19,18 @@ from wild_boar_proxy.desktop_responses import DirectBridge
 @unittest.skipUnless(sys.platform == "darwin", "Requires macOS")
 class SignedDirect(unittest.TestCase):
     def test_api_model_without_gpt_or_mcp(self):
+        self.exercise("developer")
+
+    def test_free_api_dialogue_without_instructions(self):
+        self.exercise("free")
+
+    def exercise(self, role):
         desktop_profile.signature()
         signed.engine.verify_executable()
         setup = fixture.TeamTests()
         self.addCleanup(setup.doCleanups)
         setup.setUp()
-        team = setup.make("api_only", {"DIP": "developer"})
+        team = setup.make("api_only", {"DIP": role})
         root = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/private/tmp"))).resolve()
         home = root / "codex-home"
         home.mkdir(mode=0o700)
@@ -56,6 +62,7 @@ class SignedDirect(unittest.TestCase):
                             approvalPolicy="never")
         self.assertEqual((start["modelProvider"], start["model"]), ("wbp_direct", "deepseek-flash"))
         setup.network.assert_not_called()
+        expected = []
         for index, text in enumerate(("Сколько будет 17 × 19?", "Дип, повтори результат."), 1):
             turn = rpc.request("turn/start", threadId=start["thread"]["id"], input=[
                 {"type": "text", "text": text, "textElements": []}])
@@ -74,9 +81,15 @@ class SignedDirect(unittest.TestCase):
                     break
             self.assertEqual(answers, ["323"])
             self.assertEqual((team.answer_count, setup.network.call_count), (index, index))
+            if role == "free":
+                expected.append({"role": "user", "content": text})
+                self.assertEqual(setup.network.call_args.kwargs["payload"]["messages"], expected)
+                self.assertEqual(team.deliveries[-1]["role"], "Свободная")
+                expected.append({"role": "assistant", "content": "323"})
         request = str(setup.network.call_args)
         self.assertIn("17 × 19", request)
-        self.assertIn("Разработчик", request)
+        if role == "developer":
+            self.assertIn("Разработчик", request)
         self.assertNotIn(str(root), request)
         self.assertNotIn("environment_context", request)
         self.assertNotIn(bridge.nonce, request)

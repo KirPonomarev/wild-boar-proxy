@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.1**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.2**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.1 · Dedicated first-party window on macOS.** Use this candidate only
+**0.9.2 · Dedicated first-party window on macOS.** Use this candidate only
 with the already approved separate desktop login on this Mac. The official
 client supplies its interface, model selector, reasoning controls, project
 tools, conversations and account limits. WBP owns the launcher, connection
@@ -177,7 +177,10 @@ for DIP. You can ask DIP directly or ask Codex to prepare a brief. With
 **Свободная**, WBP sends the question or brief without adding a role,
 persona, goals, name, response format or workflow heading. **Без роли**
 retains the participant name and the standard formatting reminder.
-The normal launch defaults stay the same.
+Joint mode still starts with Codex as **Оркестратор** and DIP as
+**Разработчик**. In **Только API**, DeepSeek starts with **Свободная**.
+You can select another role explicitly. The launcher remembers DeepSeek's
+two selections separately until the team, profile or launcher changes.
 
 The WBP team panel also offers **Свободная** for an API participant.
 Use `$wbp /free Дип, сравни эти варианты` for one step. The next step
@@ -187,8 +190,8 @@ same participant can still see the verified prior turns described below.
 
 #### Direct API in Codex
 
-Select **Только API**, choose a role for each participant and press
-**Открыть Codex**. Start a **Новый чат** in the dedicated window. Check
+Select **Только API**, check the roles and press **Открыть Codex**.
+Start a **Новый чат** in the dedicated window. Check
 the WBP profile indicator and the model picker, for example **DIP ·
 deepseek-flash**. Ask a question directly. Each accepted turn sends a
 paid request to the selected API participant. You can switch between
@@ -200,9 +203,12 @@ temporary provider. The signed engine must then report the approved API
 catalogue and no active ChatGPT account for this route. The model handles
 the text directly, without a GPT turn. The local listener accepts requests
 only for this launch. Provider credentials stay in WBP. The adapter sends
-the selected role, current text and up to six verified question and answer
-pairs from this thread and participant during this launch, subject to the
-8,000-character task limit. It displays the answer after checking delivery.
+the current text and up to six verified question and answer pairs from this
+thread and participant during this launch, subject to the 8,000-character
+task limit. With **Свободная**, the provider receives alternating user and
+assistant messages ending with the current question. WBP adds no role,
+style directions or history headings. Other selections retain their role
+instructions. WBP displays the answer after checking delivery.
 There is no automatic paid retry or switch to another provider.
 
 Direct mode supports text only. Start a new chat after switching modes.
@@ -546,6 +552,11 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+To roll back 0.9.2, save drafts and quit the dedicated client or helper.
+Wait for WBP to confirm closure, quit it, then restore only the saved 0.9.1
+application. Leave profile, login and history in place. In 0.9.1 you must
+select **Свободная** manually in API mode and follow-ups use text headings.
 
 To roll back 0.9.1, save drafts, quit the dedicated client or helper and
 wait for WBP to show that it has closed. Quit WBP and restore only the

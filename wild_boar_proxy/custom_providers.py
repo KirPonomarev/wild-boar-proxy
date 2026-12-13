@@ -290,15 +290,17 @@ class DesktopProviders(ApiTransportAdapter):
                          managed_dir=root / "managed")
 
     @contextmanager
-    def native_turn(self, cancel: Event):
+    def native_turn(self, cancel: Event, *, dialogue: tuple[str, ...] = ()):
         # Only the synchronous native worker sees this event. Panel probes,
         # browser workflows and a later submission cannot inherit it.
         if hasattr(self._turn, "cancel"):
             raise RuntimeError("Nested native submission")
         self._turn.cancel = cancel
+        self._turn.dialogue = dialogue
         try:
             yield
         finally:
+            del self._turn.dialogue
             del self._turn.cancel
 
     def _completion_options(self) -> dict[str, Any]:
@@ -406,6 +408,19 @@ class DesktopProviders(ApiTransportAdapter):
     def build_provider_request(self, *, route, text, model_id="", stream=False):
         payload, meta = super().build_provider_request(route=route, text=text,
                                                        model_id=route["upstream_model"], stream=stream)
+        dialogue = getattr(self._turn, "dialogue", ())
+        if dialogue:
+            # Only reframe text already admitted by the dispatcher. The
+            # provider request digest covers the final alternating messages.
+            if (not isinstance(dialogue, tuple) or len(dialogue) not in range(3, 14, 2)
+                    or not all(isinstance(part, str) and part.strip() for part in dialogue)
+                    or "\n".join(dialogue) != text
+                    or payload.get("messages") != [{"role": "user", "content": text}]):
+                raise ValueError("Invalid direct conversation")
+            payload["messages"] = [
+                {"role": "assistant" if i % 2 else "user", "content": part}
+                for i, part in enumerate(dialogue)
+            ]
         if route["provider"] == "openrouter":
             payload["provider"] = {"allow_fallbacks": False}
         if route["provider"] == "kimi" and "k2.6" not in route["upstream_model"]:
