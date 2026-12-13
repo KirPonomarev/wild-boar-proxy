@@ -158,12 +158,15 @@ final class BoarPanel: Surface {
         selectedMode == "api_only" ? "" : snapshot.s("desktopState")
     }
     var verifyingUpdate: Bool { valid && !opened && officialState == "update" }
+    var needsAPITeam: Bool {
+        snapshot.b("official") && selectedMode == "chatgpt_plus_api" && !snapshot.b("desktopTeamSupported")
+    }
     func indicatorName(active: Bool) -> String {
         guard active && valid && opened && snapshot.b("official") && officialState == "running" else { return "" }
         return "WBP · " + profile.stringValue
     }
     var ready: Bool {
-        valid && !selectedMode.isEmpty && !activeRows.isEmpty
+        valid && !selectedMode.isEmpty && !activeRows.isEmpty && !needsAPITeam
             && (!snapshot.b("official") || selectedMode == "api_only" || officialState == "ready")
             && (selectedMode == "api_only" || snapshot.b("primaryReady"))
             && (selectedMode == "chatgpt_only" || snapshot.b("apiReady"))
@@ -206,8 +209,9 @@ final class BoarPanel: Surface {
         if !valid { destination = "Codex" }
         else if !official { destination = "Codex Custom" }
         else if opened && snapshot.s("helperMode") == "settings" { destination = "настройки" }
-        else if selectedMode == "api_only" { destination = "окно API" }
-        else { destination = "Codex" }
+        else if selectedMode == "api_only" {
+            destination = rows.contains { $0.actor.s("transport") == "cli" } ? "окно агентов" : "окно API"
+        } else { destination = "Codex" }
         start.emphasize(verifyingUpdate ? "Проверить обновление" : (opened ? "Перейти в " : "Открыть ") + destination)
         start.toolTip = verifyingUpdate ? "Проверить новую версию без открытия окна (⌘O)" :
             (opened ? "Вернуться в своё окно (⌘O)" : "Открыть отдельное окно (⌘O)")
@@ -239,15 +243,22 @@ final class BoarPanel: Surface {
                     "Показаны роли при запуске. Текущие роли можно изменить в Codex Custom."
             } else if !valid {
                 info.stringValue = "Проверьте статус перед запуском."
+            } else if needsAPITeam && snapshot.b("apiReady") && snapshot.b("primaryReady") && officialState == "ready" {
+                info.stringValue = "Для Codex выберите API вместо CLI в настройках.\nС CLI доступен режим «Только агенты»."
             } else if !ready {
                 info.stringValue = selectedMode != "chatgpt_only" && !snapshot.b("apiReady")
                     ? "Проверьте подключения в настройках или выберите «Только Codex»."
                     : "Проверьте профиль и участников в настройках."
             } else {
                 checked.isHidden = false
-                let hint = official && selectedMode != "api_only" ?
-                    (selectedMode == "chatgpt_only" ? "Штатный Codex" : "Штатный Codex · API платный") :
-                    (selectedMode == "chatgpt_only" ? "Отдельный профиль" : "Запросы к API платные")
+                let hint: String
+                if official && selectedMode != "api_only" {
+                    hint = selectedMode == "chatgpt_only" ? "Штатный Codex" : "Штатный Codex · API платный"
+                } else if selectedMode == "api_only" && visible.allSatisfy({ $0.actor.s("transport") == "cli" }) {
+                    hint = "CLI · По тарифу провайдера"
+                } else {
+                    hint = selectedMode == "chatgpt_only" ? "Отдельный профиль" : "Запросы к API платные"
+                }
                 let check = "Проверено в \(checkedAt) · \(hint)"
                 info.stringValue = official && selectedMode != "api_only"
                     ? check + "\nВ активном окне ищите «WBP» в строке меню." : check
@@ -402,9 +413,9 @@ final class BoarPanel: Surface {
             ? name : "\(name) · \(plan.capitalized)"
         profile.toolTip = profile.stringValue
         let anyCLI = actors.contains { $0.s("transport") == "cli" }
-        mode.setLabel(anyCLI ? "Codex + агенты" : "Codex + API", forSegment: 0)
+        mode.setLabel(anyCLI && !result.b("official") ? "Codex + агенты" : "Codex + API", forSegment: 0)
         mode.setLabel(anyCLI ? "Только агенты" : "Только API", forSegment: 2)
-        if request == "verify_update" && result.s("desktopState") == "ready" && !changed {
+        if request == "verify_update" && result.s("desktopState") == "ready" && !changed && ready {
             show("Версия \(result.s("desktopVersion")) проверена · \(name). Можно открыть Codex.")
         } else {
             show(changed && ready && !opened ? "Профиль или команда изменились. Проверьте роли." : "")

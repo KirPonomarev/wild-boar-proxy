@@ -492,6 +492,52 @@ struct StartChecks {
         require(!view.start.isEnabled && view.indicatorName(active: true).isEmpty)
         view.launch()
         require(!window.isVisible && packets.isEmpty)
+        var cli = upgrade
+        var team = cli.rows("actors")
+        team[2]["transport"] = "cli"
+        cli["actors"] = team
+        cli["revision"] = "with-cli"
+        cli["desktopTeamSupported"] = false
+        cli["desktopState"] = "update"
+        refresh(cli)
+        require(view.verifyingUpdate && view.start.isEnabled)
+        click(view.start)
+        _ = expect("verify_update")
+        cli["desktopState"] = "ready"
+        view.receive(cli)
+        require(!view.ready && !view.start.isEnabled, "Codex cannot start with a CLI teammate")
+        require(view.info.stringValue.contains("CLI") && view.info.stringValue.contains("API"))
+        require(!view.info.stringValue.contains("Можно открыть") && view.checked.isHidden)
+        view.launch()
+        require(packets.isEmpty && view.preferences.isEnabled)
+        for i in [1, 2] {
+            select(i)
+            require(view.ready && view.start.isEnabled)
+            click(view.start)
+            let request = expect("open")
+            require(request.s("mode") == view.modes[i])
+            let roles = request["roles"] as! Packet
+            require(roles.count == (i == 1 ? 1 : 3) && (roles["Kim"] != nil) == (i == 2))
+            view.receive(["status": "blocked", "machine_error_code": "WBP_TEST_STOP"])
+            refresh(cli)
+        }
+        select(0)
+        require(view.info.stringValue.contains("CLI") && !view.start.isEnabled)
+        cli["desktopState"] = "blocked"
+        refresh(cli)
+        require(view.info.stringValue == "Сменился процесс." && !view.start.isEnabled)
+        cli["actors"] = [team[0], team[2]]
+        cli["revision"] = "only-cli"
+        cli["desktopState"] = "ready"
+        refresh(cli)
+        require(!view.start.isEnabled && view.info.stringValue.contains("CLI"))
+        select(2)
+        require(view.ready && view.info.stringValue.contains("CLI") && !view.info.stringValue.contains("API"))
+        require(view.start.attributedTitle.string == "Открыть окно агентов")
+        select(0)
+        upgrade["desktopState"] = "ready"
+        refresh(upgrade)
+        require(view.ready && view.start.isEnabled)
         let evidence: Packet = ["targets": hits, "controls": ids.sorted(), "launches": launches,
                                 "defaultStart": defaultStart, "visible": window.isVisible]
         FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: evidence))

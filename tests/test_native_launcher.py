@@ -184,6 +184,39 @@ class NativeStartTests(unittest.TestCase):
             with panel.controller_lease(root):
                 self.assertEqual(list(root.iterdir()),[])
 
+    def test_first_party_team_requires_api_but_each_independent_mode_still_works(self):
+        desktop = Mock(opened=False)
+        desktop.status.return_value = {"desktopState": "ready", "desktopVersion": "26.1.40"}
+        desktop.launch.return_value = {"status": "ok", "window": 72}
+        launcher = panel.Launcher(self.client, desktop)
+        self.assertTrue(launcher.handle({"action": "status"})["apiReady"])
+        self.actors.append(dict(alias="Kim", primary=False, provider="kimi", transport="cli"))
+        self.connections.append(dict(alias="Kim", ready=True, model="CLI", provider="kimi", transport="cli"))
+        self.revision = "cd" * 32
+        self.assertEqual(launcher.handle(self.request)["machine_error_code"], "WBP_CUSTOM_LAUNCH_CHANGED")
+        for together in (True, False):
+            with self.subTest(api_and_cli=together):
+                if not together:
+                    self.actors.pop(1)
+                    self.connections.pop(0)
+                    self.revision = "ef" * 32
+                status = launcher.handle({"action": "status"})
+                self.assertTrue(status["primaryReady"] and status["apiReady"])
+                roles = {a["alias"]: "developer" for a in self.actors}
+                request = dict(self.request, roles=roles, revision=self.revision)
+                blocked = launcher.handle(request)
+                self.assertEqual(blocked["machine_error_code"], "WBP_DESKTOP_API_ONLY")
+                self.assertIn("CLI", blocked["human_message"])
+                self.assertFalse(status["desktopTeamSupported"])
+                desktop.launch.assert_not_called()
+                self.client.launch.assert_not_called()
+        codex = dict(request, mode="chatgpt_only", roles={"Codex": "developer"})
+        self.assertTrue(launcher.handle(codex)["opened"])
+        desktop.launch.assert_called_once_with("chatgpt_only", codex["roles"], self.revision)
+        helpers = dict(request, mode="api_only", roles={"Kim": "developer"})
+        self.assertTrue(launcher.handle(helpers)["opened"])
+        self.client.launch.assert_called_once_with("api_only", helpers["roles"], launch_revision=self.revision)
+
     def test_native_signed_window_required_and_update_never_opens(self):
         desktop = Mock(opened=False)
         launcher = panel.Launcher(self.client, desktop)
@@ -195,7 +228,9 @@ class NativeStartTests(unittest.TestCase):
         desktop.update.assert_not_called()
         desktop.status.return_value = {"desktopState": "ready", "desktopVersion": "26.1.40"}
         desktop.update.return_value = {"status": "ok"}
-        self.assertEqual(launcher.handle(verify)["desktopState"], "ready")
+        checked = launcher.handle(verify)
+        self.assertEqual(checked["desktopState"], "ready")
+        self.assertTrue(checked["desktopTeamSupported"])
         desktop.update.assert_called_once_with("26.1.40")
         desktop.launch.assert_not_called()
         desktop.launch.return_value = {"status": "blocked", "machine_error_code": "WBP_DESKTOP_PROFILE",
@@ -343,7 +378,7 @@ def native_start_fixture():
                        "transport": "api", "model": provider + "-fixture"})
     return {
         "status": "ok", "profile": "Fixture Free", "plan": "free", "revision": "start",
-        "apiReady": True, "primaryReady": True, "actors": actors,
+        "apiReady": True, "primaryReady": True, "desktopTeamSupported": True, "actors": actors,
         "roles": [{"id": role, "title": titles[0]} for role, titles in ROLES.items()],
     }
 

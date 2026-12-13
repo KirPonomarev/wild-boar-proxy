@@ -78,6 +78,9 @@ class Launcher:
         api_ready = bool(external) and coherent and all(c["ready"] is True for c in connections)
         api_ready = (api_ready and health.get("status") == "ok" and
                      health.get("workflow_health", {}).get("live_configuration_ready") is True)
+        # A healthy standalone team may include an admitted CLI. The
+        # first-party bridge only accepts API participants (DesktopTeam).
+        desktop_supported = bool(external) and coherent and all(c["transport"] == "api" for c in connections)
         team = []
         for actor in actors:
             item = {key: actor[key] for key in ("alias", "primary", "provider")}
@@ -91,6 +94,7 @@ class Launcher:
             "profile": binding.label, "plan": binding.plan, "actors": team,
             "opened": self.client.process is not None or bool(self.official and self.official.opened),
             "official": self.official is not None, "apiReady": api_ready,
+            "desktopTeamSupported": desktop_supported,
             "primaryReady": sum(a["primary"] for a in actors) == 1,
             "roles": [{"id": role, "title": titles[0]} for role, titles in ROLES.items()],
             **desktop, **self._helper(),
@@ -149,6 +153,9 @@ class Launcher:
                     if current.get("desktopState") != "ready":
                         return _blocked("WBP_DESKTOP_CHECK_REQUIRED",
                                         current.get("desktopMessage") or "Сначала проверьте обновление Codex.")
+                    if mode == "chatgpt_plus_api" and not current["desktopTeamSupported"]:
+                        return _blocked("WBP_DESKTOP_API_ONLY",
+                                        "Для работы в Codex переключите участников с CLI на API в настройках.")
                     result = self.official.launch(mode, request["roles"], self.presented)
                 else:
                     result = self.client.launch(mode, request["roles"], launch_revision=self.presented)
