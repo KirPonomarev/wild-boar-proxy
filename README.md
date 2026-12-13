@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.8.5**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.8.6**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.8.5 · Dedicated first-party window on macOS.** Use this candidate only
+**0.8.6 · Dedicated first-party window on macOS.** Use this candidate only
 with the already approved separate desktop login on this Mac. The official
 client supplies its interface, model selector, reasoning controls, project
 tools, conversations and account limits. WBP owns the launcher, connection
@@ -166,6 +166,25 @@ provides no OS-level isolation from other files or applications.
    team changed. **Только API** opens the separate **API · WBP** workspace.
    A failed official launch never switches to either helper. Quit the
    dedicated client before changing the team, updating or quitting WBP.
+
+#### Selecting an external chat model
+
+In **Настройки → Провайдеры**, choose the provider, region and workspace
+before pressing **Загрузить модели**. Choose an ID, assign it to a slot
+and save the participants. A catalogue lookup makes no chat request.
+Only a completed reply confirms access. WBP keeps saved choices and
+supports manual ID entry when a catalogue is unavailable.
+
+The [Qwen catalogue](https://help.aliyun.com/zh/model-studio/list-models)
+can span multiple pages. WBP requests text generation models and checks
+page numbers, sizes and totals before showing the list. An incomplete
+paged response fails the lookup. The limits are 18 seconds per lookup,
+20 pages, 1 MB per Qwen page and 1,500 IDs. WBP also excludes explicitly
+incompatible [Mistral models](https://docs.mistral.ai/api/endpoint/models)
+and [OpenRouter modalities](https://openrouter.ai/docs/api/api-reference/models/get-models).
+The [DeepSeek suggestions](https://api-docs.deepseek.com/api/create-chat-completion/)
+are `deepseek-flash` and `deepseek-v4-pro`. Changing a suggestion leaves
+existing participants and their model IDs untouched.
 
 #### Updating Codex and returning to the dedicated window
 
@@ -459,6 +478,11 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+To roll back 0.8.6, save your work, close the dedicated client and WBP
+helpers, then quit WBP and restore the verified 0.8.5 application only.
+That release can show only the first page of a Qwen catalogue. Use the
+exact model ID if necessary. Keep all profiles and provider data in place.
 
 To roll back 0.8.5, save your work, close the dedicated client and any
 WBP helper, verify exit in WBP and quit WBP. Restore only the saved 0.8.4

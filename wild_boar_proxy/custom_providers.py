@@ -13,7 +13,8 @@ from pathlib import Path
 import re
 import secrets
 from threading import Event, local
-from typing import Any, Callable
+from time import monotonic
+from typing import Any, Callable, Iterator
 
 from . import actor_registry as registry
 from .api_transport_adapter import ApiTransportAdapter
@@ -60,7 +61,7 @@ def _compatible(key: str, label: str, base: str, example: str) -> Provider:
 
 PROVIDERS = {
     "deepseek": Provider("DeepSeek", build_deepseek_route_definition,
-                         ("deepseek-flash", "deepseek-pro"), {"Global": "https://api.deepseek.com"}),
+                         ("deepseek-flash", "deepseek-v4-pro"), {"Global": "https://api.deepseek.com"}),
     "kimi": Provider("Kimi", build_kimi_route_definition, ("kimi-k3", "kimi-k2.7-code-highspeed", "kimi-k2.6"),
                      {"Global": "https://api.moonshot.ai/v1", "China": "https://api.moonshot.cn/v1"}),
     "glm": Provider("GLM", build_glm_route_definition, ("glm-4.6", "glm-4.7", "glm-5"),
@@ -95,6 +96,90 @@ def _base(provider: str, region: str, workspace: str) -> str:
 
 def _valid_model(model: Any) -> bool:
     return isinstance(model, str) and bool(_MODEL_ID.fullmatch(model)) and ".." not in model and "://" not in model
+
+
+def _chat_model(provider: str, row: dict) -> bool:
+    """An ID alone is a suggestion. Never offer an explicitly incompatible model."""
+    if provider == "groq":
+        return row.get("active", True) is True
+    if provider == "mistral":
+        capabilities = row.get("capabilities", {})
+        return (not row.get("archived") and isinstance(capabilities, dict)
+                and capabilities.get("completion_chat", True) is True)
+    if provider == "openrouter":
+        info, fields = row.get("architecture", {}), ("input_modalities", "output_modalities")
+    elif provider == "qwen":
+        if "capabilities" in row:
+            capabilities = row["capabilities"]
+            if not isinstance(capabilities, list) or "TG" not in capabilities:
+                return False
+        info, fields = row.get("inference_metadata", {}), ("request_modality", "response_modality")
+    else:
+        return True
+    if not isinstance(info, dict):
+        return False
+    for field in fields:
+        if field in info:
+            values = info[field]
+            if not isinstance(values, list) or not any(isinstance(v, str) and v.casefold() == "text" for v in values):
+                return False
+    return True
+
+
+def _catalogue_page(url: str, headers: dict, deadline: float, limit: int) -> dict:
+    try:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        response = request_json(url=url, method="GET", headers=headers,
+                                timeout_seconds=remaining, max_body_bytes=limit)
+        if monotonic() >= deadline:
+            raise TimeoutError
+    except Exception:
+        raise CompanionError("WBP_CUSTOM_NETWORK", "Каталог недоступен. Проверьте сеть и регион.") from None
+    status = response.status_code
+    if type(status) is not int or not 100 <= status <= 599:
+        raise CompanionError("WBP_CUSTOM_CATALOG", "Некорректный ответ каталога провайдера.")
+    if status != 200:
+        raise CompanionError("WBP_CUSTOM_CATALOG", f"Каталог недоступен (HTTP {status}). Проверьте ключ и регион.")
+    data = response.payload
+    if not isinstance(data, dict) or data.get("success", True) is not True or data.get("error"):
+        raise CompanionError("WBP_CUSTOM_CATALOG", "Не удалось получить каталог. Проверьте ключ и регион.")
+    return data
+
+
+def _incomplete_page() -> CompanionError:
+    return CompanionError("WBP_CUSTOM_CATALOG", "Список Qwen неполный. Обновите каталог или введите ID вручную.")
+
+
+def _catalogue_rows(provider: str, endpoint: str, headers: dict) -> Iterator[dict]:
+    # Only advance by validated page numbers on the same endpoint. One time
+    # budget for the entire lookup. Never follow a server-supplied link.
+    deadline = monotonic() + 18
+    size, total, max_pages = 100, None, 20
+    for page in range(1, max_pages + 1):
+        suffix = f"?capabilities=TG&page_no={page}&page_size={size}" if provider == "qwen" else ""
+        payload = _catalogue_page(endpoint + suffix, headers, deadline, 1_000_000 if suffix else 8_000_000)
+        data = payload.get("output") if provider == "qwen" else None
+        data = data or payload.get("data") or payload.get("output") or payload.get("models")
+        rows = (data.get("models") or data.get("model_list", [])) if isinstance(data, dict) else data
+        paging = provider == "qwen" and isinstance(data, dict) and any(
+            key in data for key in ("total", "page_no", "page_size"))
+        if paging or page > 1:
+            if not paging or not isinstance(rows, list):
+                raise _incomplete_page()
+            number, count, limit = data.get("page_no"), data.get("total"), data.get("page_size")
+            if (not all(type(v) is int for v in (number, count, limit))
+                    or number != page or not 1 <= limit <= 100 or not 0 <= count <= min(1500, limit * max_pages)
+                    or (total is not None and (limit != size or count != total))
+                    or len(rows) != min(limit, count - (page - 1) * limit)):
+                raise _incomplete_page()
+            size, total = limit, count
+        if isinstance(rows, list):
+            yield from (row for row in rows if isinstance(row, dict))
+        if total is None or page * size >= total:
+            return
+    raise _incomplete_page()
 
 
 def _route(slot: dict, index: int) -> dict:
@@ -375,27 +460,17 @@ class DesktopProviders(ApiTransportAdapter):
         try:
             headers = _provider_headers(spec.builder(), self.paths)
             bearer = headers["Authorization"].removeprefix("Bearer ")
-            response = request_json(url=base + spec.listing, method="GET", headers=headers,
-                                    timeout_seconds=18, max_body_bytes=8_000_000)
         except Exception:
             raise CompanionError("WBP_CUSTOM_NETWORK", "Каталог недоступен. Проверьте сеть и регион.") from None
-        if type(response.status_code) is not int or not 100 <= response.status_code <= 599:
-            raise CompanionError("WBP_CUSTOM_CATALOG", "Некорректный ответ каталога провайдера.")
-        if response.status_code != 200:
-            raise CompanionError("WBP_CUSTOM_CATALOG", f"Каталог недоступен (HTTP {response.status_code}). Проверьте ключ и регион.")
-        payload = response.payload if isinstance(response.payload, dict) else {}
-        data = payload.get("data") or payload.get("output") or payload.get("models")
-        if isinstance(data, dict):
-            data = data.get("models") or data.get("model_list")
         names = set()
-        for row in data if isinstance(data, list) else ():
-            if isinstance(row, dict):
-                name = row.get("id") or row.get("model") or row.get("model_name")
-                if _valid_model(name) and bearer not in name:
-                    try:
-                        names.add(check_text(name, 144))
-                    except CompanionError:
-                        continue
+        for row in _catalogue_rows(provider, base + spec.listing, headers):
+            name = row.get("model") if provider == "qwen" else None
+            name = name or row.get("id") or row.get("model") or row.get("model_name")
+            if _valid_model(name) and bearer not in name and _chat_model(provider, row):
+                try:
+                    names.add(check_text(name, 144))
+                except CompanionError:
+                    continue
         if not names:
             raise CompanionError("WBP_CUSTOM_CATALOG", "Провайдер не вернул список моделей. Проверьте ID вручную.")
         return sorted(names)[:1500]

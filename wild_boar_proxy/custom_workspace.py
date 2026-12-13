@@ -325,7 +325,7 @@ class Workspace:
             names = self.providers.discover(data["provider"], data["region"], data["workspace"])
             return {"available": names, "provider": data["provider"],
                     "region": data["region"], "workspace": data["workspace"],
-                    "message": f"Каталог получен. Доступно моделей — {len(names)}."}
+                    "message": f"Моделей в каталоге — {len(names)}. Доступ подтвердит ответ."}
         if action == "storeKey":
             # Always drain this request's separate pipe before rejecting a stale
             # window. Never let a later command consume the preceding secret.

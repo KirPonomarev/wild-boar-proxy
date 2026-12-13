@@ -290,10 +290,155 @@ class ProviderTests(TestCase):
             fetch.return_value = SimpleNamespace(status_code=200, payload={
                 "output": {"models": [{"model_name": "qwen-plus"}, {"id": "no space"}, {"id": "qwen-plus"}]}})
             self.assertEqual(self.providers.discover("qwen", "Singapore", "ws-test"), ["qwen-plus"])
-            self.assertEqual(fetch.call_args.kwargs["url"], "https://ws-test.ap-southeast-1.maas.aliyuncs.com/api/v1/models")
+            self.assertEqual(fetch.call_args.kwargs["url"],
+                             "https://ws-test.ap-southeast-1.maas.aliyuncs.com/api/v1/models"
+                             "?capabilities=TG&page_no=1&page_size=100")
             with self.assertRaises(CompanionError):
                 self.providers.discover("qwen", "Singapore", "other.invalid/")
             fetch.assert_called_once()
+
+    def test_discovery_walks_text_pages_and_dispatches_the_selected_qwen_id(self):
+        self.allow("qwen")
+        first = {"success": True, "output": {"page_no": 1, "page_size": 2, "total": 3, "models": [
+            {"model": "tts", "inference_metadata": {"response_modality": ["Audio"]}},
+            {"model": "text-first", "capabilities": ["TG"]}]},
+            "next": "https://ignored.invalid/models"}
+        last = {"success": True, "output": {"page_no": 2, "page_size": 2, "total": 3, "models": [
+            {"id": "display", "model": "text-last", "inference_metadata": {
+                "request_modality": ["Image", "Text"], "response_modality": ["Text"]}}]}}
+        prefix = "https://ws-test.cn-beijing.maas.aliyuncs.com"
+        with mock.patch.object(providers, "request_json", side_effect=[
+                SimpleNamespace(status_code=200, payload=p) for p in (first, last)]) as fetch:
+            names = self.providers.discover("qwen", "Beijing", "ws-test")
+            self.assertEqual(names, ["text-first", "text-last"])
+            self.assertEqual(fetch.call_count, 2)
+            for i, size in enumerate((100, 2), 1):
+                sent = fetch.call_args_list[i - 1].kwargs
+                self.assertEqual(sent["url"], prefix + f"/api/v1/models?capabilities=TG&page_no={i}&page_size={size}")
+                self.assertEqual(sent["headers"], {"Authorization": "Bearer unit-only-value"})
+                self.assertEqual(sent["method"], "GET")
+                self.assertNotIn("payload", sent)
+                self.assertGreater(sent["timeout_seconds"], 0)
+                self.assertLessEqual(sent["timeout_seconds"], 18)
+                self.assertEqual(sent["max_body_bytes"], 1_000_000)
+        self.network.assert_not_called()
+        self.providers.save([slot("qwen", "East", region="Beijing", workspace="ws-test", model=names[-1])], 0)
+        self.assertEqual(self.providers.connections()[0]["model"], "text-last")
+        reply = control.run_chat_turn(self.state, self.providers.registry(), "East", "question", "Review")
+        self.assertEqual(reply["status"], "ok")
+        self.network.assert_called_once()
+        sent = self.network.call_args.kwargs
+        self.assertEqual(sent["url"], prefix + "/compatible-mode/v1/chat/completions")
+        self.assertEqual(sent["payload"]["model"], "text-last")
+        self.assertIn("Review", sent["payload"]["messages"][0]["content"])
+        self.keychain.assert_not_called()
+
+    def test_discovery_refuses_incomplete_changed_and_unbounded_catalogues_without_a_retry(self):
+        self.allow("qwen")
+
+        def page(number=1, **change):
+            data = {"page_no": number, "page_size": 1, "total": 2, "models": [{"model": f"one-{number}"}]}
+            return SimpleNamespace(status_code=200, payload={"output": {**data, **change}})
+
+        denied = SimpleNamespace(status_code=401, payload={"error": "unit-only-value"})
+        no_page = SimpleNamespace(status_code=200, payload={"data": [{"id": "other"}]})
+        unsuccessful = SimpleNamespace(status_code=200, payload={"success": False, "data": [{"id": "other"}]})
+        for i, replies in enumerate(([page(page_size=0)], [page(total=1_000_000)], [page(total=21)],
+                                     [page(total=True)], [page(False)],
+                                     [page(page_size=2)], [page(models=[])], [unsuccessful],
+                                     [page(), page()], [page(), page(2, page_size=2)], [page(), page(2, total=3)],
+                                     [page(), no_page], [page(), denied], [page(), OSError("unit-only-value")])):
+            with self.subTest(case=i), mock.patch.object(providers, "request_json", side_effect=replies) as get:
+                with self.assertRaises(CompanionError) as failure:
+                    self.providers.discover("qwen", "Singapore", "")
+                self.assertIn(failure.exception.code, ("WBP_CUSTOM_CATALOG", "WBP_CUSTOM_NETWORK"))
+                self.assertNotIn("unit-only-value", str(failure.exception))
+                self.assertEqual(get.call_count, len(replies))
+        self.network.assert_not_called()
+
+    def test_discovery_has_one_deadline_for_all_pages(self):
+        self.allow("qwen")
+        now = [0.0]
+
+        def get_page(**kwargs):
+            now[0] += 10.0
+            i = int(now[0] // 10)
+            return SimpleNamespace(status_code=200, payload={"output": {
+                "page_no": i, "page_size": 1, "total": 3, "models": [{"model": f"one-{i}"}]}})
+
+        with (mock.patch.object(providers, "request_json", side_effect=get_page) as get,
+              mock.patch.object(providers, "monotonic", side_effect=lambda: now[0])):
+            with self.assertRaises(CompanionError) as failure:
+                self.providers.discover("qwen", "Singapore", "")
+            self.assertEqual(failure.exception.code, "WBP_CUSTOM_NETWORK")
+            self.assertEqual([call.kwargs["timeout_seconds"] for call in get.call_args_list], [18, 8])
+        self.network.assert_not_called()
+
+    def test_discovery_returns_large_complete_catalogue_even_when_first_page_has_no_text(self):
+        self.allow("qwen")
+        pages = []
+        for number in range(1, 5):
+            names = [{"model": f"m{i:03d}", "capabilities": ["TTS" if i < 100 else "TG"]}
+                     for i in range(100 * (number - 1), min(number * 100, 373))]
+            pages.append(SimpleNamespace(status_code=200, payload={"output": {
+                "page_no": number, "page_size": 100, "total": 373, "models": names}}))
+        with mock.patch.object(providers, "request_json", side_effect=pages) as get:
+            found = self.providers.discover("qwen", "Singapore", "")
+            self.assertEqual(found, [f"m{i:03d}" for i in range(100, 373)])
+            self.assertEqual(get.call_count, 4)
+        self.network.assert_not_called()
+
+    def test_discovery_respects_chat_metadata_and_keeps_models_with_only_ids(self):
+        cases = {
+            "mistral": [{"capabilities": {"completion_chat": False}}, {"archived": True}],
+            "openrouter": [{"architecture": {"output_modalities": ["image"]}},
+                           {"architecture": {"input_modalities": ["audio"]}}],
+            "qwen": [{"capabilities": ["TTS"]}, {"inference_metadata": {"request_modality": ["Video"]}}],
+            "groq": [{"active": False}],
+        }
+        for key, unavailable in cases.items():
+            self.allow(key)
+            rows = [{"id": "skip", **r} for r in unavailable] + [{"id": "keep"}]
+            response = SimpleNamespace(status_code=200, payload={"data": rows})
+            region = next(iter(providers.PROVIDERS[key].regions))
+            with self.subTest(provider=key), mock.patch.object(providers, "request_json", return_value=response):
+                self.assertEqual(self.providers.discover(key, region, ""), ["keep"])
+        self.network.assert_not_called()
+
+    def test_deepseek_suggestions_match_current_ids_without_changing_saved_models(self):
+        self.allow("deepseek")
+        self.providers.save([slot(model="deepseek-pro")], 0)
+        data = self.providers.catalogue()
+        self.assertEqual(data["slots"][0]["model"], "deepseek-pro")
+        offered = next(item for item in data["providers"] if item["id"] == "deepseek")
+        self.assertEqual(offered["models"], ["deepseek-flash", "deepseek-v4-pro"])
+        self.network.assert_not_called()
+
+    def test_three_catalogue_ids_round_trip_through_independent_team_routes(self):
+        team = []
+        samples = [
+            ("deepseek", "DIP", {"id": "deepseek-v4-pro"}),
+            ("mistral", "Reviewer", {"id": "text-2", "capabilities": {"completion_chat": True}}),
+            ("openrouter", "Third", {"id": "studio/text-3", "architecture": {
+                "input_modalities": ["text", "image"], "output_modalities": ["text"]}}),
+        ]
+        for key, alias, model in samples:
+            self.allow(key)
+            result = SimpleNamespace(status_code=200, payload={"data": [model]})
+            with mock.patch.object(providers, "request_json", return_value=result) as fetch:
+                self.assertEqual(self.providers.discover(key, "Global", ""), [model["id"]])
+                self.assertEqual(fetch.call_args.kwargs["url"], providers.PROVIDERS[key].regions["Global"] + "/models")
+                fetch.assert_called_once()
+            team.append(slot(key, alias, model=model["id"]))
+        self.network.assert_not_called()
+        self.providers.save(team, 0)
+        self.assertEqual(self.providers.catalogue()["slots"], team)
+        for i, (key, alias, model) in enumerate(samples, 1):
+            reply = control.run_chat_turn(self.state, self.providers.registry(), alias, "task", "Test")
+            self.assertEqual((reply["status"], reply["provider"]), ("ok", key))
+            self.assertEqual(self.network.call_count, i)
+            self.assertEqual(self.network.call_args.kwargs["payload"]["model"], model["id"])
+        self.keychain.assert_not_called()
 
     def test_compatible_routes_use_only_approved_endpoints_and_the_selected_credential(self):
         bases = {"mistral": "https://api.mistral.ai/v1", "groq": "https://api.groq.com/openai/v1",
