@@ -461,7 +461,13 @@ class DesktopProviders(ApiTransportAdapter):
             if os.path.lexists(self.path):
                 raise
             doc, slots = {}, []
+        # Preview only the saved roster, using the same address rules as the desktop tools.
+        from .desktop_team import _names
+        from .web_workflow_control import chat_actors
+
+        addresses = [{"alias": a["alias"], "names": sorted(_names(a))} for a in chat_actors(doc)] if doc else []
         return {"revision": doc.get("registry_revision", 0), "slots": slots, "defaults": self._reset_choice(),
+                "addresses": addresses,
                 "providers": [{"id": key, "label": spec.label, "regions": list(spec.regions),
                                "models": list(spec.models), "key": self.has_key(key), "cli": key in CLI,
                                "cliReady": key in CLI and self.cli_ready(key)}

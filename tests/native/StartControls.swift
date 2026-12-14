@@ -291,6 +291,10 @@ struct StartChecks {
         require(!view.start.isEnabled)
         refresh(unavailable)
         require(!view.start.isEnabled && view.info.stringValue == unavailable["human_message"])
+        view.layoutSubtreeIfNeeded()
+        require(!view.accessCaption.isHidden && view.actorCaption.isHidden && view.roleCaption.isHidden)
+        require(view.list.isHidden && view.info.frame.minY > view.accessCaption.frame.maxY)
+        require(view.info.frame.maxY < view.start.frame.minY && view.profileButton.title == "Не подтверждён")
         require(view.storage.isHidden)
         var storageError: Packet = unavailable
         storageError["offerFolder"] = true
@@ -311,6 +315,8 @@ struct StartChecks {
         view.receive(unavailable)
         require(view.storage.isHidden)
         refresh(config)
+        view.layoutSubtreeIfNeeded()
+        require(view.accessCaption.isHidden && !view.list.isHidden && !view.actorCaption.isHidden)
         require(view.rows.count == 4 && view.start.isEnabled && view.mode.selectedSegment == 0)
         require(!view.profile.stringValue.hasSuffix("Free · Free"))
         click(view.start)
@@ -441,7 +447,7 @@ struct StartChecks {
         view.receive(["status": "ok", "opened": true, "desktopState": "running"])
         refresh(settings)
         select(2)
-        require(view.ready && view.directAPI && view.start.attributedTitle.string == "Открыть Codex")
+        require(view.ready && view.directAPI && view.start.attributedTitle.string == "Открыть Codex Custom")
         require(view.info.stringValue.contains("Codex · Только API"))
         click(view.start)
         let direct = expect("open")
@@ -449,7 +455,7 @@ struct StartChecks {
         require(direct.p("roles").s("DIP") == "free")
         view.receive(["status": "ok", "opened": true, "desktopState": "running",
                       "directModel": "deepseek-flash", "answers": 1])
-        require(view.start.attributedTitle.string == "Перейти в Codex")
+        require(view.start.attributedTitle.string == "Перейти в Codex Custom")
         require(view.info.stringValue.contains("deepseek-flash") && view.info.stringValue.contains("Ответов API"))
         require(!view.indicatorName(active: true).isEmpty)
         refresh(settings)
@@ -468,8 +474,8 @@ struct StartChecks {
         refresh(unavailable)
         require(view.rows.isEmpty && !view.start.isEnabled)
         refresh(config)
-        for width in [496.0, 780.0] {
-            window.setContentSize(NSSize(width: width, height: 364))
+        for width in [976.0, 1400.0] {
+            window.setContentSize(NSSize(width: width, height: 628))
             for item in [view.refresh, view.preferences, view.start] { hit(item) }
             for row in view.rows { hit(row.roleMenu) }
         }
@@ -519,7 +525,7 @@ struct StartChecks {
         upgrade["desktopState"] = "ready"
         view.receive(upgrade)
         require(packets.isEmpty && !view.opened && view.ready && view.info.stringValue.contains("проверена"))
-        require(view.start.attributedTitle.string == "Открыть Codex")
+        require(view.start.attributedTitle.string == "Открыть Codex Custom")
         require(dip.instruction.stringValue == "Новая роль при обновлении", "active draft lost on update")
         typeDraft(dip, "Активная роль при запуске")
         require(ExitReview().step(view, read: { "old" }) == .wait, "exit check interrupted typing")
@@ -531,7 +537,7 @@ struct StartChecks {
         require(!view.preferences.isEnabled && !view.mode.isEnabled && view.info.stringValue.contains("ожидают"))
         require(view.indicatorName(active: false).isEmpty)
         require(view.indicatorName(active: true) == "WBP · " + view.profile.stringValue)
-        require(view.start.attributedTitle.string == "Перейти в Codex")
+        require(view.start.attributedTitle.string == "Перейти в Codex Custom")
         click(view.start)
         _ = expect("focus")
         upgrade["toolsConnected"] = true
@@ -597,6 +603,37 @@ struct StartChecks {
         upgrade["desktopState"] = "ready"
         refresh(upgrade)
         require(view.ready && view.start.isEnabled)
+        let graph = view.monitor
+        require(graph.plot.samples.count == 192)
+        require(graph.plot.values == ["2 019", "99,3", "307"])
+        for i in 0..<4 {
+            hit(graph.periods)
+            graph.periods.selectedSegment = i
+            require(graph.periods.sendAction(graph.periods.action!, to: graph.periods.target))
+            require(graph.plot.samples.count == [24,48,96,192][i])
+        }
+        click(graph.expand)
+        require(view.full && view.start.isHidden && !graph.isHidden)
+        click(view.toggle)
+        click(view.toggle)
+        require(view.compact && graph.isHidden)
+        window.setContentSize(NSSize(width:465,height:628))
+        click(view.compactRefresh)
+        _ = expect("status")
+        view.receive(upgrade)
+        for row in view.rows { hit(row.roleMenu) }
+        click(view.toggle)
+        window.setContentSize(NSSize(width:976,height:628))
+        click(view.profileButton)
+        let settingsRequest = expect("settings")
+        require(settingsRequest.s("pane") == "profiles" && settingsRequest.n("graph") == 31)
+        view.receive(["status":"ok","helperMode":"settings","opened":true])
+        var returning = upgrade
+        returning["graph"] = 0
+        refresh(returning)
+        require(graph.plot.options == GraphOptions(0))
+        require(!view.compact && !view.full && view.ready && packets.isEmpty)
+        hit(graph.diagnostics)
         let evidence: Packet = ["targets": hits, "controls": ids.sorted(), "launches": launches,
                                 "defaultStart": defaultStart, "visible": window.isVisible]
         FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: evidence))

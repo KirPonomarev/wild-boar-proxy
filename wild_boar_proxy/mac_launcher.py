@@ -43,10 +43,11 @@ def build(artifact: Path) -> None:
     target = artifact / ENTRYPOINT
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        _icon(source / "web_design_ui/assets/boar_mark.png", artifact / ICON)
+        _icon(source / "Graphite/Boar.png", artifact / ICON)
         subprocess.run(["/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-parse-as-library", "-O",
-                        str(source / "CustomWidgets.swift"), str(source / "MacLauncher/BoarPanel.swift"),
-                        str(source / "MacLauncher/DeploymentFolder.swift"),
+                        str(source / "CustomWidgets.swift"), str(source / "Graphite.swift"),
+                        str(source / "MacLauncher/BoarPanel.swift"),
+                        str(source / "MacLauncher/DeploymentFolder.swift"), str(source / "MacLauncher/Monitor.swift"),
                         str(source / "MacLauncher/StartApplication.swift"), "-o", str(target)],
                        check=True, timeout=120)
         # Seal the outer resources after signing the isolated nested client.

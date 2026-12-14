@@ -250,7 +250,8 @@ final class ExitReview {
 }
 
 final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    let area = BoarPanel(frame: NSRect(x: 0, y: 0, width: 528, height: 374))
+    let area = BoarPanel(frame: NSRect(origin:.zero, size:Graphite.windowSize()))
+    private var expandedFrame: NSRect?
     let channel: ControllerPipe
     let window: NSWindow
     private var tracked: TrackedDesktop?
@@ -287,8 +288,20 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         window.isReleasedWhenClosed = false
         window.title = "Wild Boar Proxy"
         window.titleVisibility = .hidden
-        window.contentMinSize = NSSize(width: 496, height: 364)
-        window.contentMaxSize = NSSize(width: 780, height: 710)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = Graphite.back
+        window.titlebarAppearsTransparent = true
+        window.contentMinSize = NSSize(width: 976, height: 628)
+        area.resizePanel = { [weak self] compact in
+            guard let self else { return }
+            self.window.contentMinSize = NSSize(width: compact ? 465 : 976, height: 628)
+            if compact {
+                self.expandedFrame = self.window.frame
+                self.window.setContentSize(NSSize(width:560,height:self.area.bounds.height))
+            } else if let frame = self.expandedFrame {
+                self.window.setFrame(self.window.constrainFrameRect(frame, to:self.window.screen), display:true)
+            }
+        }
         window.contentView = area
         window.center()
         area.adjustSize = { [weak self] in self?.fitTeam() }

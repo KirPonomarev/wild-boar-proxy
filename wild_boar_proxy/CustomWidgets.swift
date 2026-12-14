@@ -60,6 +60,11 @@ class Surface: NSView {
     }
 }
 final class Click: NSButton {
+    var graphic: GraphiteStyle?
+    var glyph = ""
+    override func draw(_ dirtyRect: NSRect) {
+        if let style = graphic { paint(style) } else { super.draw(dirtyRect) }
+    }
     var callback: () -> Void = {}
     var highlightedRow = false
     private var usesAccent = false
@@ -136,7 +141,7 @@ func entry(_ id: String, _ placeholder: String, secure: Bool = false) -> NSTextF
     return v
 }
 func popup(_ id: String, _ title: String) -> NSPopUpButton {
-    let p = NSPopUpButton()
+    let p = GraphiteSelect(frame: .zero, pullsDown: false)
     p.setAccessibilityIdentifier(id)
     p.setAccessibilityLabel(title)
     p.font = .systemFont(ofSize: 13)

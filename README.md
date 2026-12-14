@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.2**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.3**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.2 · Dedicated first-party window on macOS.** Use this candidate only
+**0.9.3 · Graphite Soft for macOS.** Use this candidate only
 with the already approved separate desktop login on this Mac. The official
 client supplies its interface, model selector, reasoning controls, project
 tools, conversations and account limits. WBP owns the launcher, connection
@@ -120,13 +120,21 @@ settings and team tools. The desktop and the primary app share one vendor
 installation. The profile separation runs under the same macOS user and
 provides no OS-level isolation from other files or applications.
 
+The launch readiness, selected profile and roster come from the local controller.
+**Демоданные** labels the example response graph and its three counters.
+These use a fixed example of 192 intervals. They never poll providers or
+change launch readiness. Use **Диагностика** for the actual readiness check,
+**Свернуть график** for the compact launcher and **Настройки → График** for
+display options during this run. **Участники** previews short names against
+the saved roster locally. Use the pencil to edit an agent and save to apply.
+
 1. Open **Wild Boar Proxy** in Applications. Check the dedicated profile
-   under the title and press **Проверить статус**. If the deployment is
+   next to the boar mark and press **Обновить**. If the deployment is
    on a removable drive, macOS may ask for access to that drive. A pending
    permission, missing approval, unknown identity or occupied profile blocks
    launch. Leave the primary app and its login alone. If the first read
    of the binding stalls, WBP releases that startup check. Retry with
-   **Проверить статус**. **Подтвердить папку WBP…** lets you confirm the
+   **Обновить**. **Подтвердить папку WBP…** lets you confirm the
    configured WBP directory through the macOS picker. Check the directory
    before confirming. Cancelling leaves launch blocked. Confirmation only
    repeats status and never changes the deployment or accepts an update.
@@ -138,11 +146,11 @@ provides no OS-level isolation from other files or applications.
    Codex update does not change connections or grant access to a CLI.
    The launcher keeps a custom instruction in memory across status and
    version checks for the same team. A changed launch revision clears it.
-   **Открыть Codex** starts the installed signed executable with a separate
+   **Открыть Codex Custom** starts the installed signed executable with a separate
    window directory, home, Codex home, file-based login and pinned workspace.
    WBP checks the signed engine's account and plan first. In the two
    ChatGPT modes the profile controls the native model.
-   **Перейти в Codex** addresses only the verified child. With that process
+   **Перейти в Codex Custom** addresses only the verified child. With that process
    in front, look for **WBP ·** and the profile name in the macOS menu bar.
    In ChatGPT modes check the account before sending anything. Identical Dock
    icons alone cannot identify the account. If in doubt, stop and check WBP.
@@ -163,7 +171,7 @@ provides no OS-level isolation from other files or applications.
    outgoing text yourself. If approvals are disabled, the client can block
    the request. The launcher reports confirmed delivery counts.
 5. **Настройки** opens the bundled WBP settings helper. Save participants
-   and click **Готово** to return. WBP checks the roster after the helper
+   and click **К пульту** to return. WBP checks the roster after the helper
    exits, including when WBP is in the background. Review the roles if the
    team changed. **Файл → Открыть цепочки и историю API в WBP** opens
    the earlier **API · WBP** workspace explicitly.
@@ -190,7 +198,7 @@ same participant can still see the verified prior turns described below.
 
 #### Direct API in Codex
 
-Select **Только API**, check the roles and press **Открыть Codex**.
+Select **Только API**, check the roles and press **Открыть Codex Custom**.
 Start a **Новый чат** in the dedicated window. Check
 the WBP profile indicator and the model picker, for example **DIP ·
 deepseek-flash**. Ask a question directly. Each accepted turn sends a
@@ -241,13 +249,13 @@ existing participants and their model IDs untouched.
 The vendor updater changes the shared application. A window it opens on
 restart is outside WBP ownership and **can be the primary client**. Do
 not send tasks or accept project trust there on behalf of the dedicated
-profile. Return to WBP and press **Проверить статус** (⌘R).
+profile. Return to WBP and press **Обновить** (⌘R).
 
 WBP also checks status when its verified process exits. For up to 30
 seconds it watches for a delayed replacement of the installed app's
 Info.plist. A stable change requests fresh status only. The launcher
 never accepts an update, sends a task or starts a new window on exit.
-For a slower update, use **Проверить статус** again. The controller checks
+For a slower update, use **Обновить** again. The controller checks
 the application again before every launch, even if the screen is stale.
 
 **Проверить обновление** checks a signed forward build against the last
@@ -255,7 +263,7 @@ approved application and the same dedicated profile, account, plan,
 workspace and available models. The check starts no GUI or chat turn.
 It preserves the last WBP approval in `desktop-profile-previous.json` and
 updates only WBP's `desktop-profile-approval.json` after successful reproof.
-Press **Открыть Codex** separately. A failed check requires fresh status
+Press **Открыть Codex Custom** separately. A failed check requires fresh status
 before another attempt. If the runtime framework changed,
 the signature is unknown, the account changed, or a conflicting process
 holds the profile, launch stays blocked. Never reset a lock, copy a login,
@@ -266,7 +274,7 @@ Version 0.8.8 checks the workspace before adding the WBP team bridge.
 During that check it disables only the servers already defined for the
 profile. The launch check also disables the bridge when it is present.
 If verification fails, the panel identifies the stage without exposing
-private engine output. Press **Проверить статус** to retry only when the
+private engine output. Press **Обновить** to retry only when the
 panel offers that option. If WBP could not restore its settings, leave
 the profile intact and stop.
 
@@ -282,7 +290,7 @@ Press **Проверить профиль** for a one-time migration, or **Пр�
 обновление** if Codex also changed. Both actions verify the signed engine
 and dedicated workspace before WBP saves the new binding. Later remounts
 of the same volume retain the binding. A remount during verification
-invalidates the pending check. Press **Проверить статус** again.
+invalidates the pending check. Press **Обновить** again.
 
 In ChatGPT modes WBP adds a scoped configuration block and its own temporary skill to the
 dedicated profile during a launch. It removes its exact additions on normal
@@ -306,7 +314,7 @@ no web server, opens no browser and leaves the regular ChatGPT desktop
 alone. The local build requires its existing private WBP deployment.
 Account files and provider credentials are excluded from the package.
 
-1. **Проверить статус** (⌘R) refreshes the local profile, team and
+1. **Обновить** (⌘R) refreshes the local profile, team and
    connections. Check the name under the boar title and the time of the
    last successful check. This sends no model request. **Настройки**
    (⌘,) opens the separate settings in Custom. **Провайдеры → Загрузить
@@ -552,6 +560,10 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+To roll back 0.9.3, close the settings window or dedicated client and quit
+WBP. Restore only the saved 0.9.2 application bundle in Applications. Keep
+the WBP data directory and profile bindings in place.
 
 To roll back 0.9.2, save drafts and quit the dedicated client or helper.
 Wait for WBP to confirm closure, quit it, then restore only the saved 0.9.1

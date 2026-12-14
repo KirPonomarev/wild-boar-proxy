@@ -10,12 +10,14 @@ final class RoleRow: Surface {
     let source = label("", 12)
     let roleMenu: NSPopUpButton
     let instruction: NSTextField
-    let separator = NSBox()
+    let icon = label("", 21, .medium, Graphite.text)
+    let arrow = label("⟶", 16, .regular, Graphite.labelColor)
+    var baseHeight: CGFloat = 80
     var changed: () -> Void = {}
     private var direct = false
     private var otherMode: (index: Int, text: String)?
     var custom: Bool { roleMenu.indexOfSelectedItem == ids.count }
-    var rowHeight: CGFloat { custom ? 98 : 58 }
+    var rowHeight: CGFloat { baseHeight + (custom ? 40 : 0) }
     var alias: String { actor.s("alias") }
     var choice: Any {
         if custom { return ["custom": instruction.stringValue.clean] }
@@ -49,7 +51,6 @@ final class RoleRow: Surface {
             if !actor.b("ready") { source.textColor = .systemRed }
         }
         source.toolTip = source.stringValue
-        separator.boxType = .separator
         roleMenu.options(roles.map { $0.s("title") } + ["Своя инструкция"])
         if let index = ids.firstIndex(of: "free") {
             roleMenu.item(at: index)?.toolTip = "Только ваш запрос или бриф Codex. WBP не добавляет инструкций."
@@ -59,7 +60,15 @@ final class RoleRow: Surface {
         roleMenu.action = #selector(select)
         instruction.isHidden = true
         instruction.cell?.usesSingleLineMode = true
-        add(name, source, roleMenu, instruction, separator)
+        icon.stringValue = actor.b("primary") ? "›_" : "{}"
+        icon.font = Graphite.mono(22)
+        name.textColor = Graphite.ink
+        source.textColor = actor.b("primary") || actor.b("ready") ? Graphite.small : Graphite.alert
+        if actor.b("ready") && actor.s("transport") == "api" {
+            source.stringValue = source.stringValue.replacingOccurrences(of: " · API", with: "")
+        }
+        roleMenu.graphiteStyle()
+        add(name, source, roleMenu, instruction, icon, arrow)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -95,22 +104,39 @@ final class RoleRow: Surface {
     }
     override func layout() {
         super.layout()
-        let w = bounds.width, menuWidth = min(206, w * 0.48)
-        name.rect(0, 9, w - menuWidth - 14, 20)
-        source.rect(0, 30, w - menuWidth - 14, 18)
-        roleMenu.rect(w - menuWidth, 14, menuWidth, 30)
-        instruction.rect(1, 53, w - 3, 29)
-        separator.rect(0, rowHeight - 1, w, 1)
+        let w = bounds.width, x = round(w * 0.51)
+        let h = min(47, baseHeight - 8), y = baseHeight / 2
+        let tight = w < 414 || baseHeight < 75
+        name.font = .systemFont(ofSize: tight ? 16 : 20, weight: .medium)
+        source.font = .systemFont(ofSize: tight ? 12 : 14)
+        icon.rect(-1,y-16,31,32)
+        arrow.rect(x-37,y-15,33,30)
+        name.rect(36,y-(tight ? 22 : 25),x-71,tight ? 21 : 26)
+        source.rect(36,y+1,x-44,20)
+        roleMenu.rect(x,y-h/2,w-x,h)
+        instruction.rect(1,baseHeight,w-3,31)
     }
 }
 
 final class BoarPanel: Surface {
-    let mark = NSImageView()
-    let title = label("Wild Boar Proxy", 21, .semibold, .labelColor)
+    let brand = Wordmark()
     let profile = label("Проверяю профиль…", 13)
-    let refresh = Click("Проверить статус", "start-refresh", symbol: "arrow.clockwise")
+    let profileButton = Click("", "start-profile-settings")
+    let profileCaption = Graphite.micro("Профиль Codex")
+    let modeCaption = Graphite.micro("Режим работы")
+    let actorCaption = Graphite.micro("Участник")
+    let roleCaption = Graphite.micro("Роль")
+    let accessCaption = Graphite.micro("Проверка запуска")
+    let monitor = Monitor()
+    var refresh: Click { monitor.refresh }
+    let toggle = Click("Свернуть график","graph-toggle")
+    let compactRefresh = Click("Обновить","compact-refresh")
+    var full = false, compact = false
+    var resizePanel: (Bool) -> Void = { _ in }
+    private var plotChoice: Int?
+    private var awaitingPreferences = false
     let storage = Click("Подтвердить папку WBP…", "start-storage", symbol: "folder")
-    let mode = NSSegmentedControl(labels: ["Codex + API", "Только Codex", "Только API"],
+    let mode = GraphiteSegments(labels: ["Codex + API", "Только Codex", "Только API"],
                                   trackingMode: .selectOne, target: nil, action: nil)
     let list = NSScrollView()
     let roster = Surface()
@@ -135,11 +161,21 @@ final class BoarPanel: Surface {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        if let assets = Bundle.main.resourceURL {
-            mark.image = NSImage(contentsOf: assets.appendingPathComponent("app/wild_boar_proxy/web_design_ui/assets/boar_mark.png"))
-        }
-        mark.imageScaling = .scaleProportionallyUpOrDown
-        mark.setAccessibilityElement(false)
+        appearance = NSAppearance(named: .darkAqua)
+        fill(Graphite.back)
+        toggle.style(.plain,"sidebar.right")
+        toggle.bind { [weak self] in self?.togglePlot() }
+        compactRefresh.style(.small,"arrow.clockwise")
+        compactRefresh.bind { [weak self] in self?.check() }
+        monitor.expand.bind { [weak self] in self?.toggleFull() }
+        monitor.diagnostics.bind { [weak self] in self?.details() }
+        monitor.optionsChanged = { [weak self] in self?.plotChoice = self?.monitor.plot.options.bits }
+        profileButton.style(.field,"person.crop.circle")
+        profileButton.bind { [weak self] in self?.settings(profile: true) }
+        profileButton.toolTip = "Профили Codex"
+        preferences.style(.plain,"gearshape")
+        storage.style(.action,"folder")
+        start.style(.action,"play",size:17)
         profile.identify("start-profile")
         mode.identify("start-mode")
         mode.setAccessibilityLabel("Режим работы")
@@ -168,7 +204,8 @@ final class BoarPanel: Surface {
         refresh.toolTip = "Проверить локальные настройки (⌘R)"
         preferences.toolTip = "Профили и провайдеры WBP (⌘,)"
         start.toolTip = "Открыть отдельное окно (⌘O)"
-        add(mark, title, profile, refresh, mode, list, storage, info, checked, progress, preferences, start)
+        add(brand, profileCaption, profileButton, modeCaption, actorCaption, roleCaption, mode,
+            list, accessCaption, storage, info, progress, preferences, start, monitor, toggle, compactRefresh)
         update()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -231,21 +268,26 @@ final class BoarPanel: Surface {
             row.isHidden = hidden
             row.roleMenu.isEnabled = canEdit
             row.instruction.isEnabled = canEdit
-            row.separator.isHidden = row === visible.last
         }
         refresh.isEnabled = idle
+        compactRefresh.isEnabled = idle
         storage.isHidden = !offerFolder || valid || opened
         storage.isEnabled = idle && !storage.isHidden
         preferences.isEnabled = idle && valid && (!opened || !snapshot.b("official"))
         start.isEnabled = idle && (verifyingUpdate || ((opened || ready) && officialState != "blocked"))
+        profileButton.isEnabled = preferences.isEnabled
+        profileButton.title = valid ? profile.stringValue + "  ›" :
+            (!idle ? "Проверка…" : "Не подтверждён")
+        profileButton.toolTip = valid ? "Профили Codex" : profile.stringValue
+        profileButton.setAccessibilityLabel("Профили Codex, " + profile.stringValue)
         let official = snapshot.b("official")
         let destination: String
-        if !valid { destination = "Codex" }
+        if !valid { destination = "Codex Custom" }
         else if !official { destination = "Codex Custom" }
         else if opened && snapshot.s("helperMode") == "settings" { destination = "настройки" }
         else if standaloneAgents { destination = "окно агентов" }
         else if opened && snapshot.s("helperMode") == "api_only" { destination = "окно API" }
-        else { destination = "Codex" }
+        else { destination = "Codex Custom" }
         let storageCheck = snapshot.s("desktopCode") == "WBP_DESKTOP_VOLUME_REPROOF_REQUIRED"
         let verificationTitle = storageCheck ? "Проверить профиль" : "Проверить обновление"
         start.emphasize(verifyingUpdate ? verificationTitle : (opened ? "Перейти в " : "Открыть ") + destination)
@@ -315,6 +357,15 @@ final class BoarPanel: Surface {
             }
         }
         info.toolTip = info.stringValue
+        if info.textColor == .systemRed { info.textColor = Graphite.alert }
+        else { info.textColor = Graphite.small }
+        monitor.state.stringValue = !idle ? "●  Проверка…" :
+            (noteError || officialState == "blocked") ? "●  Не готов" :
+            verifyingUpdate ? "●  Обновление" :
+            opened ? "●  Открыто" : ready ? "●  Готов" : "●  Не готов"
+        monitor.state.textColor = info.textColor == Graphite.alert ? Graphite.alert : Graphite.text
+        monitor.stamp.stringValue = valid ? String(checkedAt.prefix(5)) : ""
+        mode.needsDisplay = true
         needsLayout = true
     }
     private var bootPhase = ""
@@ -358,8 +409,40 @@ final class BoarPanel: Surface {
         }
         info.toolTip = info.stringValue
     }
-    func settings() {
-        if preferences.isEnabled { send(["action": "settings"]) }
+    func settings(profile: Bool = false) {
+        guard preferences.isEnabled else { return }
+        var packet: Packet = ["action": "settings"]
+        if profile { packet["pane"] = "profiles" }
+        if let plotChoice { packet["graph"] = plotChoice }
+        send(packet)
+    }
+    func toggleFull() {
+        guard !compact else { return }
+        full.toggle()
+        toggle.title = full ? "Вернуться к пульту" : "Свернуть график"
+        needsLayout = true
+    }
+    func togglePlot() {
+        if full { toggleFull(); return }
+        compact.toggle()
+        toggle.title = compact ? "Показать график" : "Свернуть график"
+        toggle.setAccessibilityLabel(toggle.title)
+        resizePanel(compact)
+        needsLayout = true
+    }
+    func details() {
+        let sheet = NSAlert()
+        sheet.messageText = "Проверка запуска WBP"
+        let name = valid ? profile.stringValue : "Не подтверждён"
+        let api = !valid ? "Не проверено" : snapshot.b("apiReady") ? "Настроено" : "Проверьте подключения"
+        sheet.informativeText = [
+            "Профиль    " + name, "Подключение API    " + api,
+            valid ? "Последняя проверка    " + checkedAt : "",
+            info.stringValue,
+            "На графике показан пример. Время ответа и ошибки реальных запросов пока не измеряются."
+        ].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        sheet.addButton(withTitle:"Готово")
+        if let window { sheet.beginSheetModal(for: window) }
     }
     func launch() {
         guard start.isEnabled else { return }
@@ -435,6 +518,7 @@ final class BoarPanel: Surface {
         }
         if request != "status" && request != "verify_update" {
             opened = result.b("opened")
+            if request == "settings" && opened { awaitingPreferences = true }
             for key in ["desktopState", "desktopVersion", "toolsConnected", "answers", "helperMode", "directModel"] {
                 snapshot[key] = result[key]
             }
@@ -464,6 +548,11 @@ final class BoarPanel: Surface {
         }
         opened = result.b("opened")
         snapshot = result
+        if awaitingPreferences && !opened, let bits = result["graph"] as? Int, (0...31).contains(bits) {
+            monitor.apply(GraphOptions(bits))
+            plotChoice = bits
+        }
+        if !opened { awaitingPreferences = false }
         valid = true
         let clock = DateFormatter()
         clock.dateFormat = "HH:mm:ss"
@@ -481,34 +570,72 @@ final class BoarPanel: Surface {
             show(changed && ready && !opened ? "Профиль или команда изменились. Проверьте роли." : "")
         }
     }
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.windowBackgroundColor.setFill()
-        dirtyRect.fill()
-        super.draw(dirtyRect)
-    }
+
     override func layout() {
         super.layout()
-        let w = bounds.width, h = bounds.height, side: CGFloat = 24
-        mark.rect(side - 11, 6, 74, 74)
-        title.rect(side + 62, 18, w - 298, 26)
-        profile.rect(side + 63, 47, w - 298, 18)
-        refresh.rect(w - side - 165, 28, 166, 30)
-        mode.rect(side - 2, 88, w - 2 * side + 4, 33)
-        list.rect(side, 134, w - 2 * side, h - 252)
-        storage.rect((w - 250) / 2, list.frame.midY - 17, 250, 34)
+        let w = bounds.width, h = bounds.height
+        let side = round(w*0.04), col = compact ? w-side*2 : round(w*0.341)
+        let top = round(h*0.118), section = round(h*0.28)
+        let x = full ? side : round(w*0.45)
+        for v in [brand,profileCaption,profileButton,modeCaption,mode,
+                  info,preferences,start] as [NSView] { v.isHidden = full }
+        let empty = !valid && rows.isEmpty
+        accessCaption.isHidden = full || !empty
+        for v in [actorCaption,roleCaption,list] as [NSView] { v.isHidden = full || empty }
+        storage.isHidden = full || !offerFolder || valid || opened
+        progress.isHidden = full || waiting.isEmpty
+        monitor.isHidden = compact
+        compactRefresh.isHidden = !compact
+        compactRefresh.rect(side,9,112,32)
+        toggle.rect(w-side-164,8,172,32)
+        monitor.position(x, w-side-x, h, top, section, full)
+        if full { return }
+        let pw = min(179,col*0.43)
+        let logoSize = min(192,col-pw-26)
+        brand.rect(side,top+33-logoSize*0.224,logoSize,logoSize*0.448)
+        profileCaption.rect(side+col-pw-2,top,pw,19)
+        profileButton.rect(side+col-pw,top+26,pw,41)
+        profileButton.font = .systemFont(ofSize:col < 410 ? 12 : 14)
+        modeCaption.rect(side-2,section,col,19)
+        mode.rect(side,section+32,col,min(51,h*0.065))
+        let header = round(h*0.431)
+        actorCaption.rect(side-2,header,155,20)
+        roleCaption.rect(side+round(col*0.51)-2,header,130,20)
+        let buttonY = round(h*0.814)
+        list.rect(side,header+28,col,buttonY-header-51)
+        storage.rect(side+(col-263)/2,list.frame.midY-21,263,42)
         let active = activeRows
-        let yEnd = active.reduce(CGFloat.zero) { $0 + $1.rowHeight }
-        roster.rect(0, 0, list.contentSize.width, max(list.contentSize.height, yEnd))
-        var y: CGFloat = 0
+        let room = list.contentSize.height
+        let count = max(1,active.count)
+        let normal = max(46,min(110,(room-CGFloat(active.filter { $0.custom }.count)*40)/CGFloat(count)))
+        for row in active { row.baseHeight = normal }
+        let height = active.reduce(CGFloat.zero) { $0 + $1.rowHeight }
+        roster.rect(0,0,list.contentSize.width,max(room,height))
+        var y: CGFloat = max(0,(room-height)/2)
         for row in active {
-            row.rect(0, y, roster.bounds.width, row.rowHeight)
+            row.rect(0,y,roster.bounds.width,row.rowHeight)
             y += row.rowHeight
         }
-        progress.rect(side, h - 102, 16, 16)
-        checked.rect(side, h - 102, 16, 16)
-        let offset: CGFloat = waiting.isEmpty && checked.isHidden ? 0 : 22
-        info.rect(side + offset, h - 102, w - 2 * side - offset, 36)
-        preferences.rect(side, h - 55, 134, 34)
-        start.rect(w - side - 234, h - 58, 234, 38)
+        start.rect(side,buttonY,col,min(59,h*0.076))
+        preferences.rect(side-3,h-61,107,36)
+        // Keep a failed check visible where the roster would otherwise be empty.
+        // Never show cached participants while their profile is unconfirmed.
+        if empty {
+            accessCaption.rect(side-2,header,col,20)
+            let shift: CGFloat = waiting.isEmpty ? 0 : 25
+            progress.rect(side,header+36,16,16)
+            info.alignment = .left
+            info.font = .systemFont(ofSize: col < 420 ? 13 : 14)
+            info.maximumNumberOfLines = 5
+            info.rect(side-2+shift,header+33,col-shift,min(100,buttonY-header-110))
+            storage.rect(side,buttonY-78,min(col,263),42)
+            return
+        }
+        progress.rect(side+112,h-51,16,16)
+        let offset: CGFloat = waiting.isEmpty ? 110 : 134
+        info.alignment = .right
+        info.font = .systemFont(ofSize: col < 420 ? 11 : 12)
+        info.maximumNumberOfLines = 3
+        info.rect(side+offset,h-61,col-offset,55)
     }
 }

@@ -10,6 +10,7 @@ from pathlib import Path
 import plistlib
 import secrets
 import select
+import shutil
 import subprocess
 import tempfile
 from threading import Lock, Thread
@@ -21,7 +22,10 @@ HELPER = Path("Contents/Helpers/Codex Custom.app")
 CLIENT = Path("Contents/MacOS/CodexCustom")
 CLIENT_ID = "com.kirponomarev.wildboarproxy.custom"
 _GRANTS = {"com.apple.security.app-sandbox": True, "com.apple.security.files.user-selected.read-only": True}
+PANEL_RESOURCES = ("Boar.png", "Example.json", "Extended.ttf", "ExtendedMedium.ttf", "OFL.md")
 HELPER_FILES = {HELPER / CLIENT, HELPER / "Contents/Info.plist", HELPER / "Contents/_CodeSignature/CodeResources"}
+
+HELPER_FILES.update(HELPER / "Contents/Resources/Graphite" / name for name in PANEL_RESOURCES)
 
 # Also used by the standalone workflow editor. Parity is enforced in test_web_workflow_ui.
 ROLES = {
@@ -59,9 +63,15 @@ def build_helper(artifact: Path, version: str) -> None:
         "NSQuitAlwaysKeepsWindows": False,
     }))
     source = artifact / "Contents/Resources/app/wild_boar_proxy"
-    files = [source / name for name in ("CustomWidgets.swift", "CodexCustom.swift", "CustomSettings.swift", "CustomFiles.swift",
-                                          "CustomSequences.swift", "CustomChat.swift", "CustomText.swift",
-                                          "CustomCommands.swift")]
+    resources = bundle / "Contents/Resources/Graphite"
+    resources.mkdir(parents=True, exist_ok=True)
+    for name in PANEL_RESOURCES:
+        shutil.copyfile(source / "Graphite" / name, resources / name)
+    files = [source / name for name in (
+        "Graphite.swift", "SettingsPanel.swift", "CustomWidgets.swift", "CodexCustom.swift",
+        "CustomSettings.swift", "CustomFiles.swift", "CustomSequences.swift", "CustomChat.swift",
+        "CustomText.swift", "CustomCommands.swift",
+    )]
     try:
         subprocess.run(["/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-parse-as-library", "-O",
                         *map(str, files), "-o", str(target)],
@@ -150,6 +160,8 @@ class NativeClient:
         self.output_lock = Lock()
         self.workspace = None
         self.workspace_thread = None
+        self.settings_pane = "team"
+        self.graph_options = None
         self._revision_key = secrets.token_bytes(32)
 
     def _launch_snapshot(self):
@@ -276,6 +288,8 @@ class NativeClient:
         child = None
         try:
             start = workspace.open(expected=expected)
+            if mode == "settings":
+                start.update(pane=self.settings_pane, graph=self.graph_options)
             workspace.secure_fd, key_writer = os.pipe()
             try:
                 child = subprocess.Popen(
@@ -331,6 +345,11 @@ class NativeClient:
                 if not line.endswith(b"\n"):
                     break
                 data = json.loads(line)
+                # Presentation only. Never pass chart changes to a workflow action.
+                if (workspace.mode == "settings" and isinstance(data, dict) and set(data) == {"graph"}
+                        and type(data["graph"]) is int and 0 <= data["graph"] < 32):
+                    self.graph_options = data["graph"]
+                    continue
                 if data == {"action": "stop"}:
                     workspace.cancel.set()
                     continue

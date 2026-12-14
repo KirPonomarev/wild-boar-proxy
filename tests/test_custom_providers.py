@@ -34,6 +34,9 @@ class ProviderTests(TestCase):
         persisted = json.loads(self.providers.path.read_text())
         self.assertEqual(persisted["slots"], [slot(), slot("kimi", "Moon")])
         self.assertEqual(self.providers.catalogue()["slots"], team)
+        addresses = {row["alias"]: row["names"] for row in self.providers.catalogue()["addresses"]}
+        self.assertIn("дип", addresses["DIP"])
+        self.assertIn("scout", addresses["DIP"])
         doc = self.providers.registry()
         for alias, index in (("DIP", 1), ("SCOUT", 1), ("Скаут", 1), ("Ким", 2), ("Agent 3", 2)):
             self.assertEqual(providers.registry.resolve_binding_reference(doc, alias=alias)["slot_id"], f"agent_{index}")

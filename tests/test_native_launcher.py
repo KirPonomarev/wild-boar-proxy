@@ -4,6 +4,7 @@
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -45,6 +46,16 @@ class NativeStartTests(unittest.TestCase):
         self.request = dict(action="open", mode="chatgpt_plus_api",
                             roles={"Codex": "orchestrator", "DIP": "developer"}, revision=self.revision)
 
+    def test_visual_options_are_bounded_and_do_not_launch_a_chat(self):
+        for extra in ({"pane": "unknown"}, {"graph": True}, {"graph": 32}, {"graph": -1},
+                      {"graph": "1"}, {"graph": 2, "mode": "api_only"}):
+            self.assertEqual(self.panel.handle({"action": "settings", **extra})["machine_error_code"],
+                             "WBP_LAUNCHER_REQUEST")
+        self.client.launch.assert_not_called()
+        self.assertEqual(self.panel.handle({"action": "settings", "pane": "profiles", "graph": 7})["status"], "ok")
+        self.assertEqual((self.client.settings_pane, self.client.graph_options), ("profiles", 7))
+        self.client.launch.assert_called_once_with("settings", {})
+
     def test_idle_status_and_all_roles(self):
         self.assertEqual(self.panel.handle(self.request)["status"], "blocked")
         result = self.panel.handle({"action": "status"})
@@ -85,6 +96,14 @@ class NativeStartTests(unittest.TestCase):
                                                 roles={"Codex": ""}, revision=self.revision))["status"], "ok")
 
     def test_profile_unavailable_and_bad_team(self):
+        self.engine._verify_profile.side_effect = CompanionError("WBP_COMPANION_PROFILE_UNAVAILABLE", "never-emit")
+        problem = self.panel.handle({"action": "status"})
+        self.assertEqual(problem["machine_error_code"], "WBP_LAUNCHER_PROFILE")
+        self.assertIn("Отдельный профиль", problem["human_message"])
+        self.assertNotIn("never-emit", json.dumps(problem))
+        self.assertNotIn("actors", problem)
+        self.assertEqual(self.panel.handle(self.request)["status"], "blocked")
+        self.client.launch.assert_not_called()
         self.engine._verify_profile.side_effect = CompanionError("PRIVATE", "never-emit")
         for request in ({"action":"status"}, self.request):
             packet = self.panel.handle(request)
@@ -428,8 +447,9 @@ def native_start_fixture():
 def compile_start(exe):
     source = Path(panel.__file__).resolve().parent
     case = Path(__file__).parent / "native/StartControls.swift"
+    shutil.copytree(source / "Graphite", exe.parent / "Graphite", dirs_exist_ok=True)
     subprocess.run(["/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-parse-as-library", "-D",
-                    "LAUNCHER_TESTS", str(source / "CustomWidgets.swift"),
+                    "LAUNCHER_TESTS", str(source / "CustomWidgets.swift"), str(source / "Graphite.swift"),
                     *map(str, sorted((source / "MacLauncher").glob("*.swift"))), str(case),
                     "-o", str(exe)], timeout=150, check=True)
 
@@ -498,6 +518,8 @@ class NativeMacTests(unittest.TestCase):
         self.assertFalse(result["visible"])
         self.assertGreater(result["targets"], 150)
         expected = {"start-mode","start-open","start-refresh","start-settings","start-storage"}
+        expected.update({"start-profile-settings", "graph-period", "graph-toggle", "graph-expand",
+                         "graph-details", "compact-refresh"})
         expected.update(f"start-{k}-{i}" for k in ("instruction","role") for i in range(4))
         self.assertEqual(set(result["controls"]), expected)
         aliases = ["Codex", "DIP", "Kim", "Check"]

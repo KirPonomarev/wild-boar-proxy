@@ -97,6 +97,10 @@ final class Slot: Surface, NSTextFieldDelegate {
     override func layout() {
         super.layout()
         let w = bounds.width
+        if let panel = (superview?.superview as? Settings)?.panel {
+            panel.layoutEditor(self)
+            return
+        }
         fill(sidebarColor, radius: 13)
         heading.rect(20, 17, w - 160, 26)
         enabled.rect(w - 140, 18, 129, 25)
@@ -223,6 +227,7 @@ final class Slot: Surface, NSTextFieldDelegate {
 final class Settings: Surface, NSTextFieldDelegate {
     unowned let app: Application
     var data: Packet
+    var panel: SettingsPanel?
     var index = 0
     var loaded = false
     var providers: [Packet] { data.rows("providers") }
@@ -324,13 +329,18 @@ final class Settings: Surface, NSTextFieldDelegate {
                 self?.loadModels(slot: i)
             }
         }
+        if config.b("settingsOnly") {
+            panes[1].add(region)
+            panel = SettingsPanel(self, config)
+        }
         if !providers.isEmpty { populate(false) }
-        show(0)
+        show(config.s("pane") == "profiles" ? 2 : 0)
     }
     required init?(coder: NSCoder) { fatalError() }
 
     override func layout() {
         super.layout()
+        if let panel { panel.arrange(); return }
         let w = min(932, bounds.width - 50), x = (bounds.width - w) * 0.5
         let h = bounds.height
         fill(.textBackgroundColor)
@@ -383,6 +393,7 @@ final class Settings: Surface, NSTextFieldDelegate {
 
     func show(_ i: Int) {
         if i != 1 { secret.stringValue = "" }
+        if panel != nil && index != i && !app.busyNow { status.stringValue = "" }
         index = i
         for (j, pane) in panes.enumerated() { pane.isHidden = i != j }
         refresh()
@@ -435,6 +446,7 @@ final class Settings: Surface, NSTextFieldDelegate {
         activate.isEnabled = ready && profiles.indices.contains(pos) && !profiles[pos].b("selected")
         login.emphasize(app.busy == "enroll" ? "Отменить вход" : "Получить код")
         login.isEnabled = ready || app.busy == "enroll"
+        panel?.sync(ready)
         if app.busyNow {
             status.stringValue = app.busy == "enroll" ? "Ожидаю подтверждение отдельного входа…" :
                 app.busy == "discover" ? "Загружаю список моделей…" : "Проверяю…"
@@ -488,6 +500,7 @@ final class Settings: Surface, NSTextFieldDelegate {
         status.textColor = .secondaryLabelColor
         status.stringValue = "Проверьте имя и модель, затем сохраните участников."
         show(0)
+        panel?.edit(position)
     }
     func loadModels(slot: Int? = nil) {
         guard loaded, !app.busyNow, app.settings === self, app.page === self else { return }
@@ -577,12 +590,18 @@ final class Settings: Surface, NSTextFieldDelegate {
     }
     func receive(_ reply: Packet) {
         if reply.s("action") == "enroll" { deviceText.stringValue = "" }
+        if reply.s("status") == "ok" && ["saveSlots","resetSlots"].contains(reply.s("action")) {
+            panel?.editing = nil
+        }
         if let providers = reply["providers"] as? [Packet], !providers.isEmpty {
             data = reply
             populate(loaded && !["saveSlots", "resetSlots", "activate"].contains(reply.s("action")))
         }
         status.textColor = reply.s("status") == "ok" ? accent : .systemRed
         status.stringValue = reply.s("status") == "ok" ? reply.s("message") : reply.s("human_message")
+        if panel != nil {
+            status.stringValue = status.stringValue.replacingOccurrences(of:"«Готово»",with:"«К пульту»")
+        }
         if reply.s("action") == "discover" { receiveCatalog(reply) }
         refresh()
         if reply.s("action") == "storeKey", reply.s("status") == "ok" {

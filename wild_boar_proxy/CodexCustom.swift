@@ -68,7 +68,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     init(_ packet: Packet) {
         setup = packet
         let box = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1220, height: 820)
-        let size = NSSize(width: min(1190, box.width - 44), height: min(800, box.height - 68))
+        let size = packet.b("settingsOnly") ? Graphite.windowSize() : NSSize(width: min(1190, box.width - 44), height: min(800, box.height - 68))
         window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init()
@@ -254,6 +254,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.contentMinSize = NSSize(width: 976, height: 628)
         window.center()
         if setup.b("settingsOnly") {
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.backgroundColor = Graphite.back
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            if let logo = Graphite.logo { NSApp.applicationIconImage = logo }
             settings = Settings(self, setup)
             display(settings!)
         } else {

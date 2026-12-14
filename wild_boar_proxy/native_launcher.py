@@ -98,6 +98,7 @@ class Launcher:
             "desktopTeamSupported": desktop_supported,
             "primaryReady": sum(a["primary"] for a in actors) == 1,
             "roles": [{"id": role, "title": titles[0]} for role, titles in roles.items()],
+            **({"graph": self.client.graph_options} if type(getattr(self.client, "graph_options", None)) is int else {}),
             **desktop, **self._helper(),
         }
 
@@ -123,9 +124,14 @@ class Launcher:
                 snapshot = self._snapshot()
                 self.presented = snapshot["revision"]
                 return snapshot
-            if request == {"action": "settings"}:
+            if (isinstance(request, dict) and request.get("action") == "settings"
+                    and request.keys() <= {"action", "graph", "pane"}
+                    and request.get("pane", "team") in ("team", "profiles")
+                    and type(request.get("graph", 31)) is int and 0 <= request.get("graph", 31) < 32):
                 if self.official is not None and self.official.opened:
                     return _blocked("WBP_DESKTOP_BUSY", "Закройте отдельное окно перед изменением подключений.")
+                self.client.settings_pane = request.get("pane", "team")
+                self.client.graph_options = request.get("graph", 31)
                 result = self.client.launch("settings", {})
             elif request == {"action": "focus"}:
                 result = (self.official.focus() if self.official is not None and self.official.opened
@@ -181,8 +187,12 @@ class Launcher:
             if result.get("status") == "blocked" and code:
                 return _blocked(code, result["human_message"])
             return _blocked("WBP_CUSTOM_LAUNCH", "Окно Codex Custom не подтвердило запуск.")
-        except (ValueError, KeyError, TypeError, OSError, CompanionError):
+        except (ValueError, KeyError, TypeError, OSError, CompanionError) as error:
             self.presented = ""
+            if isinstance(error, CompanionError) and error.code == "WBP_COMPANION_PROFILE_UNAVAILABLE":
+                return _blocked("WBP_LAUNCHER_PROFILE",
+                                "Отдельный профиль изменился или недоступен. Запуск остановлен.\n"
+                                "Если окно Custom ещё открыто, закройте его и нажмите «Обновить».")
             return _blocked("WBP_LAUNCHER_PROFILE", "Проверьте отдельный профиль и настройки участников.")
 
 

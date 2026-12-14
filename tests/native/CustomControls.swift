@@ -50,6 +50,7 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         tests.configurationControls()
         tests.catalogueControls()
         tests.modes()
+        tests.panelControls()
         check(!host.window.isVisible)
         check(ControlFixture.packets.isEmpty)
         let report: Packet = ["controls":ControlFixture.controls.sorted(), "clicks":ControlFixture.clicks,
@@ -761,6 +762,59 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         finish(["project":Packet()])
         check(app.page === chat && chat.project.isEmpty)
     }
+    func panelControls() {
+        var config = initial.p("settings")
+        config["settingsOnly"] = true
+        config["pane"] = "profiles"
+        config["slots"] = Array(config.rows("slots").prefix(1))
+        config["addresses"] = [["alias":"DIP","names":["дип","deep"]]]
+        config["graph"] = 15
+        app.setup = config
+        let v = Settings(app,config)
+        app.settings = v
+        app.display(v)
+        let panel = v.panel!
+        check(v.index == 2 && panel.plot.options == GraphOptions(15))
+        for width in [976,1400] {
+            app.window.setContentSize(NSSize(width:width,height:width == 976 ? 628 : 790))
+            click(v.links[0])
+            check(panel.match.stringValue.contains("DIP"))
+            panel.lookup.stringValue = "@Нет"
+            panel.checkName()
+            check(panel.match.stringValue.contains("не найдено"))
+            panel.lookup.stringValue = "@Deep"
+            panel.checkName()
+            click(panel.actions[0])
+            check(v.index == 2)
+            click(v.links[0])
+            click(panel.actions[1])
+            check(panel.editing == 0)
+            reachable(v.slots[0].model,line:#line)
+            click(panel.cancel)
+            click(panel.add)
+            check(panel.editing == 1 && v.slots[1].active)
+            click(panel.cancel)
+            check(!v.slots[1].active)
+            click(panel.profile)
+            check(v.index == 2)
+            click(v.links[1])
+            if app.busyNow { expect("discover"); finish(["status":"blocked"]) }
+            reachable(v.region,line:#line)
+            reachable(v.secret,line:#line)
+            for button in v.use { reachable(button,line:#line) }
+            click(panel.graphLink)
+            check(v.index == 3 && !panel.graph.isHidden)
+            reachable(panel.period,line:#line)
+            for toggle in panel.switches {
+                reachable(toggle,line:#line)
+                toggle.performClick(nil)
+                check(ControlFixture.packets.removeFirst().count == 1)
+            }
+            click(panel.defaults)
+            check(ControlFixture.packets.removeFirst().n("graph") == 31)
+        }
+    }
+
     func configurationControls() {
         reset(initial)
         click(chat.prefs)
