@@ -118,6 +118,38 @@ class NativeStartTests(unittest.TestCase):
         self.assertEqual(self.panel.handle(self.request)["status"], "blocked")
         self.client.launch.assert_not_called()
 
+    def test_restricted_preview_is_fresh_and_cannot_authorize_launch(self):
+        desktop = Mock(opened=False, problem=False)
+        self.client.companion = self.engine
+        launcher = panel.Launcher(self.client, desktop)
+        self.engine._verify_profile.side_effect = CompanionError("WBP_COMPANION_PROFILE_UNAVAILABLE", "never-emit")
+        with patch("wild_boar_proxy.desktop_direct.InterruptedDirect.inspect") as inspect:
+            problem = launcher.handle({"action": "status"})
+            self.assertEqual(problem["status"], "blocked")
+            self.assertNotIn("never-emit", json.dumps(problem))
+            self.assertNotIn("revision", json.dumps(problem))
+            self.assertTrue(problem["preview"]["canRestore"])
+            self.assertFalse(problem["preview"]["apiReady"])
+            self.assertEqual(launcher.handle(self.request)["status"], "blocked")
+            self.assertEqual(launcher.handle({"action": "restore_profile"})["status"], "blocked")
+            launcher.handle({"action": "status"})
+            self.revision = "fe" * 32
+            self.assertEqual(launcher.handle({"action": "restore_profile"})["status"], "blocked")
+            inspect.return_value.restore.assert_not_called()
+            launcher.handle({"action": "status"})
+            self.assertTrue(launcher.handle({"action": "restore_profile"})["restored"])
+            self.assertEqual(launcher.handle({"action": "restore_profile"})["status"], "blocked")
+            inspect.return_value.restore.assert_called_once()
+            self.assertFalse(launcher.presented)
+            inspect.side_effect = ValueError()
+            preview = launcher.handle({"action": "status"})["preview"]
+            self.assertNotIn("canRestore", preview)
+            self.assertNotIn("profile", preview)
+            self.assertEqual(launcher.handle({"action": "settings"})["status"], "ok")
+            self.client.launch.assert_called_once_with("settings", {})
+            desktop.launch.assert_not_called()
+            desktop.update.assert_not_called()
+
     def test_no_wrong_commands_or_blank_roles(self):
         self.panel.handle({"action": "status"})
         for request in (None, [], {}, {"action": "settings", "profile":"p"}, {"action":"open_original"},
@@ -519,7 +551,7 @@ class NativeMacTests(unittest.TestCase):
         self.assertGreater(result["targets"], 150)
         expected = {"start-mode","start-open","start-refresh","start-settings","start-storage"}
         expected.update({"start-profile-settings", "graph-period", "graph-toggle", "graph-expand",
-                         "graph-details", "compact-refresh"})
+                         "graph-details", "compact-refresh", "start-recheck"})
         expected.update(f"start-{k}-{i}" for k in ("instruction","role") for i in range(4))
         self.assertEqual(set(result["controls"]), expected)
         aliases = ["Codex", "DIP", "Kim", "Check"]

@@ -8,23 +8,23 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
     unowned let host: Settings
     let brand = Wordmark()
     let menuTitle = Graphite.micro("Настройки")
-    let subtitle = label("", 14, .regular, Graphite.small)
+    let subtitle = label("", 13, .regular, Graphite.small)
     let profile = Click("", "profile-summary")
     let graphLink = Click("График", "settings-graph")
     let team = Surface()
     let columns = ["Участник", "Модель", "Имена в чате"].map { Graphite.micro($0) }
-    let names = (0...3).map { _ in label("", 17, .medium, Graphite.ink) }
-    let ids = (1...4).map { label("Агент \($0)", 13, .regular, Graphite.small) }
-    let models = (0...3).map { _ in label("", 14, .regular, Graphite.text) }
-    let routes = (0...3).map { _ in label("", 13, .regular, Graphite.small) }
-    let aliases = (0...3).map { _ in label("", 14, .regular, Graphite.text) }
+    let names = (0...3).map { _ in label("", 15.5, .medium, Graphite.ink) }
+    let ids = (1...4).map { label("Агент \($0)", 12.5, .regular, Graphite.small) }
+    let models = (0...3).map { _ in label("", 13, .regular, Graphite.text) }
+    let routes = (0...3).map { _ in label("", 12.5, .regular, Graphite.small) }
+    let aliases = (0...3).map { _ in label("", 13, .regular, Graphite.text) }
     let actions = (0...3).map { Click("", "participant-\($0)") }
     let lines = (0...4).map { _ in Surface() }
     let add = Click("Добавить участника", "add-participant")
     let cancel = Click("Отмена", "cancel-participant")
     let findLabel = Graphite.micro("Проверить имя")
     let lookup = entry("alias-preview", "@Дип")
-    let match = label("", 14, .regular, Graphite.text)
+    let match = label("", 13, .regular, Graphite.text)
     let note = label("Без отправки запроса", 13, .regular, Graphite.small)
     let accountInfo = label("Отдельный профиль", 13, .regular, Graphite.small)
     let keyProvider = Graphite.micro("Провайдер")
@@ -35,7 +35,7 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
     let periodTitle = Graphite.micro("Период")
     let plot = Spectrum()
     let switchLabels = ["Координатная сетка", "Подписи пиков", "Среднее за период"].map {
-        label($0, 15, .regular, Graphite.text)
+        label($0, 13, .regular, Graphite.text)
     }
     let switches = (0...2).map { _ in NSSwitch() }
     let defaults = Click("Исходный вид", "graph-reset")
@@ -56,7 +56,7 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         view.panes[0].add(team)
         view.panes[1].add(keyProvider, keyRegion)
         view.teamIntro.isHidden = true
-        view.heading.font = Graphite.mono(22, medium: true)
+        view.heading.font = Graphite.mono(19, medium: true)
         view.heading.textColor = Graphite.ink
         view.back.title = "К пульту"
         view.back.setAccessibilityLabel(view.back.title)
@@ -67,9 +67,9 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
             b.style(
                 .tab,
                 ["person.2", "point.3.connected.trianglepath.dotted", "person.crop.circle", "waveform.path"][i],
-                size: 15)
+                size: 13)
         }
-        profile.style(.plain, "checkmark.shield")
+        profile.style(.plain, "person.crop.circle")
         profile.bind { [weak self] in self?.host.show(2) }
         graphLink.bind { [weak self] in self?.host.show(3) }
         for b in [view.provider, view.region, view.chosen] { b.graphiteStyle() }
@@ -77,10 +77,10 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
             for b in [slot.provider, slot.region, slot.transport, slot.thinking] { b.graphiteStyle() }
             slot.aliasLabel.stringValue = "Имя и сокращения через запятую"
             slot.heading.textColor = Graphite.ink
-            slot.heading.font = Graphite.mono(17, medium: true)
+            slot.heading.font = Graphite.mono(15, medium: true)
         }
         for field in [view.credentialHeading, view.accountHeading, view.catalogHeading, view.addTitle] {
-            field.font = Graphite.mono(17, medium: true)
+            field.font = Graphite.mono(15, medium: true)
             field.textColor = Graphite.ink
         }
         for t in [view.providerIntro, view.catalogInfo, view.notice] { t.textColor = Graphite.small }
@@ -106,17 +106,15 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
             [view.loginName, view.workspace, view.secret, lookup]
             + view.slots.flatMap { [$0.alias, $0.workspace] }
         for field in inputs {
-            field.bezelStyle = .squareBezel
-            field.isBezeled = false
-            field.drawsBackground = false
-            field.fill(Graphite.field, radius: 6, stroke: Graphite.rule)
-            field.font = .systemFont(ofSize: 15)
+            field.controlSize = .large
+            field.font = .systemFont(ofSize: 13)
+            field.backgroundColor = Graphite.field
             field.textColor = Graphite.text
             field.focusRingType = .exterior
         }
         for combo in [view.list] + view.slots.map({ $0.model }) {
             combo.controlSize = .large
-            combo.font = .systemFont(ofSize: 14)
+            combo.font = .systemFont(ofSize: 13)
             combo.textColor = Graphite.text
         }
         lookup.delegate = self
@@ -128,7 +126,7 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
             team.add(line)
         }
         for i in 0...3 {
-            ids[i].font = Graphite.mono(13)
+            ids[i].font = Graphite.mono(12.5)
             let button = actions[i]
             button.style(.plain, i == 0 ? "chevron.right" : "pencil")
             button.setAccessibilityLabel(i == 0 ? "Профили Codex" : "Изменить участника \(i+1)")
@@ -282,127 +280,121 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         let v = host
         let width = v.bounds.width
         let height = v.bounds.height
-        let side = round(width * 0.04)
-        let top = round(height * 0.118)
-        let section = round(height * 0.28)
-        let x = round(width * 0.305)
+        let side: CGFloat = width < 1050 ? 32 : 40
+        let section: CGFloat = height < 600 ? 132 : 148
+        let nav = min(228, round(width * 0.205))
+        let x = side + nav + round(width * 0.05)
         let w = width - side - x
-        let nav = x - side - round(width * 0.05)
-        let logoSize = min(192, round(width * 0.341) - min(179, round(width * 0.341) * 0.43) - 26)
-        brand.rect(side, top + 33 - logoSize * 0.224, logoSize, logoSize * 0.448)
-        menuTitle.rect(side - 2, section, nav, 19)
+        brand.rect(side, 52, 162, 69)
+        menuTitle.rect(side - 2, section, nav, 18)
         for (i, b) in links.enumerated() {
-            b.rect(side, section + 32 + CGFloat(i) * 60, nav, 47)
+            b.rect(side, section + 26 + CGFloat(i) * 46, nav, 38)
         }
-        profile.rect(side - 4, height - 76, nav, 36)
+        profile.rect(side, height - 79, nav, 32)
         accountInfo.alignment = .center
-        accountInfo.rect(side - 4, height - 40, nav, 18)
-        v.heading.rect(x - 2, top, w - 234, 31)
-        subtitle.rect(x - 2, top + 41, w - ((editing == nil && (v.index == 0 || v.index == 3)) ? 246 : 10), 32)
-        v.back.rect(width - side - 117, 8, 121, 32)
-        add.rect(width - side - 204, top + 7, 204, 47)
+        accountInfo.rect(side, height - 42, nav, 18)
+        let trailing: CGFloat = !add.isHidden || !graph.isHidden ? 212 : 0
+        v.heading.rect(x - 2, 56, w - trailing, 26)
+        subtitle.rect(x - 2, 90, w - trailing, 22)
+        v.back.rect(width - side - 100, 6, 106, 28)
+        add.rect(width - side - 196, 67, 196, 38)
+
         let area = height - section
         for pane in v.panes { pane.rect(x, section, w, area) }
-        v.status.rect(x, height - 69, w, 57)
+        v.status.rect(x, height - 62, w, 54)
         v.status.maximumNumberOfLines = 3
         v.status.font = .systemFont(ofSize: 13)
-        team.rect(0, 0, w, area - 122)
+
+        // Reserve room for the name preview, restore action and status even with four rows.
+        team.rect(0, 0, w, area - 108)
         let n = CGFloat(min(4, 1 + v.data.rows("slots").count))
-        let step = min(105, (team.bounds.height - 136) / n)
-        let modelX = round(w * 0.297)
-        let aliasesX = round(w * 0.612)
+        let step = min(78, floor((team.bounds.height - 110) / n))
+        let modelX = round(w * 0.28)
+        let aliasesX = round(w * 0.61)
         let starts: [CGFloat] = [0, modelX, aliasesX]
-        for (i, c) in columns.enumerated() { c.rect(starts[i] - 2, 0, w * 0.29, 20) }
-        lines[0].rect(0, 36, w, 1)
+        for (i, c) in columns.enumerated() { c.rect(starts[i] - 2, 0, w * 0.27, 18) }
+        lines[0].rect(0, 27, w, 1)
         for i in 0...3 {
-            let y = 36 + step * CGFloat(i)
+            let y = 27 + step * CGFloat(i)
             let mid = y + step / 2
-            let tight = step < 66
-            names[i].rect(14, mid - 22, modelX - 23, 24)
-            ids[i].rect(14, mid + 4, modelX - 23, 20)
-            models[i].rect(modelX - 2, mid - 21, aliasesX - modelX - 13, 21)
-            routes[i].rect(modelX - 2, mid + 3, aliasesX - modelX - 13, 19)
-            aliases[i].rect(aliasesX - 2, mid - 10, w - aliasesX - 50, 22)
-            actions[i].rect(w - 42, mid - 19, 40, 38)
+            names[i].rect(-2, mid - 20, modelX - 10, 20)
+            ids[i].rect(-2, mid + 2, modelX - 10, 18)
+            models[i].rect(modelX - 2, mid - 18, aliasesX - modelX - 13, 18)
+            routes[i].rect(modelX - 2, mid + 2, aliasesX - modelX - 13, 18)
+            aliases[i].rect(aliasesX - 2, mid - 9, w - aliasesX - 44, 19)
+            actions[i].rect(w - 34, mid - 16, 32, 32)
             lines[i + 1].rect(0, y + step, w, 1)
-            names[i].font = .systemFont(ofSize: tight ? 15 : 17, weight: .medium)
         }
-        let searchY = 36 + step * n + min((team.bounds.height - 36 - step * n - 74) * 0.5, 50)
+        let searchY = min(team.bounds.height - 62, 27 + step * n + 34)
         findLabel.rect(-2, searchY, w / 2, 18)
         note.rect(w - 221, searchY, 221, 18)
-        lookup.rect(0, searchY + 29, w * 0.35, 34)
-        match.rect(w * 0.39, searchY + 35, w * 0.61, 23)
-        v.restore.rect(-5, area - 109, 208, 38)
+        lookup.rect(0, searchY + 23, w * 0.35, 32)
+        match.rect(w * 0.39, searchY + 30, w * 0.61, 20)
+        v.restore.rect(0, area - 103, 180, 32)
         if let position = editing {
-            v.slots[position].rect(0, 0, w, area - 125)
-            v.apply.rect(w - 220, area - 115, 220, 43)
-            cancel.rect(x + w - 345, height - 115, 112, 43)
+            v.slots[position].rect(0, 0, w, area - 120)
+            v.apply.rect(w - 202, area - 110, 202, 38)
+            cancel.rect(x + w - 314, height - 110, 100, 38)
         }
-        let half = (w - 24) / 2
-        let fieldHeight: CGFloat = min(47, area / 10)
+        let half = floor((w - 24) / 2)
         keyProvider.rect(-2, 0, half, 19)
         keyRegion.rect(half + 22, 0, half, 19)
-        v.column.rect(0, 30, half, area - 98)
-        v.right.rect(half + 24, 30, half, area - 98)
-        v.provider.rect(0, 0, half, fieldHeight)
-        v.region.rect(half + 24, 30, half, fieldHeight)
-        let row: CGFloat = min(52, (area - 98 - fieldHeight - 178) / 3)
-        let y = fieldHeight + 10
-        v.credentialHeading.rect(-2, y, half, 26)
-        v.catalogHeading.rect(-2, y, half, 26)
-        v.secret.rect(0, y + 35, half, 31)
-        v.list.rect(0, y + 35, half, 31)
-        v.keyStatus.rect(0, y + 74, half, 20)
-        v.catalogInfo.rect(0, y + 74, half, 45)
-        v.providerIntro.rect(0, y + 100, half, 72)
-        v.workspace.rect(0, y + 175, half, 30)
-        v.saveKey.rect(0, y + 217, half, 38)
-        v.discover.rect(0, y + 122, half, 37)
-        for (i, b) in v.use.enumerated() { b.rect(0, y + 168 + CGFloat(i) * row, half, row - 5) }
-        v.accountHeading.rect(-2, 0, w, 27)
-        v.chosen.rect(0, 39, half, fieldHeight)
-        v.activate.rect(half + 24, 39, 215, fieldHeight)
-        v.current.rect(0, 96, w, 22)
-        let loginY = min(176, area - 286)
-        v.addTitle.rect(-2, loginY, w, 27)
-        v.notice.rect(-1, loginY + 38, w, 56)
-        v.loginName.rect(0, loginY + 100, half, 32)
-        v.login.rect(half + 24, loginY + 96, 215, 40)
-        v.deviceText.rect(0, loginY + 148, w, 75)
-        graph.rect(x, top, w, height - top)
-        let pw = min(238, (width - side - round(width * 0.45)) * 0.398)
-        periodTitle.rect(w - pw - 2, 0, pw, 19)
-        period.rect(w - pw, 26, pw, 41)
-        let graphTop = section - top
-        plot.rect(0, graphTop, w, area - 265)
+        v.column.rect(0, 24, half, area - 92)
+        v.right.rect(half + 24, 24, half, area - 92)
+        v.provider.rect(0, 0, half, 32)
+        v.region.rect(half + 24, 24, half, 32)
+        v.credentialHeading.rect(-2, 52, half, 22)
+        v.catalogHeading.rect(-2, 52, half, 22)
+        v.secret.rect(0, 80, half, 32)
+        v.list.rect(0, 80, half, 32)
+        v.keyStatus.rect(0, 121, half, 20)
+        v.catalogInfo.rect(0, 121, half, 51)
+        v.providerIntro.rect(0, 148, half, 68)
+        v.workspace.rect(0, 222, half, 32)
+        v.saveKey.rect(0, v.workspace.isHidden ? 222 : 266, half, 38)
+        v.discover.rect(0, 178, half, 32)
+        for (i, b) in v.use.enumerated() { b.rect(0, 222 + CGFloat(i) * 40, half, 32) }
+
+        v.accountHeading.rect(-2, 0, w, 22)
+        v.chosen.rect(0, 30, half, 32)
+        v.activate.rect(half + 24, 30, 196, 32)
+        v.current.rect(0, 72, w, 22)
+        v.addTitle.rect(-2, 124, w, 22)
+        v.notice.rect(-1, 154, w, 56)
+        v.loginName.rect(0, 221, half, 32)
+        v.login.rect(half + 24, 218, 196, 38)
+        v.deviceText.rect(0, 271, w, 76)
+
+        graph.rect(x, 56, w, height - 56)
+        periodTitle.rect(w - 198, 0, 196, 18)
+        period.rect(w - 196, 24, 196, 32)
+        plot.rect(0, section - 56, w, area - 194)
         for (i, b) in switches.enumerated() {
-            let py = graph.bounds.height - 255 + CGFloat(i) * 53
-            switchLabels[i].rect(0, py, w - 60, 26)
-            b.rect(w - 44, py, 42, 26)
+            let py = graph.bounds.height - 180 + CGFloat(i) * 38
+            switchLabels[i].rect(0, py + 4, w - 60, 20)
+            b.rect(w - 44, py, 42, 28)
         }
-        defaults.rect(0, graph.bounds.height - 61, 135, 36)
+        defaults.rect(0, graph.bounds.height - 52, 130, 32)
         graphCaption.alignment = .right
-        graphCaption.rect(w - 371, graph.bounds.height - 53, 370, 23)
+        graphCaption.rect(w - 371, graph.bounds.height - 45, 370, 23)
     }
     func layoutEditor(_ s: Slot) {
         let w = s.bounds.width
-        let half = (w - 24) / 2
-        let step = min(84, (s.bounds.height - 78) / 3)
+        let half = floor((w - 24) / 2)
         s.heading.rect(-2, 0, half, 24)
-        s.enabled.rect(w - 151, 0, 150, 24)
-        s.provider.rect(0, 32, half, min(47, step - 24))
-        s.transport.rect(half + 24, 32, half, min(47, step - 24))
-        let y = step + 15
-        s.aliasLabel.rect(-2, y, half, 18)
-        s.modelLabel.rect(half + 22, y, half, 18)
-        s.alias.rect(0, y + 22, half, 31)
-        s.model.rect(half + 24, y + 22, half, 31)
-        s.regionLabel.rect(-2, y + step, half, 18)
-        s.thinkingLabel.rect(half + 22, y + step, half, 18)
-        s.region.rect(0, y + step + 22, half, min(47, step - 28))
-        s.thinking.rect(half + 24, y + step + 22, half, min(47, step - 28))
-        s.workspace.rect(0, y + step * 2, half, 30)
+        s.enabled.rect(w - 132, 0, 132, 28)
+        s.provider.rect(0, 34, half, 32)
+        s.transport.rect(half + 24, 34, half, 32)
+        s.aliasLabel.rect(-2, 86, half, 18)
+        s.modelLabel.rect(half + 22, 86, half, 18)
+        s.alias.rect(0, 109, half, 32)
+        s.model.rect(half + 24, 109, half, 32)
+        s.regionLabel.rect(-2, 161, half, 18)
+        s.thinkingLabel.rect(half + 22, 161, half, 18)
+        s.region.rect(0, 184, half, 32)
+        s.thinking.rect(half + 24, 184, half, 32)
+        s.workspace.rect(0, 236, half, 32)
         let offset: CGFloat = s.workspace.isHidden ? 0 : half + 24
-        s.hint.rect(offset, y + step * 2, w - offset, 51)
+        s.hint.rect(offset, 236, w - offset, 64)
     }
 }

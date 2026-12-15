@@ -3,6 +3,8 @@
 """Reversible, signed-profile-only provider selection. No provider keys on disk."""
 from __future__ import annotations
 
+from copy import copy
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
@@ -10,7 +12,7 @@ import tempfile
 import tomllib
 
 from . import desktop_profile as profile
-from .desktop_responses import WINDOW_ENV, WINDOW_HEADER, catalogue
+from .desktop_responses import WINDOW_ENV, WINDOW_HEADER, catalogue, picker_entries
 from .workflow_companion import _Channel, _private_directory, _private_file, verify_executable
 
 _PROVIDER = "wbp_direct"
@@ -19,18 +21,14 @@ _CHOICE = re.compile(r'''(?m)^[ \t]*(?:"(model|model_reasoning_effort)"|'(model|
 _ACTIVE_MODEL = re.compile(r'(?m)^model = "([a-zA-Z0-9._/+:-]+)"$')
 
 
-class DirectOverlay(profile.Overlay):
-    """Keep the caller's exact model/effort lines, including any comments."""
+class _DirectLayout(profile.Overlay):
+    """Describe the exact blocks without starting a server or creating files."""
 
-    def __init__(self, base, workspace, bridge):
+    def __init__(self, base, workspace, entries, url, file):
         super().__init__(base, workspace, None)
-        self.entries = bridge.turns.entries
-        self.default = next(iter(self.entries))
-        self.url = "http://" + bridge.host + "/v1"
-        self.catalog = json.dumps(catalogue(self.entries), ensure_ascii=False).encode()
-        self._tmp = tempfile.TemporaryDirectory(dir=base.root / "runtime", prefix="wbp-direct-")
-        self.scratch = Path(self._tmp.name)
-        self.file = self.scratch / "models.json"
+        self.entries, self.url, self.file = entries, url, file
+        self.default = next(iter(entries))
+        self.catalog = json.dumps(catalogue(entries), ensure_ascii=False).encode()
         self.saved = ()
         self.header += (
             f'model = {json.dumps(self.default)}\nmodel_provider = "{_PROVIDER}"\n'
@@ -70,6 +68,15 @@ class DirectOverlay(profile.Overlay):
         if saved != self.saved or body.count(_SAVED) != len(saved):
             profile.refuse()
         return body.replace(_SAVED, "")
+
+class DirectOverlay(_DirectLayout):
+    """Keep the caller's exact model/effort lines, including any comments."""
+
+    def __init__(self, base, workspace, bridge):
+        self._tmp = tempfile.TemporaryDirectory(dir=base.root / "runtime", prefix="wbp-direct-")
+        self.scratch = Path(self._tmp.name)
+        super().__init__(base, workspace, bridge.turns.entries, "http://" + bridge.host + "/v1",
+                         self.scratch / "models.json")
 
     def verify(self):
         if (self.scratch.resolve(strict=True) != self.scratch or not _private_directory(self.scratch)
@@ -128,3 +135,65 @@ class DirectOverlay(profile.Overlay):
     def restore(self):
         super().restore()
         self._tmp.cleanup()
+
+
+@dataclass(frozen=True, repr=False)
+class InterruptedDirect:
+    """One exact, inactive, WBP-owned API overlay. Never serialized or logged."""
+
+    before: bytes
+    after: bytes
+    proof: profile.Inspection
+
+    @classmethod
+    def inspect(cls, base, actors):
+        if (base.enrolled or base._desktop_config is not None or not profile.check_window(base.root)
+                or base.root.resolve(strict=True) != base.root or not _private_directory(base.root / "codex-home")):
+            profile.refuse()
+        before = _private_file(base.root / "codex-home/config.toml", 65536)
+        text = before.decode()
+        config = tomllib.loads(text)
+        if config.get("model_provider") != _PROVIDER or _SAVED in text:
+            profile.refuse()
+        workspace = config["forced_chatgpt_workspace_id"]
+        url = config["model_providers"][_PROVIDER]["base_url"]
+        match = re.fullmatch(r"http://127\.0\.0\.1:([1-9]\d{0,4})/v1", url)
+        file = Path(config["model_catalog_json"])
+        if (not match or not 1024 <= int(match[1]) <= 65535
+                or file.name != "models.json" or file.parent.parent != base.root / "runtime"
+                or not re.fullmatch(r"wbp-direct-[a-z0-9_]{8}", file.parent.name)
+                or file.resolve(strict=True) != file or not _private_directory(file.parent)):
+            profile.refuse()
+        api = [a for a in actors if not a["primary"]]
+        if not 1 <= len(api) <= 3 or any(a.get("transport") != "api" for a in api):
+            profile.refuse()
+        entries = picker_entries([{"name": a["alias"], "model": a["model"]} for a in api])
+        # Only the copy sees the projected native configuration during inspection.
+        probe = copy(base)
+        layout = _DirectLayout(probe, workspace, entries, url, file)
+        if _private_file(file, 16384) != layout.catalog:
+            profile.refuse()
+        after = layout.plain(text).encode()
+        probe._desktop_config = layout.plain
+        proof = profile.inspection(probe)
+        # inspection accepts a signed forward update for inspection only. It
+        # must still go through reprove() after cleanup, with no GUI launch.
+        if (proof.record["version"] != 3 or "workspace" not in proof.record
+                or (proof.changed and proof.number <= proof.record["number"])):
+            profile.refuse()
+        proof.check_workspace(workspace)
+        return cls(before, after, proof)
+
+    def restore(self, base, actors):
+        if self != self.inspect(base, actors) or not profile.check_window(base.root):
+            profile.refuse()
+        path = base.root / "codex-home/config.toml"
+        profile._swap(path, self.before, self.after)
+        try:
+            if profile.inspection(base) != self.proof or not profile.check_window(base.root):
+                profile.refuse()
+        except Exception:
+            # Roll back only our own exact write, never a concurrent vendor edit.
+            if profile.check_window(base.root):
+                profile._swap(path, self.after, self.before)
+            raise

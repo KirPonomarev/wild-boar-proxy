@@ -423,7 +423,7 @@ struct StartChecks {
         view.receive(["status": "ok", "opened": true, "desktopState": "running"])
         refresh(settings)
         select(0)
-        require(directDIP.choice as? String == "developer")
+        require(directDIP.choice as? String == "free", "joint DeepSeek starts free alongside the orchestrator")
         choose(directDIP.roleMenu, directDIP.ids.count)
         typeDraft(directDIP, "Роль только для совместной работы")
         select(2)
@@ -632,8 +632,56 @@ struct StartChecks {
         returning["graph"] = 0
         refresh(returning)
         require(graph.plot.options == GraphOptions(0))
+        require(!graph.detail.stringValue.contains("μ"))
+        layout()
+        require(graph.state.frame.width >= graph.state.intrinsicContentSize.width + 6)
+        require(graph.refresh.frame.maxX < graph.periods.frame.minX)
         require(!view.compact && !view.full && view.ready && packets.isEmpty)
         hit(graph.diagnostics)
+        var preview = upgrade
+        preview.removeValue(forKey: "revision")
+        preview["canRestore"] = true
+        let interrupted: Packet = ["status": "blocked", "machine_error_code": "WBP_LAUNCHER_PROFILE",
+                                   "preview": preview, "human_message": "Предыдущий сеанс API"]
+        refresh(interrupted)
+        require(!view.start.isEnabled && !view.ready && view.mode.isEnabled && view.preferences.isEnabled)
+        for size in [NSSize(width:976,height:560), NSSize(width:1180,height:620), NSSize(width:1400,height:790)] {
+            window.setContentSize(size)
+            for control in [view.recheck, view.preferences, view.profileButton, view.toggle, view.refresh] { hit(control) }
+            require(view.info.frame.maxX < view.recheck.frame.minX)
+            require(view.recheck.frame.maxY < view.start.frame.minY)
+            require(view.brand.frame.maxX < view.profileButton.frame.minX)
+            require(view.mode.frame.maxY < view.actorCaption.frame.minY)
+            require(view.list.frame.maxY < view.recheck.frame.minY)
+            require(view.start.frame.height == 38 && view.profileButton.frame.height == 32)
+            for row in view.rows { hit(row.roleMenu) }
+        }
+        select(2)
+        view.launch()
+        view.openWorkspace()
+        require(packets.isEmpty)
+        click(view.preferences)
+        _ = expect("settings")
+        view.receive(["status":"ok","helperMode":"settings","opened":true])
+        require(view.start.isEnabled && view.start.attributedTitle.string == "Перейти в настройки")
+        refresh(interrupted)
+        view.confirmRestore = { $0(false) }
+        click(view.recheck)
+        require(packets.isEmpty)
+        view.confirmRestore = { $0(true) }
+        click(view.recheck)
+        require(expect("restore_profile").count == 1)
+        view.receive(["status":"ok","restored":true])
+        _ = expect("status")
+        view.receive(upgrade)
+        require(view.ready && view.start.isEnabled && packets.isEmpty)
+        host.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
+        require(packets.isEmpty && view.start.isEnabled && view.mode.isEnabled,
+                "a fresh status must not consume the first click after switching apps")
+        click(view.refresh)
+        _ = expect("status")
+        view.receive(upgrade)
+        require(view.ready && view.start.isEnabled)
         let evidence: Packet = ["targets": hits, "controls": ids.sorted(), "launches": launches,
                                 "defaultStart": defaultStart, "visible": window.isVisible]
         FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: evidence))

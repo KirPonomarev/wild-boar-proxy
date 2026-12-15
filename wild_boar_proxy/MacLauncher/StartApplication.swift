@@ -260,7 +260,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
     private var exitReview: ExitReview?
     init(_ executable: URL) {
         channel = ControllerPipe(executable)
-        window = NSWindow(contentRect: area.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
+        window = NSWindow(contentRect: area.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
         super.init()
     }
@@ -291,10 +291,10 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = Graphite.back
         window.titlebarAppearsTransparent = true
-        window.contentMinSize = NSSize(width: 976, height: 628)
+        window.contentMinSize = NSSize(width: 976, height: 560)
         area.resizePanel = { [weak self] compact in
             guard let self else { return }
-            self.window.contentMinSize = NSSize(width: compact ? 465 : 976, height: 628)
+            self.window.contentMinSize = NSSize(width: compact ? 465 : 976, height: 560)
             if compact {
                 self.expandedFrame = self.window.frame
                 self.window.setContentSize(NSSize(width:560,height:self.area.bounds.height))
@@ -426,7 +426,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         return false
     }
     func applicationDidBecomeActive(_ notification: Notification) {
-        if area.opened || (area.snapshot.b("official") && !area.editingInstruction) { area.check() }
+        if area.refreshOnActivation { area.check() }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if area.opened || !area.waiting.isEmpty {

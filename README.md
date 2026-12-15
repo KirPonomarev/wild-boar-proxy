@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.3**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.4**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.3 · Graphite Soft for macOS.** Use this candidate only
+**0.9.4 · Graphite Compact for macOS.** Use this candidate only
 with the already approved separate desktop login on this Mac. The official
 client supplies its interface, model selector, reasoning controls, project
 tools, conversations and account limits. WBP owns the launcher, connection
@@ -121,6 +121,20 @@ installation. The profile separation runs under the same macOS user and
 provides no OS-level isolation from other files or applications.
 
 The launch readiness, selected profile and roster come from the local controller.
+The 1180 × 620 launcher and settings window support 976 × 560. When the
+controller can read the roster but cannot verify the profile, you can still
+inspect settings, choose roles and check diagnostics. Launch remains blocked.
+A fresh check can reset local choices after the profile or team changes.
+
+**Восстановить** is available only for a recognized interrupted API-only
+window. After confirmation WBP verifies the inactive dedicated profile, signed
+application, pinned workspace and picker catalog again. It removes only its
+exact temporary configuration blocks and preserves the desktop preferences.
+It refuses ambiguous settings, including a saved model without its in-memory
+record. Recovery keeps the login and history in place. A signed forward update
+still requires **Проверить обновление** before opening the dedicated client.
+Neither button opens a chat.
+
 **Демоданные** labels the example response graph and its three counters.
 These use a fixed example of 192 intervals. They never poll providers or
 change launch readiness. Use **Диагностика** for the actual readiness check,
@@ -185,8 +199,9 @@ for DIP. You can ask DIP directly or ask Codex to prepare a brief. With
 **Свободная**, WBP sends the question or brief without adding a role,
 persona, goals, name, response format or workflow heading. **Без роли**
 retains the participant name and the standard formatting reminder.
-Joint mode still starts with Codex as **Оркестратор** and DIP as
-**Разработчик**. In **Только API**, DeepSeek starts with **Свободная**.
+In the signed client, joint mode starts with Codex as **Оркестратор** and
+DeepSeek as **Свободная**. In **Только API**, DeepSeek also starts with
+**Свободная**. Other API participants default to **Разработчик**.
 You can select another role explicitly. The launcher remembers DeepSeek's
 two selections separately until the team, profile or launcher changes.
 
@@ -560,6 +575,11 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+To roll back 0.9.4, close the dedicated client and settings, then quit WBP.
+Restore only the saved 0.9.3 application bundle. Leave the login, history,
+approval and configuration in place. The older build can block startup when
+it encounters the newer desktop preferences.
 
 To roll back 0.9.3, close the settings window or dedicated client and quit
 WBP. Restore only the saved 0.9.2 application bundle in Applications. Keep

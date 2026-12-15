@@ -361,6 +361,18 @@ class WorkflowCompanionTest(unittest.TestCase):
             self.assertEqual(instance.open()["status"], "blocked")
             verify.assert_not_called()
 
+    def test_only_known_presentation_fields_are_allowed_after_desktop_exit(self):
+        instance = self.bind()
+        path = self.profile / "config.toml"
+        heading = path.read_text() + '\n[desktop]\n'
+        path.write_text(heading + 'conversationDetailMode = "STEPS_COMMANDS"\nambient-suggestions-enabled = true\n')
+        instance._verify_profile()
+        for row in ('conversationDetailMode = "other"', 'ambient-suggestions-enabled = 1',
+                    'ambient-suggestions-enabled = "false"', 'command = "external"', '[desktop.provider]'):
+            path.write_text(heading + row)
+            with self.assertRaises(companion.CompanionError):
+                instance._verify_profile()
+
     def test_unexpected_provider_configuration_blocked(self):
         (self.profile / "config.toml").write_text('model_provider="unexpected"\n[mcp_servers.node_repl]\n')
         self.assertEqual(self.bind().open()["machine_error_code"], "WBP_COMPANION_PROFILE_UNAVAILABLE")

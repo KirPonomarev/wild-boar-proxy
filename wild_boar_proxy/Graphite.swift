@@ -16,11 +16,11 @@ enum Graphite {
             srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat(rgb >> 8 & 255) / 255,
             blue: CGFloat(rgb & 255) / 255, alpha: 1)
     }
-    static let back = color(0x202125), ink = color(0xbfc3cd), small = color(0x999ea9)
+    static let back = color(0x202125), ink = color(0xbfc3cd), small = color(0x989da9)
     static let line = color(0x38393e), field = color(0x2b2c31), rule = color(0x52535a)
-    static let text = color(0xb9bdc6), numbers = color(0xa9aeb9), labelColor = color(0x969ba6)
-    static let button = color(0x393b42), edge = color(0x7c808b), bright = color(0xc6cad1)
-    static let tray = color(0x303137), selected = color(0x54565e), alert = color(0xff9985)
+    static let text = color(0xb1b5c0), numbers = color(0xb6bac5), labelColor = color(0x9da1ad)
+    static let button = color(0x393b42), bright = color(0xdadce2)
+    static let selected = color(0x48494f), alert = color(0xf09883)
     static let logo = NSImage(contentsOf: directory.appendingPathComponent("Boar.png"))
     private static let registered: Void = {
         for name in ["Extended", "ExtendedMedium"] {
@@ -34,26 +34,41 @@ enum Graphite {
             ?? .monospacedSystemFont(ofSize: size * 0.87, weight: medium ? .medium : .regular)
     }
     static func heading(_ value: String) -> NSTextField {
-        let v = label(value, 22, .medium, ink)
-        v.font = mono(22, medium: true)
+        let v = label(value, 19, .medium, ink)
+        v.font = mono(19, medium: true)
         return v
     }
-    static func micro(_ value: String, _ size: CGFloat = 12) -> NSTextField {
+    static func micro(_ value: String, _ size: CGFloat = 11.5) -> NSTextField {
         let v = label("")
         v.attributedStringValue = NSAttributedString(
             string: value.uppercased(),
             attributes: [
-                .font: mono(size, medium: true), .kern: 1.25, .foregroundColor: labelColor,
+                .font: mono(size, medium: true), .kern: size * 0.085, .foregroundColor: labelColor,
             ])
         return v
     }
-    static func panel(_ r: NSRect, _ bg: NSColor, edge: NSColor? = nil, radius: CGFloat = 6) {
-        let frame = r.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: frame, xRadius: radius, yRadius: radius)
-        bg.setFill()
-        path.fill()
-        edge?.setStroke()
-        if edge != nil { path.stroke() }
+    static func panel(_ r: NSRect, _ bg: NSColor, bottom: NSColor? = nil, radius: CGFloat = 8,
+                      pressed: Bool = false) {
+        let path = NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius)
+        NSGraphicsContext.saveGraphicsState()
+        path.addClip()
+        if let bottom, let shading = NSGradient(starting: bg, ending: bottom) {
+            shading.draw(in: r, angle: NSGraphicsContext.current?.isFlipped == true ? 90 : -90)
+            NSColor.white.withAlphaComponent(0.08).setFill()
+            NSRect(x: r.minX, y: NSGraphicsContext.current?.isFlipped == true ? r.minY : r.maxY - 0.5,
+                   width: r.width, height: 0.5).fill()
+        } else {
+            bg.setFill()
+            path.fill()
+        }
+        if pressed {
+            NSColor.white.withAlphaComponent(0.09).setFill()
+            path.fill()
+        }
+        NSColor.white.withAlphaComponent(bottom == nil ? 0.055 : 0.085).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+        NSGraphicsContext.restoreGraphicsState()
     }
     static func word(_ string: String, in box: NSRect, font: NSFont, ink: NSColor, align: NSTextAlignment = .left)
     {
@@ -85,7 +100,7 @@ enum Graphite {
     }
     static func windowSize() -> NSSize {
         let box = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1444, height: 850)
-        return NSSize(width: min(1400, box.width - 36), height: min(790, box.height - 42))
+        return NSSize(width: min(1180, box.width - 36), height: min(620, box.height - 42))
     }
 }
 
@@ -107,26 +122,27 @@ final class Wordmark: Surface {
     required init?(coder: NSCoder) { fatalError() }
     override func layout() {
         super.layout()
-        let k = min(1.07, min(bounds.width / 192, bounds.height / 86))
-        image.rect(-20 * k, -19 * k, 124 * k, 124 * k)
+        let k = min(1, min(bounds.width / 162, bounds.height / 69))
+        image.rect(-16 * k, -16 * k, 102 * k, 102 * k)
         for (i, word) in words.enumerated() {
             word.attributedStringValue = NSAttributedString(
                 string: ["WILD", "BOAR", "PROXY"][i],
                 attributes: [
-                    .font: Graphite.mono(23 * k, medium: true), .kern: 4.65 * k,
+                    .font: Graphite.mono(18 * k, medium: true), .kern: 2.45 * k,
                     .foregroundColor: Graphite.color([0xbec4d0, 0xb2b9c8, 0xa6aebf][i]),
                 ])
-            word.rect(102 * k, (4 + CGFloat(i) * 23) * k, 107 * k, 31 * k)
+            word.rect(82 * k, (4 + CGFloat(i) * 19.35) * k, 80 * k, 25 * k)
         }
     }
 }
 
-enum GraphiteStyle { case plain, field, action, tab, small }
+enum GraphiteStyle { case plain, field, action, tab, small, recheck }
 extension Click {
-    func style(_ type: GraphiteStyle, _ symbol: String = "", size: CGFloat = 14) {
+    func style(_ type: GraphiteStyle, _ symbol: String = "", size: CGFloat? = nil) {
         graphic = type
         glyph = symbol
-        font = .systemFont(ofSize: size, weight: type == .action ? .semibold : .regular)
+        let standard: CGFloat = (type == .action || type == .tab) ? 14 : (type == .field ? 13 : 12.5)
+        font = .systemFont(ofSize: size ?? standard, weight: type == .action || type == .recheck ? .medium : .regular)
         isBordered = false
         bezelStyle = .regularSquare
         focusRingType = .exterior
@@ -135,30 +151,47 @@ extension Click {
     }
     func paint(_ type: GraphiteStyle) {
         let active = isEnabled && isHighlighted
-        let ink =
-            !isEnabled ? Graphite.small : (type == .action || highlightedRow ? Graphite.bright : Graphite.text)
+        var ink = highlightedRow ? Graphite.bright : Graphite.text
         switch type {
-        case .action: Graphite.panel(bounds, active ? Graphite.selected : Graphite.button, edge: Graphite.edge)
-        case .field: Graphite.panel(bounds, active ? Graphite.button : Graphite.field, edge: Graphite.rule)
-        case .small: Graphite.panel(bounds, active ? Graphite.button : .clear, edge: Graphite.rule, radius: 5)
+        case .action:
+            ink = Graphite.color(0xc3c6ce)
+            Graphite.panel(bounds, Graphite.color(0x3c3e45), bottom: Graphite.color(0x383a41), radius: 12, pressed: active)
+        case .field:
+            ink = Graphite.color(0xc4c7d0)
+            Graphite.panel(bounds, Graphite.color(0x34353b), bottom: Graphite.color(0x303137), radius: 9, pressed: active)
+        case .small:
+            ink = Graphite.ink
+            Graphite.panel(bounds, .white.withAlphaComponent(0.055), radius: bounds.height / 2, pressed: active)
+        case .recheck:
+            ink = Graphite.color(0xc9cdd5)
+            Graphite.panel(bounds, Graphite.color(0x3b3c42), bottom: Graphite.color(0x36373d),
+                           radius: bounds.height / 2, pressed: active)
         case .plain, .tab:
             if highlightedRow || active { Graphite.panel(bounds, active ? Graphite.button : Graphite.selected) }
         }
-        let f = font ?? .systemFont(ofSize: 14)
+        if !isEnabled { ink = type == .action ? Graphite.color(0xacafba) : Graphite.small }
+        let profile = type == .field && glyph == "person.crop.circle"
+        let f = font ?? .systemFont(ofSize: 13)
         let titleWidth = ceil((title as NSString).size(withAttributes: [.font: f]).width)
-        let side = f.pointSize + 2
-        let gap: CGFloat = glyph.isEmpty || title.isEmpty ? 0 : (type == .action ? 12 : 7)
+        let side: CGFloat = profile ? 16 : (type == .small && !title.isEmpty || type == .recheck ? 13 : 15)
+        let gap: CGFloat = glyph.isEmpty || title.isEmpty ? 0 : (type == .action || profile ? 8 : 6)
         let prefix: CGFloat = glyph.isEmpty ? 0 : side + gap
-        let left: CGFloat = type == .tab ? 16 : max(2, (bounds.width - titleWidth - prefix) / 2)
+        let left: CGFloat = profile ? 12 : (type == .tab ? 16 : max(2, (bounds.width - titleWidth - prefix) / 2))
         if !glyph.isEmpty {
+            let iconX = type == .recheck ? bounds.width - left - side : left
             Graphite.symbol(
-                glyph, in: NSRect(x: left, y: bounds.midY - side / 2, width: side, height: side), ink: ink)
+                glyph, in: NSRect(x: iconX, y: bounds.midY - side / 2, width: side, height: side),
+                ink: profile ? Graphite.text : ink)
         }
-        let x = left + prefix
-        let end: CGFloat = type == .tab && highlightedRow ? 29 : 3
+        let x = type == .recheck ? left : left + prefix
+        let end: CGFloat = profile || (type == .tab && highlightedRow) ? 29 : (type == .recheck ? prefix : 3)
         Graphite.word(
             title, in: NSRect(x: x, y: 0, width: bounds.width - x - end, height: bounds.height), font: f, ink: ink)
-        if type == .tab && highlightedRow {
+        if profile {
+            Graphite.symbol("chevron.up.chevron.down",
+                            in: NSRect(x: bounds.width - 23, y: bounds.midY - 7.5, width: 12, height: 15),
+                            ink: Graphite.text)
+        } else if type == .tab && highlightedRow {
             Graphite.symbol(
                 "chevron.right", in: NSRect(x: bounds.width - 26, y: bounds.midY - 6, width: 12, height: 12),
                 ink: ink)
@@ -173,16 +206,17 @@ final class GraphiteSelect: NSPopUpButton {
             super.draw(dirtyRect)
             return
         }
-        Graphite.panel(bounds, isHighlighted ? Graphite.button : Graphite.field, edge: Graphite.rule)
-        let c = isEnabled ? Graphite.text : Graphite.labelColor
-        let inset = min(16, bounds.width * 0.07)
-        let size: CGFloat = bounds.width < 190 ? 13 : (bounds.width < 220 ? 14 : 16)
+        Graphite.panel(bounds, Graphite.color(0x34353b), bottom: Graphite.color(0x303137), radius: 9,
+                       pressed: isHighlighted)
+        let c = isEnabled ? Graphite.color(0xc4c7d0) : Graphite.labelColor
+        let inset = min(12, bounds.width * 0.07)
         Graphite.word(
             titleOfSelectedItem ?? "",
             in: NSRect(x: inset, y: 0, width: bounds.width - inset - 28, height: bounds.height),
-            font: .systemFont(ofSize: size, weight: .medium), ink: c)
+            font: .systemFont(ofSize: 13), ink: c)
         Graphite.symbol(
-            "chevron.down", in: NSRect(x: bounds.width - 24, y: bounds.midY - 6, width: 12, height: 12), ink: c)
+            "chevron.up.chevron.down", in: NSRect(x: bounds.width - 23, y: bounds.midY - 7.5, width: 12, height: 15),
+            ink: c)
     }
 }
 extension NSPopUpButton {
@@ -198,23 +232,23 @@ final class GraphiteSegments: NSSegmentedControl {
     override func layout() {
         super.layout()
         guard segmentCount > 0 else { return }
-        let width = floor((bounds.width - 6) / CGFloat(segmentCount))
+        let width = floor((bounds.width - 2) / CGFloat(segmentCount)) - 2
         for i in 0..<segmentCount where self.width(forSegment: i) != width && width > 0 {
             setWidth(width, forSegment: i)
         }
     }
     override func draw(_ dirtyRect: NSRect) {
         guard segmentCount > 0 else { return }
-        Graphite.panel(bounds, Graphite.tray, radius: 8)
-        let width = (bounds.width - 6) / CGFloat(segmentCount)
+        Graphite.panel(bounds, .white.withAlphaComponent(0.047), radius: 10)
+        let width = (bounds.width - 2) / CGFloat(segmentCount)
         for i in 0..<segmentCount {
-            let rect = NSRect(x: 3 + width * CGFloat(i), y: 3, width: width, height: bounds.height - 6)
+            let rect = NSRect(x: 2 + width * CGFloat(i), y: 2, width: width - 2, height: bounds.height - 4)
             let active = selectedSegment == i
-            if active { Graphite.panel(rect, Graphite.selected) }
+            if active { Graphite.panel(rect, Graphite.color(0x505159), bottom: Graphite.selected) }
             let f =
                 segmentCount == 4
-                ? Graphite.mono(14, medium: true)
-                : NSFont.systemFont(ofSize: width < 125 ? 13 : 16, weight: .medium)
+                ? Graphite.mono(13, medium: active)
+                : NSFont.systemFont(ofSize: width < 110 ? 12 : 13, weight: active ? .medium : .regular)
             Graphite.word(
                 label(forSegment: i) ?? "", in: rect, font: f,
                 ink: !isEnabled ? Graphite.small : (active ? Graphite.bright : Graphite.text), align: .center)
@@ -286,7 +320,7 @@ final class Spectrum: Surface {
         addTrackingArea(area)
         tracking = area
     }
-    var plot: NSRect { NSRect(x: 44, y: 28, width: max(1, bounds.width - 50), height: max(1, bounds.height - 70)) }
+    var plot: NSRect { NSRect(x: 44, y: 24, width: max(1, bounds.width - 50), height: max(1, bounds.height - 62)) }
     override var acceptsFirstResponder: Bool { true }
     func select(_ index: Int) {
         guard index >= 0 && index < samples.count else {
@@ -344,7 +378,7 @@ final class Spectrum: Surface {
         let high = list.map(\.ms).max() ?? 800
         let tick = high > 540 ? 200 : (high > 320 ? 150 : 100)
         let top = max(tick, Int(ceil(Double(high) / Double(tick) + 0.055)) * tick)
-        let font = Graphite.mono(bounds.width < 600 ? 12 : 14)
+        let font = Graphite.mono(11.5)
         func y(_ n: Int) -> CGFloat { box.maxY - box.height * CGFloat(n) / CGFloat(top) }
         func x(_ i: Int) -> CGFloat { box.minX + (CGFloat(i) + 0.5) * dx }
         func line(_ a: CGFloat, _ b: CGFloat, _ c: CGFloat, _ d: CGFloat, _ color: NSColor, _ dash: Bool = false) {
@@ -359,7 +393,7 @@ final class Spectrum: Surface {
             let py = y(n)
             if options.grid { line(box.minX, py, box.maxX, py, Graphite.line) }
             Graphite.word(
-                String(n), in: NSRect(x: 0, y: py - 11, width: 30, height: 22), font: font, ink: Graphite.small,
+                String(n), in: NSRect(x: 0, y: py - 11, width: 27, height: 22), font: font, ink: Graphite.small,
                 align: .right)
         }
         for i in 0...4 {
@@ -367,16 +401,22 @@ final class Spectrum: Surface {
             if options.grid {
                 line(px, box.minY, px, box.maxY, Graphite.line, true)
                 for n in stride(from: 0, through: top, by: tick) {
-                    line(px - 2.5, y(n), px + 2.5, y(n), Graphite.rule)
-                    line(px, y(n) - 2.5, px, y(n) + 2.5, Graphite.rule)
+                    line(px - 2.5, y(n), px + 2.5, y(n), Graphite.small)
+                    line(px, y(n) - 2.5, px, y(n) + 2.5, Graphite.small)
                 }
             }
             let t = options.hours * (4 - i) * 15
             let time = i == 4 ? "Сейчас" : "−\(t/60)" + (t % 60 == 0 ? "" : ",5") + " ч"
             Graphite.word(
                 time,
-                in: NSRect(x: px - (i == 4 ? 72 : (i == 0 ? 0 : 36)), y: box.maxY + 12, width: 72, height: 22),
+                in: NSRect(x: px - (i == 4 ? 72 : (i == 0 ? 0 : 36)), y: box.maxY + 17, width: 72, height: 22),
                 font: font, ink: Graphite.small, align: i == 4 ? .right : (i == 0 ? .left : .center))
+        }
+        if options.grid {
+            for i in 0...options.hours {
+                let px = box.minX + box.width * CGFloat(i) / CGFloat(options.hours)
+                line(px, box.maxY, px, box.maxY + (i % 12 == 0 ? 8 : 4), Graphite.line)
+            }
         }
         let width = min(10, dx * 0.585)
         for (i, p) in list.enumerated() {
@@ -386,7 +426,7 @@ final class Spectrum: Surface {
         if options.mean {
             let py = y(avg)
             line(box.minX, py, box.maxX, py, Graphite.text.withAlphaComponent(0.85), true)
-            let rect = NSRect(x: box.minX + 4, y: py - 23, width: 64, height: 20)
+            let rect = NSRect(x: box.minX + 2, y: py - 22, width: 54, height: 20)
             Graphite.back.withAlphaComponent(0.92).setFill()
             rect.fill()
             Graphite.word("μ = \(avg)", in: rect, font: font, ink: Graphite.text, align: .center)
@@ -401,12 +441,12 @@ final class Spectrum: Surface {
                 else { continue }
                 peaks.append(px)
                 let ink = Self.colors[list[i].state]
-                line(px, py - 19, px, py - 5, ink)
+                line(px, py - 19, px, py - 5, ink.withAlphaComponent(0.65))
                 ink.setFill()
-                NSBezierPath(ovalIn: NSRect(x: px - 3, y: py - 6, width: 6, height: 6)).fill()
+                NSBezierPath(ovalIn: NSRect(x: px - 2.5, y: py - 6.5, width: 5, height: 5)).fill()
                 Graphite.word(
                     String(list[i].ms),
-                    in: NSRect(x: min(bounds.width - 42, px - 21), y: max(0, py - 41), width: 42, height: 20),
+                    in: NSRect(x: min(bounds.width - 42, px - 21), y: max(0, py - 38), width: 42, height: 20),
                     font: font, ink: ink, align: .center)
             }
         }

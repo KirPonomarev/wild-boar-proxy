@@ -319,9 +319,16 @@ class WorkflowCompanion:
                 raise error
             config = tomllib.loads(config_text)
             if set(config) - {"plugins", "marketplaces", "mcp_servers", "notify",
-                              "model", "model_reasoning_effort", "projects"} or (
+                              "model", "model_reasoning_effort", "projects", "desktop"} or (
                 set(config.get("mcp_servers", {})) != {"node_repl"}
             ):
+                raise error
+            # The signed desktop app persists these presentation choices, even
+            # during an API-only window. Unknown desktop keys remain blocked.
+            ui = config.get("desktop", {})
+            if (not isinstance(ui, dict) or set(ui) - {"conversationDetailMode", "ambient-suggestions-enabled"}
+                    or ui.get("conversationDetailMode", "STEPS_COMMANDS") != "STEPS_COMMANDS"
+                    or type(ui.get("ambient-suggestions-enabled", False)) is not bool):
                 raise error
             if "model" in config and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", config["model"]):
                 raise error

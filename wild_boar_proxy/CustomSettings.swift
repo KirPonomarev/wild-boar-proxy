@@ -446,12 +446,12 @@ final class Settings: Surface, NSTextFieldDelegate {
         activate.isEnabled = ready && profiles.indices.contains(pos) && !profiles[pos].b("selected")
         login.emphasize(app.busy == "enroll" ? "Отменить вход" : "Получить код")
         login.isEnabled = ready || app.busy == "enroll"
-        panel?.sync(ready)
         if app.busyNow {
             status.stringValue = app.busy == "enroll" ? "Ожидаю подтверждение отдельного входа…" :
                 app.busy == "discover" ? "Загружаю список моделей…" : "Проверяю…"
             status.textColor = .secondaryLabelColor
         }
+        panel?.sync(ready)
         needsLayout = true
     }
     @objc func changeSelection() { refresh() }
@@ -487,7 +487,13 @@ final class Settings: Surface, NSTextFieldDelegate {
     }
     func assign(_ position: Int) {
         let target = slots[position]
-        guard use[position].isEnabled, provider.indexOfSelectedItem >= 0, !list.stringValue.clean.isEmpty else { return }
+        guard use[position].isEnabled, provider.indexOfSelectedItem >= 0 else { return }
+        guard !list.stringValue.clean.isEmpty else {
+            status.textColor = .systemRed
+            status.stringValue = "Выберите модель из списка или введите её ID."
+            window?.makeFirstResponder(list)
+            return
+        }
         let alias = target.selected.s("id") == spec.s("id") ? target.alias.stringValue : ""
         target.provider.selectItem(at: provider.indexOfSelectedItem)
         target.enabled.state = .on
@@ -497,9 +503,9 @@ final class Settings: Surface, NSTextFieldDelegate {
         target.workspace.stringValue = workspace.stringValue
         target.setModels(list.objectValues.compactMap { $0 as? String }, discovered: catalogFor == target.endpoint,
                          choice: list.stringValue.clean)
+        show(0)
         status.textColor = .secondaryLabelColor
         status.stringValue = "Проверьте имя и модель, затем сохраните участников."
-        show(0)
         panel?.edit(position)
     }
     func loadModels(slot: Int? = nil) {

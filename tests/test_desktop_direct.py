@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from http.client import HTTPConnection
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -276,6 +277,55 @@ class DirectTests(unittest.TestCase):
         self.addCleanup(overlay.restore)
         overlay.install()
         return overlay
+
+    def test_interrupted_direct_recovery_is_exact_and_never_approves_an_update(self):
+        overlay = self.overlay()
+        base = overlay.base
+        base.enrolled = False
+        actors = [{"alias": "DIP", "model": "deepseek-flash", "transport": "api", "primary": False}]
+        db = direct.profile
+        record = {"version": 3, "workspace": hashlib.sha256(self.workspace.encode()).hexdigest(), "number": 7}
+        proof = db.Inspection(record, "digest", "26.1", "fixture", 8, True, "update", 3, "key")
+        probe = direct.InterruptedDirect.inspect
+        overlay.active = False
+        self.addCleanup(overlay._tmp.cleanup)
+        base._desktop_config = None
+        with patch.object(db, "inspection", return_value=proof) as inspect, patch.object(db, "check_window",
+                                                                                       return_value=True) as idle:
+            with self.assertRaises(CompanionError):
+                probe(base, actors)  # saved model without its former in-memory proof
+            plain = '[mcp_servers.node_repl]\ncommand="fixture"\n'
+            suffix = '\n[desktop]\nconversationDetailMode="STEPS_COMMANDS"\n'
+            before = overlay.compose(plain) + suffix
+            self.path.write_text(before)
+            ticket = probe(base, actors)
+            self.assertEqual(self.path.read_text(), before)
+            self.assertIsNone(base._desktop_config)
+            self.assertNotIn(self.workspace, repr(ticket))
+            idle.return_value = False
+            with self.assertRaises(CompanionError):
+                ticket.restore(base, actors)
+            idle.return_value = True
+            for altered in (before.replace("127.0.0.1", "localhost"), before + "# concurrent edit",
+                            before.replace("enabled = false", "enabled = true"),
+                            before.replace(self.workspace, str(uuid.uuid4()))):
+                self.path.write_text(altered)
+                with self.assertRaises(CompanionError):
+                    ticket.restore(base, actors)
+                self.assertEqual(self.path.read_text(), altered)
+            self.path.write_text(before)
+            with self.assertRaises(CompanionError):
+                ticket.restore(base, [dict(actors[0], alias="other")])
+            inspect.side_effect = [proof, ValueError()]
+            with self.assertRaises(ValueError):
+                ticket.restore(base, actors)
+            self.assertEqual(self.path.read_text(), before)
+            inspect.side_effect = None
+            ticket.restore(base, actors)
+            self.assertEqual(self.path.read_text(), plain + suffix)
+            self.assertTrue(proof.changed)
+            self.assertEqual(record["number"], 7)
+            self.assertTrue(overlay.file.exists())
 
     def test_route_requires_absence_of_openai_account_and_verified_specific_model(self):
         overlay = self.overlay()

@@ -60,7 +60,15 @@ class Surface: NSView {
     }
 }
 final class Click: NSButton {
-    var graphic: GraphiteStyle?
+    var graphic: GraphiteStyle? {
+        didSet {
+            if graphic != nil && usesAccent {
+                usesAccent = false
+                layer?.backgroundColor = nil
+                alphaValue = 1
+            }
+        }
+    }
     var glyph = ""
     override func draw(_ dirtyRect: NSRect) {
         if let style = graphic { paint(style) } else { super.draw(dirtyRect) }

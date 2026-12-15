@@ -55,7 +55,8 @@ final class RoleRow: Surface {
         if let index = ids.firstIndex(of: "free") {
             roleMenu.item(at: index)?.toolTip = "Только ваш запрос или бриф Codex. WBP не добавляет инструкций."
         }
-        roleMenu.selectItem(at: ids.firstIndex(of: actor.b("primary") ? "orchestrator" : "developer") ?? 0)
+        let preferred = actor.s("provider") == "deepseek" && ids.contains("free") ? "free" : "developer"
+        roleMenu.selectItem(at: ids.firstIndex(of: actor.b("primary") ? "orchestrator" : preferred) ?? 0)
         roleMenu.target = self
         roleMenu.action = #selector(select)
         instruction.isHidden = true
@@ -104,15 +105,15 @@ final class RoleRow: Surface {
     }
     override func layout() {
         super.layout()
-        let w = bounds.width, x = round(w * 0.51)
-        let h = min(47, baseHeight - 8), y = baseHeight / 2
-        let tight = w < 414 || baseHeight < 75
-        name.font = .systemFont(ofSize: tight ? 16 : 20, weight: .medium)
-        source.font = .systemFont(ofSize: tight ? 12 : 14)
-        icon.rect(-1,y-16,31,32)
-        arrow.rect(x-37,y-15,33,30)
-        name.rect(36,y-(tight ? 22 : 25),x-71,tight ? 21 : 26)
-        source.rect(36,y+1,x-44,20)
+        let w = bounds.width, x = round(w * 0.55)
+        let h: CGFloat = 32, y = round(baseHeight / 2)
+        name.font = .systemFont(ofSize: 15.5, weight: .semibold)
+        source.font = .systemFont(ofSize: w < 350 ? 11.5 : 12.5)
+        icon.font = Graphite.mono(16)
+        icon.rect(-1,y-11,28,23)
+        arrow.rect(x-37,y-12,31,24)
+        name.rect(27,y-20,x-64,21)
+        source.rect(27,y+2,x-34,18)
         roleMenu.rect(x,y-h/2,w-x,h)
         instruction.rect(1,baseHeight,w-3,31)
     }
@@ -142,6 +143,11 @@ final class BoarPanel: Surface {
     let roster = Surface()
     let info = wrap("", 12)
     let checked = NSImageView()
+    let recheck = Click("Проверить", "start-recheck")
+    let cost = label("", 12, .regular, Graphite.small)
+    private var preview = false
+    private var canRestore: Bool { preview && snapshot.b("canRestore") && !opened }
+    var confirmRestore: (@escaping (Bool) -> Void) -> Void = { $0(false) }
     let preferences = Click("Настройки", "start-settings", symbol: "gearshape", flat: true)
     let start = Click("Открыть Codex", "start-open", primary: true)
     let progress = NSProgressIndicator()
@@ -158,12 +164,22 @@ final class BoarPanel: Surface {
     private var note = ""
     private var noteError = false
     private var checkedAt = ""
+    private var refreshedAt: TimeInterval?
+    var refreshOnActivation: Bool {
+        if opened { return true }
+        guard snapshot.b("official"), !editingInstruction else { return false }
+        // An activation is also the first mouse-down or shortcut. Avoid
+        // disabling the control under the pointer for an identical fresh check.
+        // Every launch still obtains its own independent controller proof.
+        guard let refreshedAt else { return true }
+        return ProcessInfo.processInfo.systemUptime - refreshedAt >= 30
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         appearance = NSAppearance(named: .darkAqua)
         fill(Graphite.back)
-        toggle.style(.plain,"sidebar.right")
+        toggle.style(.plain,"sidebar.right",size:12)
         toggle.bind { [weak self] in self?.togglePlot() }
         compactRefresh.style(.small,"arrow.clockwise")
         compactRefresh.bind { [weak self] in self?.check() }
@@ -175,7 +191,19 @@ final class BoarPanel: Surface {
         profileButton.toolTip = "Профили Codex"
         preferences.style(.plain,"gearshape")
         storage.style(.action,"folder")
-        start.style(.action,"play",size:17)
+        start.style(.action,"play")
+        recheck.style(.recheck,"arrow.right")
+        recheck.bind { [weak self] in self?.review() }
+        confirmRestore = { [weak self] reply in
+            guard let window = self?.window else { reply(false); return }
+            let alert = NSAlert()
+            alert.messageText = "Завершить прошлый сеанс «Только API»?"
+            alert.informativeText = "WBP уберёт свои временные настройки из отдельного профиля и заново проверит его. Вход и история сохранятся. Codex останется закрытым."
+            alert.addButton(withTitle: "Восстановить")
+            alert.addButton(withTitle: "Отмена")
+            alert.beginSheetModal(for: window) { reply($0 == .alertFirstButtonReturn) }
+        }
+        cost.alignment = .right
         profile.identify("start-profile")
         mode.identify("start-mode")
         mode.setAccessibilityLabel("Режим работы")
@@ -194,8 +222,6 @@ final class BoarPanel: Surface {
         progress.style = .spinning
         progress.controlSize = .small
         progress.isDisplayedWhenStopped = false
-        checked.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)
-        checked.contentTintColor = accent
         checked.setAccessibilityElement(false)
         refresh.bind { [weak self] in self?.check() }
         storage.bind { [weak self] in self?.confirmStorage() }
@@ -205,7 +231,8 @@ final class BoarPanel: Surface {
         preferences.toolTip = "Профили и провайдеры WBP (⌘,)"
         start.toolTip = "Открыть отдельное окно (⌘O)"
         add(brand, profileCaption, profileButton, modeCaption, actorCaption, roleCaption, mode,
-            list, accessCaption, storage, info, progress, preferences, start, monitor, toggle, compactRefresh)
+            list, accessCaption, storage, info, progress, preferences, start, monitor, toggle, compactRefresh,
+            recheck, checked, cost)
         update()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -254,7 +281,7 @@ final class BoarPanel: Surface {
     }
     func update() {
         let idle = waiting.isEmpty
-        let canEdit = idle && valid && !opened
+        let canEdit = idle && (valid || preview) && !opened
         let visible = activeRows
         mode.isEnabled = canEdit
         for row in rows {
@@ -273,16 +300,17 @@ final class BoarPanel: Surface {
         compactRefresh.isEnabled = idle
         storage.isHidden = !offerFolder || valid || opened
         storage.isEnabled = idle && !storage.isHidden
-        preferences.isEnabled = idle && valid && (!opened || !snapshot.b("official"))
-        start.isEnabled = idle && (verifyingUpdate || ((opened || ready) && officialState != "blocked"))
+        preferences.isEnabled = idle && (valid || preview) && (!opened || !snapshot.b("official"))
+        start.isEnabled = idle && (verifyingUpdate || ((opened || ready) && officialState != "blocked"
+            && (valid || snapshot.s("helperMode") == "settings")))
         profileButton.isEnabled = preferences.isEnabled
-        profileButton.title = valid ? profile.stringValue + "  ›" :
+        profileButton.title = valid || (preview && !snapshot.s("profile").isEmpty) ? profile.stringValue :
             (!idle ? "Проверка…" : "Не подтверждён")
         profileButton.toolTip = valid ? "Профили Codex" : profile.stringValue
         profileButton.setAccessibilityLabel("Профили Codex, " + profile.stringValue)
         let official = snapshot.b("official")
         let destination: String
-        if !valid { destination = "Codex Custom" }
+        if !valid && !preview { destination = "Codex Custom" }
         else if !official { destination = "Codex Custom" }
         else if opened && snapshot.s("helperMode") == "settings" { destination = "настройки" }
         else if standaloneAgents { destination = "окно агентов" }
@@ -293,17 +321,27 @@ final class BoarPanel: Surface {
         start.emphasize(verifyingUpdate ? verificationTitle : (opened ? "Перейти в " : "Открыть ") + destination)
         start.toolTip = verifyingUpdate ? "\(verificationTitle) без открытия окна (⌘O)" :
             (opened ? "Вернуться в своё окно (⌘O)" : "Открыть отдельное окно (⌘O)")
+        cost.stringValue = selectedMode != "chatgpt_only" && visible.contains { $0.actor.s("transport") == "api" }
+            ? "Запросы к API платные" : ""
+        recheck.isEnabled = idle && !opened
+        recheck.title = canRestore ? "Восстановить" : "Проверить"
+        recheck.setAccessibilityLabel(recheck.title)
+        recheck.toolTip = canRestore ? "Проверить и убрать только временные настройки WBP" : "Повторить проверку"
         info.textColor = .secondaryLabelColor
-        checked.isHidden = true
+        var detail: String?
         if !idle {
             info.stringValue = waiting == "folder" ? "Ожидаю подтверждения папки WBP…" :
                 waiting == "status" ? "Проверяю настройки…" :
                 waiting == "verify_update" ? "Сверяю подпись, профиль и доступные модели…" :
+                waiting == "restore_profile" ? "Проверяю временные настройки…" :
                 waiting == "settings" ? "Открываю настройки…" : "Проверяю профиль…"
             progress.startAnimation(nil)
         } else {
             progress.stopAnimation(nil)
-            if !note.isEmpty {
+            if preview && !opened {
+                info.stringValue = canRestore ? "Сеанс API не завершён" : "Профиль не подтверждён"
+                info.textColor = .systemRed
+            } else if !note.isEmpty {
                 info.stringValue = note
                 if noteError { info.textColor = .systemRed }
             } else if verifyingUpdate && storageCheck {
@@ -336,7 +374,6 @@ final class BoarPanel: Surface {
                     ? "Проверьте подключения в настройках или выберите «Только Codex»."
                     : "Проверьте профиль и участников в настройках."
             } else {
-                checked.isHidden = false
                 let hint: String
                 if directAPI {
                     hint = "Codex · Только API · Платно"
@@ -350,17 +387,24 @@ final class BoarPanel: Surface {
                 let check = "Проверено в \(checkedAt) · \(hint)"
                 if directAPI {
                     info.stringValue = check + "\nТекст в новом чате получит выбранная API-модель."
+                } else if official && selectedMode != "api_only" {
+                    info.stringValue = "Отдельный профиль готов к запуску"
+                    detail = check + "\nВ активном окне ищите «WBP» в строке меню."
                 } else {
-                    info.stringValue = official && selectedMode != "api_only"
-                        ? check + "\nВ активном окне ищите «WBP» в строке меню." : check
+                    info.stringValue = check
                 }
             }
         }
-        info.toolTip = info.stringValue
+        info.toolTip = preview && idle && !opened ? snapshot.s("reason") : (detail ?? info.stringValue)
+        let warning = info.textColor == .systemRed
+        checked.isHidden = !idle || (!warning && !ready)
+        checked.image = NSImage(systemSymbolName: warning ? "exclamationmark.circle" : "checkmark.circle",
+                                accessibilityDescription: nil)
+        checked.contentTintColor = warning ? Graphite.alert : Graphite.text
         if info.textColor == .systemRed { info.textColor = Graphite.alert }
         else { info.textColor = Graphite.small }
         monitor.state.stringValue = !idle ? "●  Проверка…" :
-            (noteError || officialState == "blocked") ? "●  Не готов" :
+            (warning || officialState == "blocked") ? "●  Не готов" :
             verifyingUpdate ? "●  Обновление" :
             opened ? "●  Открыто" : ready ? "●  Готов" : "●  Не готов"
         monitor.state.textColor = info.textColor == Graphite.alert ? Graphite.alert : Graphite.text
@@ -393,6 +437,14 @@ final class BoarPanel: Surface {
         deliver(packet)
     }
     func check() { send(["action": "status"]) }
+    private func review() {
+        guard recheck.isEnabled && !recheck.isHidden else { return }
+        guard canRestore else { check(); return }
+        confirmRestore { [weak self] confirmed in
+            guard let self, confirmed, self.waiting.isEmpty, self.canRestore else { return }
+            self.send(["action": "restore_profile"])
+        }
+    }
     func explainWait(_ stage: String = "") {
         guard waiting == "status", !opened else { return }
         if !stage.isEmpty { bootPhase = stage }
@@ -420,6 +472,7 @@ final class BoarPanel: Surface {
         guard !compact else { return }
         full.toggle()
         toggle.title = full ? "Вернуться к пульту" : "Свернуть график"
+        toggle.setAccessibilityLabel(toggle.title)
         needsLayout = true
     }
     func togglePlot() {
@@ -438,7 +491,7 @@ final class BoarPanel: Surface {
         sheet.informativeText = [
             "Профиль    " + name, "Подключение API    " + api,
             valid ? "Последняя проверка    " + checkedAt : "",
-            info.stringValue,
+            info.toolTip ?? info.stringValue,
             "На графике показан пример. Время ответа и ошибки реальных запросов пока не измеряются."
         ].filter { !$0.isEmpty }.joined(separator: "\n\n")
         sheet.addButton(withTitle:"Готово")
@@ -487,13 +540,25 @@ final class BoarPanel: Surface {
         rows = []
         snapshot = [:]
         valid = false
+        preview = false
+        refreshedAt = nil
     }
     func receive(_ result: Packet) {
         let request = waiting
         waiting = ""
+        if request == "restore_profile" && result.b("restored") && result.s("status") == "ok" {
+            check()
+            return
+        }
         guard result.s("status") == "ok" else {
             let code = result.s("machine_error_code")
             offerFolder = request == "status" && !opened && code == "WBP_LAUNCHER_OFFLINE" && result.b("offerFolder")
+            if request == "status", code == "WBP_LAUNCHER_PROFILE", result.p("preview").b("official") {
+                var publicTeam = result.p("preview")
+                publicTeam["reason"] = result.s("human_message")
+                applyTeam(publicTeam, request: request, restricted: true)
+                return
+            }
             if request == "verify_update" {
                 // The controller consumed the previous approval attempt.
                 // Keep drafts only until a fresh status checks the revision.
@@ -501,7 +566,7 @@ final class BoarPanel: Surface {
                 profile.stringValue = "Обновите статус"
             }
             if code == "WBP_LAUNCHER_OFFLINE" || code == "WBP_CONTROLLER_BUSY" { opened = false }
-            if request == "status" || code == "WBP_CUSTOM_LAUNCH_CHANGED" || code == "WBP_LAUNCHER_PROFILE"
+            if request == "status" || request == "restore_profile" || code == "WBP_CUSTOM_LAUNCH_CHANGED" || code == "WBP_LAUNCHER_PROFILE"
                 || code == "WBP_LAUNCHER_OFFLINE" || code == "WBP_CONTROLLER_BUSY" {
                 reset()
                 profile.stringValue = "Профиль не подтверждён"
@@ -525,15 +590,22 @@ final class BoarPanel: Surface {
             show(opened ? "" : "Проверьте статус окна.", error: !opened)
             return
         }
+        applyTeam(result, request: request, restricted: false)
+    }
+
+    private func applyTeam(_ result: Packet, request: String, restricted: Bool) {
         let actors = result.rows("actors"), roles = result.rows("roles")
-        guard !result.s("revision").isEmpty, !result.s("profile").isEmpty, !roles.isEmpty,
+        guard restricted || (!result.s("revision").isEmpty && !result.s("profile").isEmpty), !roles.isEmpty,
               actors.count <= 4, Set(actors.map { $0.s("alias") }).count == actors.count else {
             reset()
             profile.stringValue = "Профиль не подтверждён"
             show("Проверьте настройки участников.", error: true)
             return
         }
-        let changed = !snapshot.isEmpty && snapshot.s("revision") != result.s("revision")
+        let changed = !snapshot.isEmpty && (snapshot.s("revision") != result.s("revision")
+            || (restricted && (snapshot.s("profile") != result.s("profile")
+                || !NSArray(array: snapshot.rows("actors")).isEqual(to: actors)
+                || !NSArray(array: snapshot.rows("roles")).isEqual(to: roles))))
         if changed || rows.isEmpty {
             reset()
             for (i, actor) in actors.enumerated() {
@@ -553,13 +625,16 @@ final class BoarPanel: Surface {
             plotChoice = bits
         }
         if !opened { awaitingPreferences = false }
-        valid = true
+        valid = !restricted
+        preview = restricted
+        refreshedAt = ProcessInfo.processInfo.systemUptime
         let clock = DateFormatter()
         clock.dateFormat = "HH:mm:ss"
         checkedAt = clock.string(from: Date())
         let name = result.s("profile"), plan = result.s("plan")
         profile.stringValue = plan.isEmpty || name.lowercased().hasSuffix(" " + plan.lowercased())
             ? name : "\(name) · \(plan.capitalized)"
+        if name.isEmpty { profile.stringValue = "Профиль не подтверждён" }
         profile.toolTip = profile.stringValue
         let anyCLI = actors.contains { $0.s("transport") == "cli" }
         mode.setLabel(anyCLI && !result.b("official") ? "Codex + агенты" : "Codex + API", forSegment: 0)
@@ -574,68 +649,74 @@ final class BoarPanel: Surface {
     override func layout() {
         super.layout()
         let w = bounds.width, h = bounds.height
-        let side = round(w*0.04), col = compact ? w-side*2 : round(w*0.341)
-        let top = round(h*0.118), section = round(h*0.28)
-        let x = full ? side : round(w*0.45)
+        let side = compact ? 28 : round(w * 40 / 1180)
+        let col = compact ? w - side * 2 : max(330, round(w * 380 / 1180))
+        let top = round(h * 58 / 620), section = round(h * 149 / 620)
+        let x = full ? side : max(side + col + 34, round(w * 484 / 1180))
         for v in [brand,profileCaption,profileButton,modeCaption,mode,
-                  info,preferences,start] as [NSView] { v.isHidden = full }
+                  info,preferences,start,cost] as [NSView] { v.isHidden = full }
         let empty = !valid && rows.isEmpty
         accessCaption.isHidden = full || !empty
         for v in [actorCaption,roleCaption,list] as [NSView] { v.isHidden = full || empty }
         storage.isHidden = full || !offerFolder || valid || opened
         progress.isHidden = full || waiting.isEmpty
+        recheck.isHidden = full || empty || opened || !waiting.isEmpty || (!preview && officialState != "blocked")
+        checked.isHidden = full || empty || !waiting.isEmpty || (info.textColor != Graphite.alert && !ready)
         monitor.isHidden = compact
         compactRefresh.isHidden = !compact
-        compactRefresh.rect(side,9,112,32)
-        toggle.rect(w-side-164,8,172,32)
+        compactRefresh.rect(max(86,side),6,106,28)
+        toggle.rect(w-side-126,4,132,32)
         monitor.position(x, w-side-x, h, top, section, full)
         if full { return }
-        let pw = min(179,col*0.43)
-        let logoSize = min(192,col-pw-26)
-        brand.rect(side,top+33-logoSize*0.224,logoSize,logoSize*0.448)
-        profileCaption.rect(side+col-pw-2,top,pw,19)
-        profileButton.rect(side+col-pw,top+26,pw,41)
-        profileButton.font = .systemFont(ofSize:col < 410 ? 12 : 14)
-        modeCaption.rect(side-2,section,col,19)
-        mode.rect(side,section+32,col,min(51,h*0.065))
-        let header = round(h*0.431)
-        actorCaption.rect(side-2,header,155,20)
-        roleCaption.rect(side+round(col*0.51)-2,header,130,20)
-        let buttonY = round(h*0.814)
-        list.rect(side,header+28,col,buttonY-header-51)
-        storage.rect(side+(col-263)/2,list.frame.midY-21,263,42)
+        let pw = min(180, round(col*0.45)), roleX = round(col*0.55)
+        let logoSize = min(162,col-pw-17)
+        brand.rect(side,top+28-logoSize*0.213,logoSize,logoSize*0.426)
+        profileCaption.rect(side+col-pw-2,top,pw,18)
+        profileButton.rect(side+col-pw,top+23,pw,32)
+        profileButton.font = .systemFont(ofSize:col < 350 ? 12 : 13)
+        modeCaption.rect(side-2,section,col,18)
+        mode.rect(side,section+24,col,32)
+        let header = round(h * 245.5 / 620)
+        actorCaption.rect(side-2,header-8,155,18)
+        roleCaption.rect(side+roleX-2,header-8,130,18)
+        let buttonY = h-110, statusY = buttonY-36
+        list.rect(side,header+22,col,max(1,statusY-28-header-22))
         let active = activeRows
         let room = list.contentSize.height
         let count = max(1,active.count)
-        let normal = max(46,min(110,(room-CGFloat(active.filter { $0.custom }.count)*40)/CGFloat(count)))
+        let normal = max(46,min(78,(room-CGFloat(active.filter { $0.custom }.count)*40)/CGFloat(count)))
         for row in active { row.baseHeight = normal }
         let height = active.reduce(CGFloat.zero) { $0 + $1.rowHeight }
         roster.rect(0,0,list.contentSize.width,max(room,height))
-        var y: CGFloat = max(0,(room-height)/2)
+        var y: CGFloat = max(0,(room-height)/2 - (active.count == 2 ? 11 : 0))
         for row in active {
             row.rect(0,y,roster.bounds.width,row.rowHeight)
             y += row.rowHeight
         }
-        start.rect(side,buttonY,col,min(59,h*0.076))
-        preferences.rect(side-3,h-61,107,36)
-        // Keep a failed check visible where the roster would otherwise be empty.
-        // Never show cached participants while their profile is unconfirmed.
+        start.rect(side,buttonY,col,38)
+        preferences.rect(side-4,h-53,100,32)
+        cost.rect(side+102,h-46,col-102,20)
+        info.alignment = .left
         if empty {
-            accessCaption.rect(side-2,header,col,20)
+            accessCaption.rect(side-2,header-8,col,20)
             let shift: CGFloat = waiting.isEmpty ? 0 : 25
-            progress.rect(side,header+36,16,16)
-            info.alignment = .left
-            info.font = .systemFont(ofSize: col < 420 ? 13 : 14)
+            progress.rect(side,header+30,16,16)
+            info.font = .systemFont(ofSize: 13)
             info.maximumNumberOfLines = 5
-            info.rect(side-2+shift,header+33,col-shift,min(100,buttonY-header-110))
-            storage.rect(side,buttonY-78,min(col,263),42)
+            info.rect(side-2+shift,header+28,col-shift,min(100,buttonY-header-92))
+            storage.rect(side,buttonY-58,min(col,242),34)
             return
         }
-        progress.rect(side+112,h-51,16,16)
-        let offset: CGFloat = waiting.isEmpty ? 110 : 134
-        info.alignment = .right
-        info.font = .systemFont(ofSize: col < 420 ? 11 : 12)
+        progress.rect(side,statusY-8,16,16)
+        checked.rect(side,statusY-7,14,14)
+        let buttonWidth: CGFloat = canRestore ? 127 : 109
+        recheck.rect(side+col-buttonWidth,statusY-14,buttonWidth,28)
+        let shift: CGFloat = checked.isHidden && progress.isHidden ? 0 : 22
+        let available = col-shift-(recheck.isHidden ? 0 : buttonWidth+8)
+        info.font = .systemFont(ofSize: (available >= 185 && (!recheck.isHidden || (ready && !opened && !directAPI))) ? 12.5 : 11.5)
         info.maximumNumberOfLines = 3
-        info.rect(side+offset,h-61,col-offset,55)
+        let box = NSSize(width: available,height: 48)
+        let lines = min(46,ceil(info.cell?.cellSize(forBounds: NSRect(origin:.zero,size:box)).height ?? 18))
+        info.rect(side+shift-2,round(statusY-lines/2),available,lines)
     }
 }

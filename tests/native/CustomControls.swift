@@ -775,9 +775,16 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         app.display(v)
         let panel = v.panel!
         check(v.index == 2 && panel.plot.options == GraphOptions(15))
-        for width in [976,1400] {
-            app.window.setContentSize(NSSize(width:width,height:width == 976 ? 628 : 790))
+        for size in [NSSize(width:976,height:560), NSSize(width:1180,height:620), NSSize(width:1400,height:790)] {
+            app.window.setContentSize(size)
+            click(v.links[2])
+            check(panel.brand.frame.height == 69 && v.chosen.frame.height == 32)
+            check(v.login.frame.height == 38 && v.loginName.frame.height == 32)
+            reachable(v.login,line:#line)
+            reachable(v.chosen,line:#line)
+            reachable(v.back,line:#line)
             click(v.links[0])
+            check(panel.add.frame.height == 38 && panel.lookup.frame.height == 32)
             check(panel.match.stringValue.contains("DIP"))
             panel.lookup.stringValue = "@Нет"
             panel.checkName()
@@ -790,6 +797,8 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
             click(panel.actions[1])
             check(panel.editing == 0)
             reachable(v.slots[0].model,line:#line)
+            reachable(v.slots[0].thinking,line:#line)
+            reachable(v.apply,line:#line)
             click(panel.cancel)
             click(panel.add)
             check(panel.editing == 1 && v.slots[1].active)
@@ -801,10 +810,30 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
             if app.busyNow { expect("discover"); finish(["status":"blocked"]) }
             reachable(v.region,line:#line)
             reachable(v.secret,line:#line)
-            for button in v.use { reachable(button,line:#line) }
+            reachable(v.saveKey,line:#line)
+            reachable(v.discover,line:#line)
+            for button in v.use {
+                reachable(button,line:#line)
+                check(button.frame.height == 32 && button.frame.maxY <= v.right.bounds.height)
+            }
+            v.list.stringValue = " "
+            click(v.use[0])
+            check(v.index == 1 && v.status.stringValue.contains("модель") && ControlFixture.packets.isEmpty)
+            v.list.stringValue = "example"
+            click(v.use[0])
+            check(panel.editing == 0 && v.slots[0].model.stringValue == "example")
+            check(v.status.stringValue.contains("сохраните"))
+            click(panel.cancel)
             click(panel.graphLink)
             check(v.index == 3 && !panel.graph.isHidden)
             reachable(panel.period,line:#line)
+            check(panel.period.frame.size == NSSize(width:196,height:32))
+            for position in 0..<4 {
+                panel.period.selectedSegment = position
+                check(panel.period.sendAction(panel.period.action!, to: panel.period.target))
+                check(panel.plot.options.period == position && ControlFixture.packets.count == 1)
+                check(ControlFixture.packets.removeFirst().n("graph") == panel.plot.options.bits)
+            }
             for toggle in panel.switches {
                 reachable(toggle,line:#line)
                 toggle.performClick(nil)
@@ -813,6 +842,22 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
             click(panel.defaults)
             check(ControlFixture.packets.removeFirst().n("graph") == 31)
         }
+        app.window.setContentSize(NSSize(width:976,height:560))
+        click(v.links[0])
+        ControlFixture.accept = true
+        click(v.restore)
+        expect("resetSlots")
+        finish(initial.p("settings"))
+        check(panel.add.isHidden)
+        for i in 1...3 {
+            check(panel.ids[i - 1].frame.maxY < panel.names[i].frame.minY)
+            click(panel.actions[i])
+            check(panel.editing == i - 1)
+            click(panel.cancel)
+        }
+        check(panel.ids.last!.frame.maxY < panel.findLabel.frame.minY)
+        reachable(panel.lookup,line:#line)
+        reachable(v.restore,line:#line)
     }
 
     func configurationControls() {

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 from typing import BinaryIO
 
 from .actor_registry import desktop_registry
@@ -20,6 +21,8 @@ from .workflow_companion import CompanionError, _blocked
 
 # Four instructions of up to 4096 characters plus JSON escaping and metadata.
 MAX_FRAME = 128 * 1024
+_CHECK_ERRORS = (ValueError, KeyError, TypeError, OSError, CompanionError, AttributeError,
+                 subprocess.SubprocessError, RuntimeError, EOFError)
 _MODES = ("chatgpt_plus_api", "chatgpt_only", "api_only")
 _CHANGED = "Обновите статус. Профиль или команда изменились. Проверьте роли перед запуском."
 
@@ -46,6 +49,7 @@ class Launcher:
         self.client = client
         self.official = official
         self.presented = ""
+        self.recovery = None
 
     def _helper(self, result: dict | None = None) -> dict:
         # A status may label an existing window. Only a successful private
@@ -60,12 +64,19 @@ class Launcher:
                 info["helperPid"] = pid
         return info
 
-    def _snapshot(self) -> dict:
+    def _snapshot(self, *, preview=False) -> dict:
         binding, registry, connections, revision = self.client._launch_snapshot()
         selected, engine = Profiles(self.client.companion).capture()
         if binding != selected:
             raise CompanionError("WBP_CUSTOM_LAUNCH_CHANGED", _CHANGED)
-        engine._verify_profile()
+        blocked = False
+        try:
+            engine._verify_profile()
+        except CompanionError as error:
+            if (not preview or self.official is None or self.official.opened
+                    or error.code != "WBP_COMPANION_PROFILE_UNAVAILABLE"):
+                raise
+            blocked = True
         actors = chat_actors(registry)
         routes = {route["alias"]: route for route in connections}
         external = [a for a in actors if not a["primary"]]
@@ -88,28 +99,57 @@ class Launcher:
                 route = routes[actor["alias"]]
                 item.update(model=route["model"], transport=route["transport"], ready=route["ready"] is True)
             team.append(item)
-        desktop = self.official.status() if self.official is not None and self.client.process is None else {}
         roles = API_ROLES if self.official is not None and desktop_supported else ROLES
-        return {
-            "status": "ok", "machine_error_code": "OK", "revision": revision,
-            "profile": binding.label, "plan": binding.plan, "actors": team,
+        public = {
+            "actors": team,
             "opened": self.client.process is not None or bool(self.official and self.official.opened),
             "official": self.official is not None, "apiReady": api_ready,
             "desktopTeamSupported": desktop_supported,
             "primaryReady": sum(a["primary"] for a in actors) == 1,
             "roles": [{"id": role, "title": titles[0]} for role, titles in roles.items()],
             **({"graph": self.client.graph_options} if type(getattr(self.client, "graph_options", None)) is int else {}),
-            **desktop, **self._helper(),
+            **self._helper(),
         }
+        if blocked:
+            # Fresh, public, editable selections only. No launch revision, no
+            # identity claim and no fallback to another desktop or API window.
+            from .desktop_direct import InterruptedDirect
+            if (self.client.process is None and engine is self.client.companion
+                    and desktop_supported and not self.official.problem):
+                try:
+                    pending = InterruptedDirect.inspect(engine, team)
+                except _CHECK_ERRORS:
+                    pass
+                else:
+                    self.recovery = revision, pending, team
+                    public.update(canRestore=True, profile=binding.label)
+            public.update(primaryReady=False, apiReady=False)
+            message = ("Остались временные настройки WBP после режима «Только API»."
+                       if self.recovery else "Отдельный профиль недоступен. Закройте окно Custom и повторите проверку.")
+            return {**_blocked("WBP_LAUNCHER_PROFILE", message), "preview": public}
+        desktop = self.official.status() if self.official is not None and self.client.process is None else {}
+        return {"status": "ok", "machine_error_code": "OK", "revision": revision,
+                "profile": binding.label, "plan": binding.plan, **public, **desktop}
 
     def handle(self, request: object) -> dict:
         if self.client.state.live_dispatch_authorized is not True:
             return _blocked("WBP_LAUNCHER_DISABLED", "Локальный запуск не настроен.")
         try:
+            recovery, self.recovery = self.recovery, None
+            if request == {"action": "restore_profile"}:
+                self.presented = ""
+                if (recovery is None or self.official is None or self.official.opened
+                        or self.official.problem or self.client.process is not None
+                        or self.client._launch_snapshot()[3] != recovery[0]):
+                    return _blocked("WBP_CUSTOM_LAUNCH_CHANGED", _CHANGED)
+                recovery[1].restore(self.client.companion, recovery[2])
+                # Consume the single-use offer. Only a separate status check
+                # can issue a fresh revision or expose the update action.
+                return {"status": "ok", "machine_error_code": "OK", "restored": True}
             if request == {"action": "status"}:
                 self.presented = ""
-                snapshot = self._snapshot()
-                self.presented = snapshot["revision"]
+                snapshot = self._snapshot(preview=True)
+                self.presented = snapshot.get("revision", "")
                 return snapshot
             if (isinstance(request, dict) and request.keys() == {"action", "revision", "version"}
                     and request["action"] == "verify_update" and self.official is not None):
@@ -187,7 +227,7 @@ class Launcher:
             if result.get("status") == "blocked" and code:
                 return _blocked(code, result["human_message"])
             return _blocked("WBP_CUSTOM_LAUNCH", "Окно Codex Custom не подтвердило запуск.")
-        except (ValueError, KeyError, TypeError, OSError, CompanionError) as error:
+        except _CHECK_ERRORS as error:
             self.presented = ""
             if isinstance(error, CompanionError) and error.code == "WBP_COMPANION_PROFILE_UNAVAILABLE":
                 return _blocked("WBP_LAUNCHER_PROFILE",

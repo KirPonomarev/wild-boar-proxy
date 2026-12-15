@@ -39,9 +39,13 @@ def models(team: DesktopTeam) -> dict[str, dict]:
     """Distinct picker entries even when two named actors use one model."""
     if not team.direct or not team.targets:
         raise ValueError
-    counts = Counter(row["model"] for row in team.descriptions)
+    return picker_entries(team.descriptions)
+
+
+def picker_entries(descriptions: list[dict]) -> dict[str, dict]:
+    counts = Counter(row["model"] for row in descriptions)
     result = {}
-    for i, row in enumerate(team.descriptions, 1):
+    for i, row in enumerate(descriptions, 1):
         model = row["model"]
         if not _valid_model(model):
             raise ValueError
