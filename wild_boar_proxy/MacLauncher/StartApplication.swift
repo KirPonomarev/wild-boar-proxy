@@ -380,6 +380,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         let bar = NSMenu(), app = NSMenu(), actions = NSMenu(title: "Файл"), edit = NSMenu(title: "Правка")
         bar.addItem(withTitle: "Wild Boar Proxy", action: nil, keyEquivalent: "").submenu = app
         app.addItem(withTitle: "Настройки…", action: #selector(settings), keyEquivalent: ",").target = self
+        app.addItem(withTitle: "Обновления WBP…", action: #selector(updates), keyEquivalent: "").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Скрыть Wild Boar Proxy", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Завершить Wild Boar Proxy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -573,6 +574,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
     @objc func open() { area.launch() }
     @objc func workspace() { area.openWorkspace() }
     @objc func settings() { area.settings() }
+    @objc func updates() { WBPUpdates.show(in: window) }
     @objc func refresh() { area.check() }
     func front() {
         if window.isMiniaturized { window.deminiaturize(nil) }

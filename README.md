@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.15**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.16**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.15 · Graphite Compact for macOS.** Keep an existing approved
+**0.9.16 · Graphite Compact for macOS.** Keep an existing approved
 deployment on its original separate profile. On a clean test Mac the new
 native setup flow can provision separate personal profiles. The official
 client supplies its interface, model selector, reasoning controls, project
@@ -748,6 +748,49 @@ over a new edit. The model has no direct shell or project write access.
 on synthetic files, including conflicting providers, malformed TOML,
 concurrent edits and link substitution. This is an offline rehearsal only.
 It grants no access to the regular account or permission to launch it.
+
+### Manual WBP updates on Apple Silicon
+
+Use **Wild Boar Proxy → Обновления WBP…**. The stable channel points
+to the [latest release](https://github.com/KirPonomarev/wild-boar-proxy/releases/latest).
+For a test build, open [all releases](https://github.com/KirPonomarev/wild-boar-proxy/releases)
+and choose a pre-release marked `beta`. The app contacts no update service
+in the background. An empty release list means there is no public build there.
+
+1. Download the `arm64` DMG for your channel. Keep its original name.
+   Choose **Сверить DMG…** and select that file. Check the version and
+   copy the SHA-256 from the trusted release description or its checksum file.
+2. WBP compares the bytes locally. This checks file integrity. Confirm the
+   repository and release yourself. The version and channel in the dialog
+   come from the filename. WBP never mounts the download or installs it.
+   Cancel at any point to keep the current installation unchanged.
+3. For an approved build, let requests finish, save drafts and close Custom
+   and WBP. Keep the previous compatible image. Drag the app to Applications.
+   The bundle has a local ad hoc signature and no Apple notarization. See
+   [Apple’s guidance](https://support.apple.com/ru-ru/102445) for a trusted
+   first launch. Stop on a damage or malware warning or a failed checksum.
+4. To roll back, close both windows and restore the previous compatible app.
+   Check its settings and profile compatibility first. The update dialog adds
+   no persistent settings. Returning to 0.9.15 removes the dialog.
+   The official Codex client has its own update process.
+
+The internal candidate still needs a separate Mac test. Keep your only
+working installation intact. To prepare three review files from a clean
+commit on Apple Silicon, use Python 3.14 with zstd, the archive pinned
+below and a new directory outside the checkout.
+
+```bash
+python3 -I -B tools/build_macos_dmg.py \
+  --expected-commit "$(git rev-parse HEAD)" --channel beta \
+  --archive "$WBP_TEST_CPYTHON_ARCHIVE" --output "$HOME/WBP-candidate"
+(cd "$HOME/WBP-candidate" && shasum -a 256 -c ./*.dmg.sha256)
+```
+
+The [manual workflow](.github/workflows/macos-dmg.yml) prepares a DMG,
+its checksum and a JSON record of the source commit and component hashes.
+It has read-only access to the code and no release step. The image includes
+the AGPL license, third-party notices and installation instructions.
+Keep technical manifests and local deployment files private.
 
 ### Building and restoring a local version
 
