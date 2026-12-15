@@ -210,6 +210,73 @@ def proven_prompt_result(payload: dict[str, object], text: str = "CODEX_OK") -> 
 
 
 class CodexCustomSessionManagerTests(unittest.TestCase):
+    def test_private_names_and_ids_cannot_poison_session_or_response(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            manager = CodexCustomSessionManager(root)
+            marker = "sk-synthetic0000"
+            for field in ("actor_registry_slot_id", "actor_registry_binding_id", "actor_registry_assignment_id",
+                          "primary_model_id", "coding_agent_model_id"):
+                with self.subTest(field=field):
+                    packet = manager.create_packet(
+                        {"primary_model_id": "gpt-5.5", "actor_registry_slot_id": "agent_1", field: marker},
+                        commands(), operator_status(), api_snapshot=api_snapshot(marker),
+                    )
+                    self.assertEqual(packet["status"], "rejected")
+                    self.assertNotIn(marker, str(packet))
+                    self.assertEqual(list(root.iterdir()), [])
+            created = manager.create_packet(
+                {"primary_model_id": "gpt-5.5", "coding_agent_model_id": "wbp-web-primary-openrouter"},
+                commands(), operator_status(), api_snapshot=api_snapshot(),
+            )
+            sid = created["session"]["session_id"]
+            manager.agent_alias_binding_packet(sid, {"primary_alias": "Маяк", "coding_alias": "Desk-Assistant"})
+            old = manager.get_packet(sid)["session"]
+            before = {p: p.read_bytes() for p in (root / sid).iterdir() if p.is_file()}
+            provider_keys = [prefix + "SYNTHETIC_0123456789" for prefix in ("gsk_", "vck_", "AIza")]
+            for field in ("primary_alias", "coding_alias", "agent_1_alias", "agent_2_alias"):
+                for value in (marker, "Bearer SYNTHETIC_0123", "ｓｋ-synthetic0000", " " * 26 + marker, *provider_keys):
+                    with self.subTest(field=field):
+                        answer = manager.agent_alias_binding_packet(sid, {field: value})
+                        self.assertEqual(answer["status"], "rejected")
+                        self.assertNotIn("synthetic", str(answer).lower())
+                        self.assertEqual(manager.get_packet(sid)["session"], old)
+                        self.assertEqual({p: p.read_bytes() for p in before}, before)
+            loaded = CodexCustomSessionManager(root).get_packet(sid)["session"]
+            self.assertEqual(loaded["agent_alias_binding"]["labels"], old["agent_alias_binding"]["labels"])
+
+    def test_legacy_private_names_prevent_migration_and_transcript_exposure(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            sid = "ccs-legacynames"
+            folder = root / sid
+            folder.mkdir()
+            path = folder / "session.json"
+            for raw in ("sk-synthetic0000", "gsk_" + "SYNTHETIC_0123456789"):
+                session = {"session_id": sid, "model_id": "gpt-5.5", "model_server_issued": True, "status": "ready",
+                           "agent_alias_binding": {"labels": {"primary_alias": raw}}}
+                original = json.dumps({"session": session, "ledger": [{"event":"created"}]}).encode()
+                path.write_bytes(original)
+                manager = CodexCustomSessionManager(root)
+                self.assertNotEqual(manager.get_packet(sid)["status"], "ok")
+                self.assertNotIn(raw, str(manager.transcript_packet(sid)))
+                self.assertEqual(path.read_bytes(), original)
+                self.assertEqual(list(folder.iterdir()), [path])
+
+    def test_private_provider_names_cannot_enter_session_from_catalogue(self) -> None:
+        for field in ("provider", "display_name"):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as temp_dir:
+                root = Path(temp_dir)
+                snapshot = api_snapshot()
+                snapshot["routes"][0][field] = "sk-synthetic0000"
+                packet = CodexCustomSessionManager(root).create_packet(
+                    {"primary_model_id": "gpt-5.5", "coding_agent_model_id": "wbp-web-primary-openrouter"},
+                    commands(), operator_status(), api_snapshot=snapshot,
+                )
+                self.assertEqual(packet["status"], "rejected")
+                self.assertNotIn("sk-synthetic0000", str(packet))
+                self.assertEqual(list(root.iterdir()), [])
+
     def test_create_session_binds_server_model_and_selection_without_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             manager = CodexCustomSessionManager(Path(temp_dir))

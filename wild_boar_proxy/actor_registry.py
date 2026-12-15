@@ -29,6 +29,7 @@ from .custom_agent_bindings import (
     PRIMARY_CHATGPT_LANE,
     FORBIDDEN_STALE_ROUTE_IDS,
     agent_bindings_state_path,
+    contains_private_identity,
     utc_now,
     validate_agent_bindings,
 )
@@ -375,6 +376,8 @@ def validate_actor_registry_document(document: object) -> dict[str, Any]:
     reasons: list[str] = []
     if not _is_mapping(document):
         return {"valid": False, "reasons": ["document_not_object"]}
+    if contains_private_identity(document):
+        return {"valid": False, "reasons": ["document_private_value"]}
     doc = dict(document)
     if type(doc.get("schema_version")) is not int or doc["schema_version"] != ACTOR_REGISTRY_SCHEMA_VERSION:
         reasons.append("schema_version_not_2")
@@ -541,6 +544,8 @@ def _validated_v1_bindings(
     """Validate before publishing v1 data, projecting away fields or backing up."""
     if set(document) - LEGACY_DOCUMENT_FIELDS:
         return [], ["legacy_document_unknown_fields"]
+    if contains_private_identity(document):
+        return [], ["legacy_document_private_value"]
     if (
         document.get("packet_kind", "codex_custom_agent_bindings_state") != "codex_custom_agent_bindings_state"
         or not isinstance(document.get("updated_at_utc", ""), str)

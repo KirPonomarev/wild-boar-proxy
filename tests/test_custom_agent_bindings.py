@@ -30,6 +30,52 @@ def route_records(route_id: str = "wbp-deepseek-chat") -> list[dict[str, object]
 
 
 class CustomAgentBindingTests(unittest.TestCase):
+    def test_private_identity_values_are_not_returned_or_written(self) -> None:
+        marker = "sk-synthetic0000"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = agent_bindings_state_path(Path(temp_dir))
+            for field, value in (
+                ("agent_id", marker), ("display_name", marker), ("role", "Bearer SYNTHETIC_0123"),
+                ("aliases", [marker, marker]), ("allowed_actions", [marker]), ("route_id", marker),
+                ("display_name", "ｓｋ-synthetic0000"), ("agent_id", "s.k-synthetic0000"),
+                ("display_name", "token=synthetic0000"), ("role", "secret=synthetic0000"),
+            ):
+                with self.subTest(field=field):
+                    bindings = default_agent_bindings(primary_model_id="gpt-5.5", api_route_id="wbp-deepseek-chat")
+                    bindings[1][field] = value
+                    payload = {"agent_bindings": bindings}
+                    preview = dry_run_agent_bindings_packet(payload, route_records=route_records())
+                    write = write_agent_bindings_packet(path, payload, route_records=route_records())
+                    for packet in (preview, write):
+                        self.assertEqual(packet["status"], "rejected")
+                        self.assertEqual(packet["agent_bindings"], [])
+                        self.assertNotIn("synthetic", str(packet).lower())
+                        self.assertEqual(packet["changed_files"], [])
+                    self.assertFalse(path.exists())
+
+    def test_descriptive_names_with_key_like_fragments_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = agent_bindings_state_path(Path(temp_dir))
+            bindings = default_agent_bindings(primary_model_id="gpt-5.5", api_route_id="wbp-deepseek-chat")
+            names = ["Desk-Assistant", "Task-Manager1", "Советник"]
+            bindings[1].update(display_name=names[0], aliases=names, agent_id="task-manager1")
+            packet = write_agent_bindings_packet(path, {"agent_bindings": bindings}, route_records=route_records())
+            self.assertEqual(packet["status"], "ok")
+            loaded = read_agent_bindings_packet(path, default_bindings=[], route_records=route_records())
+            self.assertEqual(loaded["agent_bindings"], bindings)
+
+    def test_selected_private_provider_id_is_rejected_at_preview_and_save(self) -> None:
+        routes = route_records()
+        routes[0]["provider"] = "sk-synthetic0000"
+        payload = {"agent_bindings": default_agent_bindings(primary_model_id="gpt-5.5", api_route_id="wbp-deepseek-chat")}
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = agent_bindings_state_path(Path(temp_dir))
+            for packet in (dry_run_agent_bindings_packet(payload, route_records=routes),
+                           write_agent_bindings_packet(path, payload, route_records=routes)):
+                self.assertEqual(packet["status"], "rejected")
+                self.assertNotIn(routes[0]["provider"], str(packet))
+            self.assertFalse(path.exists())
+
     def test_valid_bindings_project_aliases_and_routes_for_runtime_context(self) -> None:
         bindings = default_agent_bindings(
             primary_model_id="gpt-5.5",

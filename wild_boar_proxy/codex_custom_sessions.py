@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from wild_boar_proxy import state_store
-from wild_boar_proxy.operator_surface import SECRET_PATTERNS, redact_text
+from wild_boar_proxy.operator_surface import redact_text
 
 from wild_boar_proxy.active_project_root import (
     active_project_root_metadata,
@@ -46,7 +46,7 @@ from wild_boar_proxy.codex_model_registry import (
     build_dual_lane_model_selection_ui_packet,
     model_lane_classification_from_registry,
 )
-from wild_boar_proxy.custom_agent_bindings import FORBIDDEN_STALE_ROUTE_IDS
+from wild_boar_proxy.custom_agent_bindings import FORBIDDEN_STALE_ROUTE_IDS, contains_private_identity
 
 PRIMARY_MODEL_SLOT = "primary_model_slot"
 CODING_AGENT_MODEL_SLOT = "coding_agent_model_slot"
@@ -487,14 +487,8 @@ def _session_value(value):
             _session_value(item)
     elif isinstance(value, float) and not math.isfinite(value):
         raise ValueError("Invalid session number")
-    elif isinstance(value, str):
-        for pattern in SECRET_PATTERNS:
-            for match in pattern.finditer(value):
-                # The last two letters of "Desk-Assistant" aren't a key.
-                if (match.group().startswith("sk-") and match.start()
-                        and value[match.start() - 1].isalnum()):
-                    continue
-                raise ValueError("Private session value")
+    elif isinstance(value, str) and contains_private_identity(value):
+        raise ValueError("Private session value")
 
 
 def _session_record(pairs):
@@ -1325,6 +1319,8 @@ class CodexCustomSessionManager:
         selection: dict[str, Any] | None = None,
         api_snapshot: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if contains_private_identity(payload):
+            return self._rejected("PRIVATE_SESSION_VALUE_REJECTED", [])
         forbidden = forbidden_session_create_fields(payload)
         if forbidden:
             return self._rejected("FORBIDDEN_BROWSER_FIELD", forbidden)
@@ -1370,6 +1366,9 @@ class CodexCustomSessionManager:
             operator_status,
             api_snapshot=api_snapshot,
         )
+        # Provider labels and display names can also come from the catalogue.
+        if contains_private_identity(slot_bindings) or contains_private_identity(slot_error):
+            return self._rejected("PRIVATE_SESSION_VALUE_REJECTED", [])
         if slot_error is not None:
             return slot_error
         primary_slot = slot_bindings[PRIMARY_MODEL_SLOT]
@@ -1514,10 +1513,11 @@ class CodexCustomSessionManager:
         session = self._sessions.get(session_id)
         if not session:
             return self._unknown_session()
-        forbidden = forbidden_agent_alias_binding_fields(payload)
-        if forbidden:
+        private = contains_private_identity(payload)
+        forbidden = [] if private else forbidden_agent_alias_binding_fields(payload)
+        if private or forbidden:
             return {
-                **self._rejected("FORBIDDEN_BROWSER_FIELD", forbidden),
+                **self._rejected("PRIVATE_SESSION_VALUE_REJECTED" if private else "FORBIDDEN_BROWSER_FIELD", forbidden),
                 "session_id": session_id,
                 "packet_kind": "codex_custom_agent_alias_runtime_binding",
                 "alias_runtime_binding_present": False,
@@ -5526,7 +5526,11 @@ class CodexCustomSessionManager:
     def _rejected(self, machine_error_code: str, forbidden: list[str]) -> dict[str, Any]:
         return {
             **self._base_packet("rejected", machine_error_code),
-            "human_message": "Codex Custom session payload contains forbidden browser fields.",
+            "human_message": (
+                "Remove credentials from session names and identifiers."
+                if machine_error_code == "PRIVATE_SESSION_VALUE_REJECTED"
+                else "Codex Custom session payload contains forbidden browser fields."
+            ),
             "forbidden_fields": forbidden,
             "session_created": False,
             "model_auto_selected": False,

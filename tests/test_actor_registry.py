@@ -141,6 +141,29 @@ class ValidationTests(unittest.TestCase):
 
 
 class ReadAndMigrateTests(unittest.TestCase):
+    def test_token_like_names_and_ids_block_read_and_migration_before_backup(self) -> None:
+        marker = "sk-synthetic0000"
+        for field in ("agent_id", "display_name", "role", "aliases"):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as temp_dir:
+                path = Path(temp_dir) / cab.AGENT_BINDINGS_FILENAME
+                bindings = _v1_bindings()
+                bindings[1][field] = [marker] if field == "aliases" else marker
+                for doc in ({"schema_version": 1, "agent_bindings": bindings},
+                            ar.build_actor_registry_document(bindings)):
+                    original = json.dumps(doc).encode()
+                    path.write_bytes(original)
+                    for packet in (
+                        ar.read_actor_registry_packet(path),
+                        ar.run_actor_registry_migrate(path, dry_run=True),
+                        ar.run_actor_registry_migrate(path, dry_run=False),
+                        cab.read_agent_bindings_packet(path, default_bindings=[], route_records=route_records()),
+                    ):
+                        self.assertNotEqual(packet["status"], "ok")
+                        self.assertNotIn(marker, str(packet))
+                        self.assertEqual(packet["changed_files"], [])
+                    self.assertEqual(path.read_bytes(), original)
+                    self.assertEqual(list(path.parent.iterdir()), [path])
+
     def _write_v1_state(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(

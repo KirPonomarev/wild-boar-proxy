@@ -15,6 +15,7 @@ from .workflow_companion import CompanionError, _private_directory, _private_fil
 # JSON, shell assignments and common credentials missed by plain key=value
 # checks. Drop the whole reply on a match, including multiline key material.
 PRIVATE_CONTENT = re.compile(
+    r"\b(?:gsk_|vck_|AIza)[A-Za-z0-9_-]{20,}|"
     r"-----BEGIN [\w ]*PRIVATE KEY|(?:gh[pousr]_|github_pat_)[a-zA-Z0-9_]{15,}|"
     r"\bAKIA[A-Z0-9]{16}\b|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|"
     r"(?i:[\"']?(?:access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|api[_-]?key|"

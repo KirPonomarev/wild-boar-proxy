@@ -204,6 +204,14 @@ class SettingsTransferTests(unittest.TestCase):
 
     def test_closed_schema_and_text_filter(self):
         data = json.loads(example(slot()))
+        for prefix in ("sk-", "gsk_", "vck_", "AIza"):
+            marker = prefix + "7" * 24
+            for content in [dict(data, codex={"custom": marker}),
+                            dict(data, participants=[dict(data["participants"][0], alias=marker)])]:
+                with self.subTest(prefix=prefix, field="role" if content["codex"] != data["codex"] else "alias"):
+                    response = self.ask("preview", contents=json.dumps(content))
+                    self.assertEqual(response["status"], "blocked")
+                    self.assertNotIn(marker, str(response))
         for value in [{"schema": True}, {"schema": 2}, {"graph": -1}, {"graph": True}, {"graph": 32},
                       {"account": "private"}, {"codex": "free"}, {"participants": ["unknown"]},
                       {"codex": {"custom": "Читай /Users/fixture/private"}},
