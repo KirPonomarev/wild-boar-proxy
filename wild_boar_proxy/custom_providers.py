@@ -24,7 +24,7 @@ from .custom_agent_bindings import default_agent_bindings, _has_mixed_confusable
 from .custom_local import check_text, directory, read_record, write_record
 from .deepseek_route_profile import build_deepseek_route_definition
 from .desktop_metrics import DesktopMetrics, NativeObservation
-from .desktop_connections import Connections
+from .desktop_connections import Connections, address_for
 from .external_models import credentials, routes
 from .external_models.contracts import ROUTE_SCHEMA_VERSION
 from .external_models.http_client import request_json
@@ -53,7 +53,8 @@ def _compatible(key: str, label: str, base: str, example: str) -> Provider:
             "route_id": route_id, "display_name": label, "provider": key,
             "base_url": base, "endpoint_path": "/chat/completions",
             "upstream_model": upstream_model, "compatibility": "openai_chat_completions",
-            "auth": {"type": "bearer", "secret_ref": credentials.native_credential_ref(key)},
+            "auth": {"type": "bearer", "secret_ref": ("WBP_BOUND_SERVICE" if key == "compatible"
+                                                       else credentials.native_credential_ref(key))},
             "cost_class": "paid_direct", "lane_role": f"{key}_api_lane",
             "fallback_eligible": False, "enabled": enabled,
             "transform_profile": "openai_chat_passthrough",
@@ -156,12 +157,12 @@ def _chat_model(provider: str, row: dict) -> bool:
     return True
 
 
-def _catalogue_page(url: str, headers: dict, deadline: float, limit: int) -> dict:
+def _catalogue_page(url: str, headers: dict, deadline: float, limit: int, *, public_only=False) -> dict:
     try:
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError
-        response = request_json(url=url, method="GET", headers=headers,
+        response = request_json(url=url, method="GET", headers=headers, **({"public_only":True} if public_only else {}),
                                 timeout_seconds=remaining, max_body_bytes=limit)
         if monotonic() >= deadline:
             raise TimeoutError
@@ -189,7 +190,8 @@ def _catalogue_rows(provider: str, endpoint: str, headers: dict) -> Iterator[dic
     size, total, max_pages = 100, None, 20
     for page in range(1, max_pages + 1):
         suffix = f"?capabilities=TG&page_no={page}&page_size={size}" if provider == "qwen" else ""
-        payload = _catalogue_page(endpoint + suffix, headers, deadline, 1_000_000 if suffix else 8_000_000)
+        payload = _catalogue_page(endpoint + suffix, headers, deadline, 1_000_000 if suffix else 8_000_000,
+                                  public_only=provider == "compatible")
         data = payload.get("output") if provider == "qwen" else None
         data = data or payload.get("data") or payload.get("output") or payload.get("models")
         rows = (data.get("models") or data.get("model_list", [])) if isinstance(data, dict) else data
@@ -214,8 +216,9 @@ def _catalogue_rows(provider: str, endpoint: str, headers: dict) -> Iterator[dic
 
 def _route(slot: dict, index: int) -> dict:
     key, model = slot["provider"], slot["model"]
-    provider = PROVIDERS[key]
-    base = _base(key, slot["region"], slot["workspace"])
+    address = address_for(key, slot["region"], slot["workspace"], slot.get("service"))
+    base = address["base"]
+    provider = (_compatible(key, "Chat Completions", base, "") if key == "compatible" else PROVIDERS[key])
     if (not _valid_model(model) or (key == "vercel" and not _gateway_id(model)) or
             slot["thinking"] not in ("off", "high", "max") or
             (slot["thinking"] != "off" and (not provider.supports_thinking
@@ -224,6 +227,8 @@ def _route(slot: dict, index: int) -> dict:
         raise CompanionError("WBP_CUSTOM_MODEL", "Проверьте название модели и режим рассуждения.")
     check_text(model, 144)
     identity = f"{key}|{base}|{model}|{slot['thinking']}"
+    if "name" in address:
+        identity += "|service=" + address["name"]
     if "gatewayOnly" in slot:
         identity += "|only=" + slot["gatewayOnly"]
     digest = hashlib.sha256(identity.encode()).hexdigest()[:12]
@@ -235,16 +240,20 @@ def _route(slot: dict, index: int) -> dict:
     return record
 
 
-def _configuration(slots: list, revision: int, timestamp: str, *, editing: bool = False) -> tuple[dict, list[dict]]:
+def _configuration(slots: list, revision: int, timestamp: str, *, editing: bool = False,
+                   named: bool = False) -> tuple[dict, list[dict]]:
     if (not isinstance(slots, list) or len(slots) > MAX_EXTERNAL_ACTORS or type(revision) is not int
             or revision < 1 or not isinstance(timestamp, str) or not timestamp):
         raise ValueError("Invalid desktop roster")
     records, bindings = [], []
     names = {"codex", "кодекс", "luna", "луна", "sol", "сол", "agent 1", "1"}
     for index, slot in enumerate(slots, 1):
-        if (not isinstance(slot, dict) or set(slot) - {"nicknames", "gatewayOnly"} != _SLOT
+        if (not isinstance(slot, dict) or set(slot) - {"nicknames", "gatewayOnly", "service"} != _SLOT
                 or not all(isinstance(slot[field], str) for field in _SLOT)
-                or slot["provider"] not in PROVIDERS or slot["transport"] not in ("api", "cli")):
+                or (slot["provider"] not in PROVIDERS and slot["provider"] != "compatible")
+                or ("service" in slot and (not named or not isinstance(slot["service"], dict)
+                                          or slot["transport"] != "api"))
+                or slot["transport"] not in ("api", "cli")):
             raise ValueError("Invalid desktop slot")
         key, alias = slot["provider"], slot["alias"]
         if "gatewayOnly" in slot:
@@ -392,7 +401,7 @@ class DesktopProviders(ApiTransportAdapter):
                 for slot, extra in zip(data["slots"], groups, strict=True):
                     if extra:
                         slot["nicknames"] = extra
-            doc, records = _configuration(data["slots"], data["revision"], data["timestamp"])
+            doc, records = _configuration(data["slots"], data["revision"], data["timestamp"], named=self.keys is not None)
             # Presentation metadata shares the atomic roster write but never
             # participates in routing. Treat legacy names as user choices.
             if "automatic_names" in data:
@@ -469,11 +478,10 @@ class DesktopProviders(ApiTransportAdapter):
     def _load_routes(self) -> dict[str, dict]:
         return {r["route_id"]: r for r in self.snapshot()[1]}
 
-    @staticmethod
-    def _admitted_provider(provider_id: str) -> bool:
+    def _admitted_provider(self, provider_id: str) -> bool:
         # Desktop routes are rebuilt from pinned presets or checked by
         # _initial_route. Do not expand the general transport admission list.
-        return provider_id in PROVIDERS
+        return provider_id in PROVIDERS or (self.keys is not None and provider_id == "compatible")
 
     def use_keychain(self, base, store=None):
         if self.keys is not None or not base.custom or base.root.parent != self.root:
@@ -483,12 +491,20 @@ class DesktopProviders(ApiTransportAdapter):
     def _slot_configured(self, slot):
         if self.keys is None:
             return self.has_key(slot["provider"])
-        base = _base(slot["provider"], slot["region"], slot["workspace"])
-        return self.keys.configured(slot["provider"], base)
+        address = address_for(slot["provider"], slot["region"], slot["workspace"], slot.get("service"))
+        return self.keys.configured(slot["provider"], address["base"], address.get("name"))
+
+    def _bound_slot(self, route):
+        _, records, slots = self.snapshot()
+        api = [slot for slot in slots if slot["transport"] == "api"]
+        matches = [slot for slot, record in zip(api, records, strict=True) if route == record and record["enabled"]]
+        if len(matches) != 1:
+            raise CompanionError("WBP_CUSTOM_REVISION", "Маршрут изменился. Обновите список подключений.")
+        return matches[0]
 
     def _credential_presence(self, provider_id, route):
         if self.keys is not None:
-            if provider_id == route.get("provider") and self.keys.configured(provider_id, route["base_url"]):
+            if provider_id == route.get("provider") and self._slot_configured(self._bound_slot(route)):
                 return True, "macos_keychain_reference"
             return False, ""
         return (True, "external_models_broker") if self.has_key(provider_id) else (False, "")
@@ -496,9 +512,8 @@ class DesktopProviders(ApiTransportAdapter):
     def _completion_headers(self, route):
         if self.keys is None:
             return super()._completion_headers(route)
-        if route.get("enabled") is not True or route not in self.snapshot()[1]:
-            raise CompanionError("WBP_CUSTOM_REVISION", "Маршрут изменился. Обновите список подключений.")
-        return self.keys.headers(route["provider"], route["base_url"])
+        slot = self._bound_slot(route)
+        return self.keys.headers(route["provider"], route["base_url"], slot.get("service", {}).get("name"))
 
     def has_key(self, provider: str) -> bool:
         if provider not in PROVIDERS:
@@ -566,7 +581,8 @@ class DesktopProviders(ApiTransportAdapter):
             raise ValueError("Invalid name preferences")
         if any(flags):
             data["automatic_names"] = flags
-        doc, _ = _configuration(data["slots"], data["revision"], data["timestamp"], editing=True)
+        doc, _ = _configuration(data["slots"], data["revision"], data["timestamp"], editing=True,
+                                named=self.keys is not None)
         # A unique spelling can still conflict with a generated form such as
         # «Скауту». Keep the original team if a declared name would disappear.
         from .desktop_team import roster_names
@@ -604,6 +620,17 @@ class DesktopProviders(ApiTransportAdapter):
         addresses = [{"alias": a["alias"], "names": sorted(_names(a))} for a in chat_actors(doc)] if doc else []
         owners = {key: key for key in PROVIDERS} | _RESERVED | _SHORTHAND | dict.fromkeys(_NATIVE, "primary")
         keys = self.keys.summary(slots) if self.keys is not None else {}
+        named = []
+        for row in keys.get("keyBindings", []):
+            if "name" not in row:
+                continue
+            provider, region = row["provider"], row["region"]
+            original = PROVIDERS.get(provider)
+            label = original.label if original else "Chat Completions"
+            named.append({"id":provider, "name":row["name"], "label":row["name"] + " · " + label,
+                          "regions":[region], "bases":{region:row["base"]}, "workspace": row["workspace"],
+                          "models":list(original.models) if original else [],
+                          "key":row["enabled"], "cli":False, "cliReady":False})
         return {**keys, "revision": doc.get("registry_revision", 0), "slots": slots, "defaults": self._reset_choice(),
                 "addresses": addresses, "nameOwners": owners,
                 "nameForms": {key: sorted(forms) for key, forms in _FORMS.items()},
@@ -611,7 +638,25 @@ class DesktopProviders(ApiTransportAdapter):
                                **({"bases": spec.regions.copy()} if self.keys is not None else {}),
                                "models": list(spec.models), "key": self.has_key(key), "cli": key in CLI,
                                "cliReady": key in CLI and self.cli_ready(key)}
-                              for key, spec in PROVIDERS.items()]}
+                              for key, spec in PROVIDERS.items()] + named}
+
+    def named_catalogue(self, request, *, cache_allowed=True):
+        if self.keys is None:
+            raise ValueError("Missing connection store")
+        status = self.keys.summary(self.snapshot()[2])
+        target = address_for(request["provider"], request["region"], request["workspace"],
+                             {"name":request["name"], "base":request["base"]})
+        if (request["revision"] != status["keyRevision"]
+                or not any(all(field in r and r[field] == v for field, v in target.items())
+                           and r["enabled"] for r in status["keyBindings"])):
+            raise CompanionError("WBP_CUSTOM_REVISION", "Подключение изменилось или отключено. Обновите настройки.")
+        key, base = target["provider"], target["base"]
+        if key == "vercel":
+            result = self.model_catalogue(key, target["region"], "", cache_allowed=cache_allowed)
+        else:
+            headers = self.keys.headers(key, base, target["name"])
+            result = {"available": self._models(key, base, headers, headers["Authorization"].removeprefix("Bearer "))}
+        return {**result, "name":target["name"], "base":base}
 
     def discover(self, provider: str, region: str, workspace: str) -> list[str]:
         base = _base(provider, region, workspace)
@@ -630,7 +675,7 @@ class DesktopProviders(ApiTransportAdapter):
         return self._models(provider, base, headers, bearer)
 
     def _models(self, provider: str, base: str, headers: dict, bearer: str) -> list[str]:
-        spec = PROVIDERS[provider]
+        spec = PROVIDERS[provider] if provider != "compatible" else _compatible(provider, "Chat Completions", base, "")
         names = set()
         for row in _catalogue_rows(provider, base + spec.listing, headers):
             name = row.get("model") if provider == "qwen" else None
@@ -759,6 +804,7 @@ class DesktopProviders(ApiTransportAdapter):
                          "configured" if self._slot_configured(slot) else "key_missing")
                 ready = state == "configured"
             output.append({"alias": slot["alias"], "provider": key, "transport": slot["transport"],
+                           **({"serviceName":slot["service"]["name"]} if "service" in slot else {}),
                            "revision": doc["registry_revision"],
                            "model": check_text(slot["model"], 144) if not cli else "CLI",
                            "ready": ready, "state": state})

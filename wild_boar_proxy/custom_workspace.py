@@ -30,6 +30,8 @@ _FIELDS = {
     "resetSlots": "revision defaults",
     "storeKey": "provider replace size", "enroll": "label", "activate": "profile", "reconnect": "",
     "connectionKey": "provider region workspace base operation revision size",
+    "serviceKey": "provider region workspace name base operation revision size",
+    "discoverService": "provider region workspace name base revision",
     "openThread": "id", "fork": "thread revision id", "rename": "id title", "archive": "id archived",
     "project": "path", "closeProject": "", "files": "", "preview": "file", "attach": "files",
     "apply": "change", "discard": "change", "undo": "", "check": "recipe",
@@ -176,6 +178,8 @@ def _digest(*values: str) -> str:
 def _name(actor: dict, primary_title: str) -> str:
     if actor["primary"]:
         return primary_title
+    if actor["provider"] == "compatible":
+        return "Chat Completions · " + actor["alias"]
     spec = PROVIDERS[actor["provider"]]
     result = spec.label if spec.label.casefold() == actor["alias"].casefold() else spec.label + " · " + actor["alias"]
     return result + (" · CLI" if actor.get("transport") == "cli" else "")
@@ -336,7 +340,7 @@ class Workspace:
             raise CompanionError("WBP_CUSTOM_INSPECT_ONLY", "Закройте Custom и заново откройте настройки.")
         with self._writer():
             self.require_profile()
-            if data["action"] == "connectionKey":
+            if data["action"] in ("connectionKey", "serviceKey"):
                 if self.providers.keys is None:
                     raise ValueError("Unsupported key store")
                 team = self.providers.snapshot()[2]
@@ -350,14 +354,18 @@ class Workspace:
                 except (ValueError, KeyError):
                     raise CompanionError("WBP_CUSTOM_KEY", "Ключ не сохранён. Проверьте формат и подтверждение замены.") from None
                 message = "Ключ сохранён локально. Проверьте список моделей."
-            return {**self.settings(), "message": message}
+            selected = {"selectedService":data["name"]} if data.get("operation") == "register" else {}
+            return {**self.settings(), **selected, "message": message}
 
     def _preferences(self, action: str, data: dict, emit: Callable) -> dict:
         if self._profile is not None:
             self.require_profile()
-        if action == "discover":
-            catalogue = self.providers.model_catalogue(data["provider"], data["region"], data["workspace"],
-                                                       cache_allowed=not self.inspect_only)
+        if action in ("discover", "discoverService"):
+            if action == "discoverService":
+                catalogue = self.providers.named_catalogue(data, cache_allowed=not self.inspect_only)
+            else:
+                catalogue = self.providers.model_catalogue(data["provider"], data["region"], data["workspace"],
+                                                           cache_allowed=not self.inspect_only)
             message = f'Моделей в каталоге — {len(catalogue["available"])}. Доступ подтвердит ответ.'
             if catalogue.get("catalogueSource") == "cache":
                 message = f'Нет связи с каталогом Vercel. Список от {catalogue["catalogueDate"]}.'
@@ -646,10 +654,10 @@ class Workspace:
             self.choices = prior
 
     def _command(self, action, data, emit):
-        if self.inspect_only and action not in ("settings", "discover"):
+        if self.inspect_only and action not in ("settings", "discover", "discoverService"):
             raise CompanionError("WBP_CUSTOM_INSPECT_ONLY",
                                  "Чтобы внести изменения, закройте Custom и заново откройте настройки.")
-        if action in ("settings", "discover", "enroll", "activate", "saveSlots", "resetSlots"):
+        if action in ("settings", "discover", "discoverService", "enroll", "activate", "saveSlots", "resetSlots"):
             return self._preferences(action, data, emit)
         if self.mode == "settings":
             raise ValueError("Settings-only window")
@@ -723,7 +731,7 @@ class Workspace:
         value = ""
         try:
             action = _require(data)
-            key_action = action in ("storeKey", "connectionKey")
+            key_action = action in ("storeKey", "connectionKey", "serviceKey")
             # Consume a valid frame before any profile/consent or writer check.
             # Never let the next request consume a rejected window's draft.
             if key_action and self.inspect_only and self.secure_fd < 0:

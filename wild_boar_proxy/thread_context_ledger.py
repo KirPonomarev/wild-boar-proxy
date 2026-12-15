@@ -123,7 +123,7 @@ def valid_delivery(data: Any) -> bool:
         and data["files"] <= 16 and data["history"] <= 24 and data["duration_ms"] <= 86_400_000
         and ((transport == "codex" and provider == "chatgpt")
              or (transport == "api" and provider in ("deepseek", "kimi", "glm", "qwen", "openrouter",
-                                                      "mistral", "groq", "cerebras", "gemini"))
+                                                      "mistral", "groq", "cerebras", "gemini", "vercel", "compatible"))
              or (transport == "cli" and provider in ("kimi", "qwen")))
         and isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,143}", model)
         and redact_text(model) == model and not model.lower().startswith(("sk-", "ghp_", "github_pat_", "eyj"))

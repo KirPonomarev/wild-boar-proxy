@@ -641,6 +641,8 @@ class ApiTransportAdapter:
         observer = self._completion_observer()
         try:
             options = self._completion_options()
+            if kwargs["route"]["provider"] == "compatible":
+                options["public_only"] = True
             if observer is not None:
                 # A failed observation cannot suppress the actual POST or
                 # turn a known provider result into ambiguous delivery.

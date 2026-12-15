@@ -184,7 +184,7 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         if let action = menu.action, let target = menu.target {
             check(menu.sendAction(action, to: target), id, line: line)
         }
-        if id == "keyActions" { check(menu.indexOfSelectedItem == 0, id, line: line) }
+        if ["keyActions", "addService"].contains(id) { check(menu.indexOfSelectedItem == 0, id, line: line) }
         else { check(menu.indexOfSelectedItem == i || id == "context", id, line: line) }
         ControlFixture.controls.insert(id)
         layout()
@@ -925,6 +925,45 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
             choose(v.keyActions, 2)
             check(expect("connectionKey").s("operation") == "enable")
             finish()
+            ControlFixture.accept = false
+            choose(v.addService, 1)
+            check(ControlFixture.packets.isEmpty)
+            ControlFixture.accept = true
+            choose(v.addService, 2)
+            let duplicate = expect("serviceKey")
+            check(duplicate.s("operation") == "register" && duplicate.s("provider") == "kimi")
+            check(duplicate.n("size") == 0 && duplicate.s("base") == "https://api.moonshot.ai/v1")
+            finish(["status":"blocked"])
+            choose(v.addService, 1)
+            let custom = expect("serviceKey")
+            check(custom.s("provider") == "compatible" && custom.s("name") == "Studio")
+            check(custom.s("base") == "https://models.example.org/v1" && custom.n("size") == 0)
+            registered.append(["id":"compatible","name":"Studio","label":"Studio · Chat Completions",
+                               "regions":["Global"], "bases":["Global":custom.s("base")], "models":[]])
+            var stored = v.data
+            stored["providers"] = registered
+            stored["keyBindings"] = [["provider":"compatible","region":"Global","workspace":"","name":"Studio",
+                                      "base":custom.s("base"),"hasItem":false,"enabled":false]]
+            stored["selectedService"] = "Studio"
+            finish(stored)
+            check(v.spec.s("name") == "Studio" && v.providerIntro.stringValue.contains(custom.s("base")))
+            check(!v.discover.isEnabled && !v.saveKey.isEnabled && ControlFixture.packets.isEmpty)
+            v.secret.stringValue = "synthetic-only"
+            v.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: v.secret))
+            check(v.saveKey.isEnabled && !v.discover.isEnabled)
+            click(panel.profile)
+            click(v.links[1])
+            check(v.secret.stringValue.isEmpty && ControlFixture.packets.isEmpty)
+            v.data["keyBindings"] = [["provider":"compatible","region":"Global","workspace":"","name":"Studio",
+                                      "base":custom.s("base"),"hasItem":true,"enabled":true]]
+            v.populate(true)
+            v.refresh()
+            click(v.discover)
+            var found = expect("discoverService")
+            check(found.s("name") == "Studio" && found.s("base") == custom.s("base"))
+            found["available"] = ["sample-chat"]
+            finish(found)
+            check(v.list.stringValue == "sample-chat")
             ControlFixture.accept = oldConsent
             v.data = old
             v.populate(true)

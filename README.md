@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.18**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.19**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.18 · Graphite Compact for macOS.** Keep an existing approved
+**0.9.19 · Graphite Compact for macOS.** Keep an existing approved
 deployment on its original separate profile. On a clean test Mac the new
 native setup flow can provision separate personal profiles. The official
 client supplies its interface, model selector, reasoning controls, project
@@ -435,6 +435,23 @@ requests the selected catalogue. Choose an ID, assign it to a slot
 and save the participants. A catalogue lookup makes no chat request.
 Only a completed reply confirms access. WBP keeps saved choices and
 supports manual ID entry when a catalogue is unavailable.
+
+**Another service or a second key.** In **Провайдеры → Добавить** choose
+**Другой совместимый API…**. Enter a connection name and the service's public
+HTTPS base URL from its documentation, including its API prefix. Leave out
+the final `/chat/completions`, query parameters and keys. The first adapter
+supports bearer authentication and text responses via OpenAI Chat
+Completions. Check the exact destination before saving a key. Model lookup
+is optional. For a second key on a built-in endpoint use **Ещё один ключ**
+with that service and region selected. Assign the model and a chat name
+to a participant and save the team. The limit of three applies to active
+external participants. Removing a participant keeps its connection.
+
+In this local candidate **Только API** opens for an explicit acceptance
+test. Check a fresh conversation and a named one against the provider's
+usage before normal use. Close Custom and remove named bindings from the
+active roster before reverting to an older version. Earlier builds cannot
+interpret those routes. Keep a separate copy of the previous settings.
 
 **Vercel AI Gateway.** **Загрузить модели** retrieves the
 [public catalogue](https://vercel.com/docs/ai-gateway/models-and-providers)
@@ -789,7 +806,7 @@ Free-form instructions can contain personal details the checks cannot detect.
    or account switch starts during import.
 
 The format excludes profile data, permissions, history, diagnostics and
-credentials. CLI slots, Qwen workspace overrides and gateway pins require
+credentials. Named services, CLI slots, Qwen workspace overrides and gateway pins require
 manual configuration. New API slots use the standard endpoint for the
 specified region and start with thinking off. A previous 0.9.16 build
 can read the saved team. It has no import menu. Import merges participants.

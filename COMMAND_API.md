@@ -2685,3 +2685,12 @@ The settings reply exposes destination, enabled state and affected names.
 Presence of a reference does not prove access or a successful model call.
 Model listing and generation use the exact same approved destination.
 Legacy file admission is unavailable on this channel in Keychain mode.
+
+The private native `serviceKey` variant adds a public `name` field. Its
+`register` operation saves a named destination with no credential or network
+access. It accepts a preset with its unchanged address or an explicit HTTPS
+base for a compatible Chat Completions service. `discoverService` binds a
+manual catalogue lookup to that name, service, region, workspace, base
+and revision. A participant may select a registered service by name and
+base. Editing a participant cannot authorize a destination. Only the
+service settings pipe may register or change a binding.

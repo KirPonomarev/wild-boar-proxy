@@ -118,6 +118,8 @@ class Launcher:
             if not actor["primary"] and coherent:
                 route = routes[actor["alias"]]
                 item.update(model=route["model"], transport=route["transport"], ready=route["ready"] is True)
+                if "serviceName" in route:
+                    item["serviceName"] = route["serviceName"]
             team.append(item)
         roles = API_ROLES if self.official is not None and desktop_supported else ROLES
         public = {

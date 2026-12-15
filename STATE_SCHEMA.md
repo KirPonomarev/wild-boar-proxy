@@ -502,3 +502,10 @@ the separate profile, item and approved destination. Neither the item nor
 its reference belongs in a transferable preset. Missing access, endpoint
 drift or cancelled authorization cannot trigger an alternate credential
 source. Existing file-based deployments are left intact for rollback.
+
+An optional unique local name distinguishes multiple connections at one
+destination. A named row without an item is disabled until a key is added.
+Active participants can retain the public name and base in their private
+roster after key removal. This is display information only. Sending requires
+a matching, enabled binding in the selected profile. Portable settings never
+silently convert a named binding to the provider default.

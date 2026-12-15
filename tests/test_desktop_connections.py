@@ -68,8 +68,9 @@ class ConnectionsTests(TestCase):
         provider = opts.pop("provider", "kimi")
         region = opts.pop("region", "Global")
         workspace = opts.pop("workspace", "")
-        args = dict(action="connectionKey", provider=provider, region=region, workspace=workspace,
-                    base=providers._base(provider, region, workspace), operation=operation,
+        args = dict(action="serviceKey" if "name" in opts else "connectionKey", provider=provider,
+                    region=region, workspace=workspace,
+                    base=opts.get("base") or providers._base(provider, region, workspace), operation=operation,
                     revision=self.ws.settings()["keyRevision"], size=len(value))
         if value:
             os.write(self.out, value.encode("ascii"))
@@ -98,6 +99,148 @@ class ConnectionsTests(TestCase):
         self.api.save([], 2)
         self.assertEqual(self.ws.settings()["keyBindings"][0]["affected"], [])
         self.assertEqual(self.change("check")["status"], "ok")
+
+    def test_explicit_compatible_service_catalogue_manual_id_and_no_surprise_authorization(self):
+        target = dict(provider="compatible", name="My service", base="https://models.example.org/api/v1")
+        for bad in ("http://models.example.org", "https://127.0.0.1", "https://localhost",
+                    "https://models.example.org?token=no", "https://models.example.org/../v1",
+                    "https://models.example.org:80", "https://user@models.example.org", "https://api.deepseek.com",
+                    "https://test.internal", "https://models.example.org/v1/chat/completions"):
+            with self.subTest(address=bad):
+                reply = self.change("register", **{**target, "base":bad})
+                self.assertEqual(reply["status"], "blocked")
+        self.assertEqual(self.ws.settings()["keyBindings"], [])
+        self.assertEqual(self.change("register", **target)["status"], "ok")
+        self.assertEqual(self.store.items, {})
+        self.assertEqual(self.change(value="fixture-compatible", **target)["status"], "ok")
+        self.restart()
+        info = next(s for s in self.ws.settings()["providers"] if s.get("name") == target["name"])
+        self.assertEqual(info["bases"]["Global"], target["base"])
+        self.assertEqual(info["models"], [])
+        self.net.assert_not_called()
+        query = dict(action="discoverService", **target, workspace="", region="Global",
+                     revision=self.ws.settings()["keyRevision"])
+        from types import SimpleNamespace
+        self.net.side_effect = None
+        self.net.return_value = SimpleNamespace(status_code=404, payload={})
+        self.assertEqual(self.ws.handle(query, mock.Mock())["status"], "blocked")
+        self.net.assert_called_once()
+        self.assertEqual(self.net.call_args.kwargs["url"], target["base"] + "/models")
+        self.net.return_value = SimpleNamespace(status_code=200, payload={"data":[{"id":"chat-alpha"}]})
+        reply = self.ws.handle(query, mock.Mock())
+        self.assertEqual(reply["available"], ["chat-alpha"])
+        row = dict(actor("Scout"), provider="compatible", model="chat-manual",
+                   service={"name":target["name"], "base":target["base"]})
+        self.api.save([row], 1)
+        self.restart()
+        route = self.api.snapshot()[1][0]
+        self.assertEqual(route["endpoint_path"], "/chat/completions")
+        self.assertEqual(route["upstream_model"], "chat-manual")
+        self.assertEqual(self.api._completion_headers(route)["Authorization"], "Bearer fixture-compatible")
+        other = dict(row, service=dict(row["service"], base="https://another.example.org/v1"))
+        with self.assertRaises((ValueError, CompanionError)):
+            self.api.save([other], 2)
+        self.assertEqual(self.change("delete", **target)["status"], "ok")
+        self.assertFalse(self.api.connections()[0]["ready"])
+        self.assertEqual(self.ws.settings()["slots"][0]["alias"], "Scout")
+        self.assertEqual(self.net.call_count, 2)
+
+    def test_two_keys_same_model_choose_independent_accounts_and_keep_names_across_restart(self):
+        self.assertEqual(self.change(value="fixture-standard")["status"], "ok")
+        opts = dict(name="Studio", base="https://api.moonshot.ai/v1")
+        self.assertEqual(self.change("register", **opts)["status"], "ok")
+        self.assertEqual(self.change(value="fixture-studio", **opts)["status"], "ok")
+        self.api.save([actor(), dict(actor("Second"), service=opts)], 1)
+        self.restart()
+        a, b = self.api.snapshot()[1]
+        self.assertEqual(self.api._completion_headers(a)["Authorization"], "Bearer fixture-standard")
+        self.assertEqual(self.api._completion_headers(b)["Authorization"], "Bearer fixture-studio")
+        self.assertEqual([row["affected"] for row in self.ws.settings()["keyBindings"]], [["Moon"], ["Second"]])
+        self.assertEqual(self.change("disable", **opts)["status"], "ok")
+        self.assertEqual([row["ready"] for row in self.api.connections()], [True, False])
+        self.assertEqual(self.change("delete", **opts)["status"], "ok")
+        self.assertEqual(list(self.store.items.values()), ["fixture-standard"])
+        with self.assertRaises(CompanionError):
+            self.api._completion_headers(b)
+
+    def test_manual_compatible_model_dispatch_in_the_native_workflow(self):
+        from types import SimpleNamespace
+        from wild_boar_proxy.external_models import http_client
+        dest = dict(name="Studio", base="https://models.example.org/v1")
+        for operation, value in [("register",""), ("add","fixture-studio")]:
+            self.assertEqual(self.change(operation, value, provider="compatible", **dest)["status"], "ok")
+        self.api.save([dict(actor("Sherlock"), provider="compatible", service=dest,
+                            model="vendor/chat-text", nicknames=["Шерлок"])], 1)
+        self.restart()
+        response = SimpleNamespace(status_code=200, payload={"choices":[{"message":{"content":"mock answer"}}]})
+        with mock.patch.object(http_client, "request_json", return_value=response) as request:
+            ws = native.Workspace(self.base, self.ws.state, "api_only", {"Sherlock":"free"})
+            self.addCleanup(ws.close)
+            ws.open()
+            request.assert_not_called()
+            for index in range(2):
+                chat = ws.conversations.data()
+                packet = {"action":"send", "alias":"Sherlock", "text":"Test text.", "choices":{"Sherlock":"free"},
+                          "coding":False, "targets":[], "thread":chat["thread"], "revision":chat["revision"],
+                          "request":str(index)*32, "policy":"fresh", "model":"", "effort":"",
+                          "attachments":[], "fileRecipients":[]}
+                if index:
+                    response.payload = {"not-chat-completions":"unsupported"}
+                reply = ws.handle(packet, mock.Mock())
+                self.assertEqual(reply["status"], "blocked" if index else "ok", reply.get("machine_error_code"))
+                self.assertEqual(request.call_count, index + 1)
+                self.assertNotIn("fixture-studio", json.dumps(reply))
+                sent = request.call_args.kwargs
+                self.assertEqual(sent["url"], dest["base"] + "/chat/completions")
+                self.assertIs(sent["public_only"], True)
+                self.assertEqual(sent["headers"]["Authorization"], "Bearer fixture-studio")
+                self.assertEqual(sent["payload"]["model"], "vendor/chat-text")
+                self.assertEqual(sent["payload"]["messages"], [{"role":"user", "content":"Test text."}])
+
+    def test_external_service_connects_only_to_the_verified_public_address(self):
+        import socket
+        from wild_boar_proxy.external_models import http_client
+        with (mock.patch.object(socket, "getaddrinfo") as resolve, mock.patch.object(socket, "socket") as dial):
+            public = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))
+            private = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.2", 443))
+            resolve.return_value = [public, private]
+            with self.assertRaises(ValueError):
+                http_client._public_connection(("models.example.org", 443), 3)
+            dial.assert_not_called()
+            resolve.return_value = [public]
+            http_client._public_connection(("models.example.org", 443), 3)
+            dial.return_value.connect.assert_called_once_with(public[-1])
+
+    def test_selected_key_replacement_stops_stale_official_team_and_requires_new_selection(self):
+        from tests.test_desktop_team import TeamTests, ask
+        fx = TeamTests()
+        self.addCleanup(fx.doCleanups)
+        fx.setUp()
+        fx.engine.custom = True
+        fx.providers.use_keychain(fx.engine, self.store)
+        dest = dict(name="Studio", base="https://models.example.org/v1")
+
+        def change(op, value=""):
+            settings = fx.providers.catalogue()
+            return fx.providers.keys.change(dict(provider="compatible", region="Global", workspace="",
+                                                  revision=settings["keyRevision"], operation=op, **dest),
+                                            value, settings["slots"])
+
+        change("register")
+        change("add", "fixture-team-first")
+        fx.providers.save([dict(actor("Sherlock"), provider="compatible", service=dest,
+                                model="vendor/chat-text", nicknames=["Шерлок"])], 1)
+        choices = {"Codex":"orchestrator", "Sherlock":"free"}
+        team = fx.make(choices=choices)
+        self.assertEqual(team.request(ask("@Шерлок"))["status"], "ok")
+        fx.network.assert_called_once()
+        self.assertEqual(fx.network.call_args.kwargs["headers"]["Authorization"], "Bearer fixture-team-first")
+        change("replace", "fixture-team-second")
+        self.assertEqual(team.request(ask("Sherlock", "Вторая задача"))["status"], "blocked")
+        fx.network.assert_called_once()
+        new_team = fx.make(choices=choices)
+        self.assertEqual(new_team.request(ask("Sherlock", "Вторая задача"))["status"], "ok")
+        self.assertEqual(fx.network.call_args.kwargs["headers"]["Authorization"], "Bearer fixture-team-second")
 
     def test_all_presets_and_both_region_pairs_can_coexist_without_any_chat_request(self):
         roster = self.ws.settings()["providers"]

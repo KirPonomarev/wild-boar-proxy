@@ -75,7 +75,7 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         profile.style(.plain, "person.crop.circle")
         profile.bind { [weak self] in self?.host.show(2) }
         graphLink.bind { [weak self] in self?.host.show(3) }
-        for b in [view.provider, view.region, view.chosen] { b.graphiteStyle() }
+        for b in [view.provider, view.region, view.chosen, view.keyActions, view.addService] { b.graphiteStyle() }
         for slot in view.slots {
             for b in [slot.provider, slot.region, slot.transport, slot.thinking] { b.graphiteStyle() }
             slot.useNameFields()
@@ -398,7 +398,10 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
             let primary = i == 0
             let cli = row.s("transport") == "cli"
             names[i].stringValue = primary ? (addresses.first?.s("alias") ?? "Codex") : row.s("alias")
-            let provider = v.providers.first { $0.s("id") == row.s("provider") }?.s("label") ?? row.s("provider")
+            let service = row.p("service").s("name")
+            let provider = v.providers.first {
+                $0.s("id") == row.s("provider") && $0.s("name") == service
+            }?.s("label") ?? row.s("provider")
             let model = row.s("model").replacingOccurrences(of: "-", with: " ")
             let display =
                 model.lowercased().hasPrefix(provider.lowercased() + " ")
@@ -409,6 +412,7 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
                 let only = row.s("gatewayOnly")
                 routes[i].stringValue = only.isEmpty ? "Vercel · авто" : "Vercel · только " + only
             }
+            if !service.isEmpty { routes[i].stringValue = service + " · " + routes[i].stringValue }
             let extra = row.strings("nicknames")
             let fallback = ["deepseek": "Дип   Deep   Дипсик", "kimi": "Кими", "qwen": "Квен", "glm": "ГЛМ"]
             aliases[i].stringValue =
@@ -486,7 +490,8 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         keyRegion.rect(half + 22, 0, half, 19)
         v.column.rect(0, 24, half, area - 92)
         v.right.rect(half + 24, 24, half, area - 92)
-        v.provider.rect(0, 0, half, 32)
+        v.provider.rect(0, 0, v.addService.isHidden ? half : half - 122, 32)
+        v.addService.rect(half - 112, 0, 112, 32)
         v.region.rect(half + 24, 24, half, 32)
         v.credentialHeading.rect(-2, 52, half, 22)
         v.catalogHeading.rect(-2, 52, half, 22)

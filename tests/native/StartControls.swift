@@ -605,6 +605,7 @@ struct StartChecks {
         reviewTest(config)
         let host = StartApplication(URL(fileURLWithPath: "/unused"))
         let view = host.area
+        view.confirmDirectTest = { $0(true) }
         let window = host.window
         window.contentView = view
         var packets = [Packet]()
@@ -901,6 +902,10 @@ struct StartChecks {
         select(2)
         require(view.ready && view.directAPI && view.start.attributedTitle.string == "Открыть Codex Custom")
         require(view.info.stringValue.contains("Codex · Только API"))
+        view.confirmDirectTest = { $0(false) }
+        click(view.start)
+        require(packets.isEmpty && view.ready && view.waiting.isEmpty)
+        view.confirmDirectTest = { $0(true) }
         click(view.start)
         let direct = expect("open")
         require(direct.s("mode") == "api_only" && (direct["roles"] as! Packet)["Codex"] == nil)

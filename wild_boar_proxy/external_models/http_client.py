@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
 import socket
 import time
@@ -35,11 +36,38 @@ class _RejectAuthenticatedRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _public_connection(address, timeout, source_address=None):
+    """Keep the original TLS host and dial only the numeric address checked here."""
+    host, port = address
+    records = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
+    if source_address or port != 443 or not records:
+        raise ValueError("Invalid service destination")
+    for family, _, _, _, target in records:
+        ip = ipaddress.ip_address(target[0])
+        if (family not in (socket.AF_INET, socket.AF_INET6) or target[1] != port
+                or not ip.is_global or ip.is_multicast or ip.is_reserved):
+            raise ValueError("Service destination must be public")
+    deadline = time.monotonic() + timeout
+    for family, kind, proto, _, target in records:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        sock = socket.socket(family, kind, proto)
+        try:
+            sock.settimeout(remaining)
+            sock.connect(target)
+            return sock
+        except OSError:
+            sock.close()
+    raise OSError("Service connection unavailable")
+
+
 class _TurnHTTPSHandler(urllib.request.HTTPSHandler):
     """Interrupt this turn's TLS socket only. Never replay a possibly sent POST."""
 
-    def __init__(self, cancel: Event, deadline: float):
+    def __init__(self, cancel: Event, deadline: float, *, public_only=False):
         super().__init__()
+        self.public_only = public_only
         self.cancel = cancel
         self.deadline = deadline
         self.done = Event()
@@ -72,6 +100,8 @@ class _TurnHTTPSHandler(urllib.request.HTTPSHandler):
         class TurnConnection(http.client.HTTPSConnection):
             def connect(self):
                 self.timeout = min(turn.remaining(), 12.0)
+                if turn.public_only:
+                    self._create_connection = _public_connection
                 super().connect()
                 try:
                     self.sock.settimeout(turn.remaining())
@@ -95,7 +125,8 @@ def _open_request(request: urllib.request.Request, *, timeout_seconds: float,
     parsed = urllib.parse.urlparse(request.full_url)
     if turn is not None:
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
-                or request.get_method() != "POST" or not request.has_header("Authorization")):
+                or (request.get_method() != "POST" and not (turn.public_only and request.get_method() == "GET"))
+                or not request.has_header("Authorization")):
             raise ValueError("Invalid native provider endpoint")
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RejectAuthenticatedRedirect(), turn)
         return opener.open(request, timeout=turn.remaining())
@@ -238,6 +269,7 @@ def request_json(
     timeout_seconds: float = DEFAULT_PROVIDER_TIMEOUT_SECONDS,
     max_body_bytes: int = DEFAULT_PROVIDER_MAX_RESPONSE_BODY_BYTES,
     cancel_event: Event | None = None,
+    public_only: bool = False,
 ) -> HttpJsonResponse:
     data = None
     if payload is not None:
@@ -246,7 +278,8 @@ def request_json(
         headers["Content-Type"] = "application/json"
     request = urllib.request.Request(url=url, method=method, headers=headers, data=data)
     started_at = time.monotonic()
-    turn = _TurnHTTPSHandler(cancel_event, started_at + timeout_seconds) if cancel_event is not None else None
+    turn = (_TurnHTTPSHandler(cancel_event or Event(), started_at + timeout_seconds, public_only=public_only)
+            if cancel_event is not None or public_only else None)
     try:
         extra = {"turn": turn} if turn is not None else {}
         with _open_request(request, timeout_seconds=timeout_seconds, **extra) as response:

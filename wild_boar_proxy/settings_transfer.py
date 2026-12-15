@@ -37,7 +37,8 @@ def _unique(items):
 
 
 def _readable(slot):
-    return slot["transport"] == "api" and not slot.get("workspace") and not slot.get("gatewayOnly")
+    return (slot["transport"] == "api" and not slot.get("workspace")
+            and not slot.get("gatewayOnly") and "service" not in slot)
 
 
 def _portable(slot):

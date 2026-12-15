@@ -2,16 +2,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import AppKit
 
-// Discovery can request only the selected preset and its selected region.
-// No URL, model, key, conversation or paid turn is included.
+// The controller verifies the selected service and destination before discovery.
 struct CatalogEndpoint: Equatable {
     let provider: String
     let region: String
     let workspace: String
+    var name: String = ""
+    var base: String = ""
 
     func binding(in spec: Packet) -> Packet? {
         spec.rows("bindings").first {
-            $0.s("provider") == provider && $0.s("region") == region && $0.s("workspace") == workspace
+            $0.s("provider") == provider && $0.s("region") == region && $0.s("workspace") == workspace &&
+                $0.s("name") == name && (name.isEmpty || $0.s("base") == base)
         }
     }
 
@@ -25,7 +27,8 @@ struct CatalogEndpoint: Equatable {
     }
 
     func models(_ result: Packet, current: CatalogEndpoint) -> [String]? {
-        guard self == current, result.s("action") == "discover", result.s("status") == "ok",
+        guard self == current, result.s("action") == (name.isEmpty ? "discover" : "discoverService"),
+              name == result.s("name"), base == result.s("base"), result.s("status") == "ok",
               provider == result.s("provider"), region == result.s("region"),
               workspace == result["workspace"] as? String, !result.strings("available").isEmpty else { return nil }
         return result.strings("available")
@@ -74,8 +77,10 @@ final class Slot: Surface, NSComboBoxDelegate {
     var isGateway: Bool { selected.s("id") == "vercel" }
     var active: Bool { (!separateNames && position == 0) || enabled.state == .on }
     var endpoint: CatalogEndpoint {
-        CatalogEndpoint(provider: selected.s("id"), region: region.titleOfSelectedItem ?? "",
-                        workspace: isGateway || workspace.isHidden ? "" : workspace.stringValue.clean)
+        let name = selected.s("name"), place = region.titleOfSelectedItem ?? ""
+        return CatalogEndpoint(provider: selected.s("id"), region: place,
+                        workspace: name.isEmpty ? (isGateway || workspace.isHidden ? "" : workspace.stringValue.clean) :
+                            selected.s("workspace"), name:name, base:name.isEmpty ? "" : selected.p("bases").s(place))
     }
     private var chosenModel = false
     private var discoveredAt: CatalogEndpoint?
@@ -128,6 +133,10 @@ final class Slot: Surface, NSComboBoxDelegate {
 
     private var suggestedName: String {
         let providerID = selected.s("id")
+        if providerID == "compatible" {
+            let name = selected.s("name")
+            return name.range(of: #"^[\p{L}][\p{L}\d_-]{0,29}$"#, options:.regularExpression) == nil ? "Agent" : name
+        }
         var base = ["deepseek": "DIP", "kimi": "KIM", "qwen": "QW", "gemini": "GEM"][providerID]
             ?? selected.s("label")
         if providerID == "openrouter" || isGateway {
@@ -175,12 +184,14 @@ final class Slot: Surface, NSComboBoxDelegate {
         hint.rect(20, workspace.isHidden ? 268 : 300, w - 40, workspace.isHidden ? 79 : 56)
     }
     func configure(_ specs: [Packet], _ slot: Packet, keep: Bool) {
-        let sameProviders = providers.map { $0.s("id") } == specs.map { $0.s("id") }
+        let sameProviders = providers.map { $0.s("label") } == specs.map { $0.s("label") }
         providers = specs
         if !keep || !sameProviders || provider.numberOfItems == 0 {
             provider.options(specs.map { $0.s("label") })
             if !specs.isEmpty {
-                provider.selectItem(at: specs.firstIndex { $0.s("id") == slot.s("provider") } ?? min(position, specs.count - 1))
+                provider.selectItem(at: specs.firstIndex {
+                    $0.s("id") == slot.s("provider") && $0.s("name") == slot.p("service").s("name")
+                } ?? min(position, specs.count - 1))
             }
             enabled.state = (separateNames || position > 0) && slot.isEmpty ? .off : .on
             alias.stringValue = ""
@@ -271,7 +282,7 @@ final class Slot: Surface, NSComboBoxDelegate {
         thinking.options(reason ? [key == "kimi" ? "Низкое" : "Выкл.", "Высокое", "Максимум"] :
             binary ? ["Выкл.", "Вкл."] : ["От модели"])
         thinking.isEnabled = thinking.isEnabled && (reason || binary)
-        workspace.isHidden = (key != "qwen" && !isGateway) || isCLI
+        workspace.isHidden = ((key != "qwen" || !selected.s("name").isEmpty) && !isGateway) || isCLI
         workspace.placeholderString = isGateway ? "Только исполнитель · ID" : "ID пространства Qwen, если нужен"
         workspace.setAccessibilityLabel(isGateway ? "Один исполнитель Vercel, необязательно" : "ID пространства Qwen")
         workspace.toolTip = isGateway ?
@@ -308,6 +319,7 @@ final class Slot: Surface, NSComboBoxDelegate {
                 "region": isCLI ? "" : region.titleOfSelectedItem ?? "", "workspace": endpoint.workspace,
                 "thinking": isCLI ? "" : effort]
         if isGateway && !workspace.stringValue.clean.isEmpty { result["gatewayOnly"] = workspace.stringValue.clean }
+        if !endpoint.name.isEmpty { result["service"] = ["name":endpoint.name, "base":endpoint.base] }
         if names.count > 1 { result["nicknames"] = Array(names.dropFirst()) }
         if separateNames && alias.stringValue.clean.isEmpty { result["automaticName"] = true }
         return result
@@ -349,6 +361,7 @@ final class Settings: Surface, NSTextFieldDelegate {
     }
     private var destination: String {
         let target = endpoint
+        if !target.name.isEmpty { return target.base }
         if personalKeys && target.workspace.isEmpty { return spec.p("bases").s(target.region) }
         if target.workspace.isEmpty { return spec.p("domains").s(target.region) }
         let suffix = spec.p("workspaceDomains").s(target.region)
@@ -357,8 +370,10 @@ final class Settings: Surface, NSTextFieldDelegate {
         return (personalKeys ? "https://" : "") + target.workspace + "." + suffix
     }
     private var endpoint: CatalogEndpoint {
-        CatalogEndpoint(provider: spec.s("id"), region: region.titleOfSelectedItem ?? "",
-                        workspace: workspace.isHidden ? "" : workspace.stringValue.clean)
+        let place = region.titleOfSelectedItem ?? "", name = spec.s("name")
+        return CatalogEndpoint(provider: spec.s("id"), region: place,
+                        workspace: name.isEmpty ? (workspace.isHidden ? "" : workspace.stringValue.clean) :
+                            spec.s("workspace"), name:name, base:name.isEmpty ? "" : spec.p("bases").s(place))
     }
     var spec: Packet {
         let i = provider.indexOfSelectedItem
@@ -383,6 +398,7 @@ final class Settings: Surface, NSTextFieldDelegate {
     let providerIntro = wrap("Ключ хранится в локальном хранилище WBP. Он не передаётся в чат, браузер или другим провайдерам.")
     let saveKey = Click("Сохранить ключ", "storeKey", primary: true)
     let keyActions = popup("keyActions", "Действия с подключением")
+    let addService = popup("addService", "Добавить подключение")
     let discover = Click("Загрузить модели", "discover", symbol: "arrow.clockwise")
     let list = NSComboBox()
     let catalogInfo = wrap("Загружаются модели, доступные с вашим ключом. До проверки в списке показаны примеры ID.")
@@ -418,6 +434,10 @@ final class Settings: Surface, NSTextFieldDelegate {
         keyActions.isHidden = true
         keyActions.target = self
         keyActions.action = #selector(manageKey)
+        column.add(addService)
+        addService.isHidden = true
+        addService.target = self
+        addService.action = #selector(registerService)
         right.add(catalogHeading, list, discover, catalogInfo)
         panes[2].add(accountHeading, chosen, current, activate, addTitle, loginName, login, notice, deviceText)
         back.bind { [weak self] in
@@ -496,6 +516,8 @@ final class Settings: Surface, NSTextFieldDelegate {
         column.fill(sidebarColor, radius: 14)
         right.fill(sidebarColor, radius: 14)
         credentialHeading.rect(21, y, half - 44, 26)
+        addService.rect(half - 124, y - 4, 108, 32)
+        if !addService.isHidden { credentialHeading.rect(21, y, half - 148, 26) }
         provider.rect(15, 64, half * 0.51 - 15, 34)
         region.rect(half * 0.51, 64, half * 0.49 - 15, 34)
         workspace.rect(20, 109, half - 40, 28)
@@ -534,9 +556,9 @@ final class Settings: Surface, NSTextFieldDelegate {
         for (i, slot) in slots.enumerated() {
             slot.configure(providers, list.indices.contains(i) ? list[i] : [:], keep: keep)
         }
-        let prev = spec.s("id")
+        let prev = provider.titleOfSelectedItem
         provider.options(providers.map { $0.s("label") })
-        if !keep || !loaded || spec.s("id") != prev { configureProvider() }
+        if !keep || !loaded || provider.titleOfSelectedItem != prev { configureProvider() }
         chosen.options(profiles.map { $0.s("label") + "  ·  " + $0.s("plan").capitalized })
         if let position = profiles.firstIndex(where: { $0.b("selected") }) {
             chosen.selectItem(at: position)
@@ -605,18 +627,25 @@ final class Settings: Surface, NSTextFieldDelegate {
         let draft = !secret.stringValue.isEmpty
         let selected = spec.s("id"), label = spec.s("label")
         let known = suggestedProvider == selected
-        let explicit = manualProvider == selected
+        let explicit = manualProvider == selected || !endpoint.name.isEmpty
         let ready = loaded && !app.busyNow
         let binding = endpoint.binding(in: spec)
-        let saved = personalKeys ? binding != nil : spec.b("key")
-        discover.isEnabled = ready && !draft && (endpoint.connected(spec) || selected == "vercel")
+        let saved = personalKeys ? hasItem : spec.b("key")
+        addService.isHidden = !personalKeys || inspectOnly
+        addService.isEnabled = ready && !draft && !addService.isHidden
+        var choices = ["Добавить", "Другой совместимый API…"]
+        if !destination.isEmpty && selected != "compatible" { choices.append("Ещё один ключ · " + label + "…") }
+        addService.options(choices, value:choices[0])
+        discover.isEnabled = ready && !draft && (endpoint.connected(spec) || (selected == "vercel" && endpoint.name.isEmpty))
         saveKey.isEnabled = ready && !inspectOnly && ((!personalKeys && !draft) ||
             (draft && (known || explicit) && !destination.isEmpty))
         saveKey.emphasize(saved ? "Заменить ключ" : "Сохранить ключ")
         keyActions.isHidden = binding == nil || inspectOnly
         keyActions.isEnabled = ready && !draft && !keyActions.isHidden
-        keyActions.options(["Действия", "Проверить на Mac",
-                            binding?.b("enabled") == true ? "Отключить" : "Включить", "Удалить ключ"], value: "Действия")
+        keyActions.options(saved ? ["Действия", "Проверить на Mac",
+                            binding?.b("enabled") == true ? "Отключить" : "Включить", "Удалить ключ"] :
+                           ["Действия","Удалить подключение"], value: "Действия")
+        providerIntro.toolTip = destination
         keyStatus.textColor = .secondaryLabelColor
         if personalKeys && !draft {
             keyStatus.stringValue = saved ? (endpoint.connected(spec) ? "Подключение сохранено" : "Подключение отключено") :
@@ -650,7 +679,7 @@ final class Settings: Surface, NSTextFieldDelegate {
     private func configureProvider(keepingDraft: Bool = false) {
         if !keepingDraft { clearKeyDraft() }
         workspace.stringValue = ""
-        workspace.isHidden = spec.s("id") != "qwen"
+        workspace.isHidden = spec.s("id") != "qwen" || !spec.s("name").isEmpty
         region.options(spec.strings("regions"))
         chosenModel = false
         list.stringValue = ""
@@ -670,7 +699,7 @@ final class Settings: Surface, NSTextFieldDelegate {
     func controlTextDidChange(_ notification: Notification) {
         if notification.object as? NSTextField === secret {
             if secret.stringValue.isEmpty { manualProvider = nil }
-            if manualProvider == nil, let hint = suggestedProvider, spec.s("id") != hint,
+            if manualProvider == nil, spec.s("name").isEmpty, let hint = suggestedProvider, spec.s("id") != hint,
                let i = providers.firstIndex(where: { $0.s("id") == hint }) {
                 provider.selectItem(at: i)
                 configureProvider(keepingDraft: true)
@@ -721,13 +750,19 @@ final class Settings: Surface, NSTextFieldDelegate {
             guard target.active, !target.isCLI, target.endpoint.connected(target.selected) || target.isGateway else { return }
             requested = target.endpoint
         } else {
-            guard secret.stringValue.isEmpty else { return }
             guard secret.stringValue.isEmpty, endpoint.connected(spec) || spec.s("id") == "vercel" else { return }
             requested = endpoint
             lastProbe = requested
         }
         pending = (requested, slot)
-        app.request(requested.request)
+        var request = requested.request
+        if !requested.name.isEmpty {
+            request["action"] = "discoverService"
+            request["name"] = requested.name
+            request["base"] = requested.base
+            request["revision"] = data.s("keyRevision")
+        }
+        app.request(request)
     }
     private func receiveCatalog(_ reply: Packet) {
         defer { pending = nil }
@@ -759,10 +794,59 @@ final class Settings: Surface, NSTextFieldDelegate {
         return names.isEmpty ? "Нет подключённых участников." : "Участники · " + names.joined(separator: ", ")
     }
 
+    private var hasItem: Bool {
+        guard let item = endpoint.binding(in: spec) else { return false }
+        return item["hasItem"] == nil || item.b("hasItem")
+    }
+
+    @objc func registerService() {
+        let option = addService.indexOfSelectedItem
+        addService.selectItem(at: 0)
+        guard index == 1, app.settings === self, app.page === self, !app.busyNow,
+              !inspectOnly, personalKeys, secret.stringValue.isEmpty, option == 1 || option == 2 else { return }
+        let other = option == 1
+        let name = entry("serviceName", "Название подключения")
+        let base = entry("serviceURL", "https://…/v1")
+        if !other { base.stringValue = destination }
+        base.isEditable = other
+#if CUSTOM_CONTROL_TESTS
+        guard ControlFixture.accept else { return }
+        name.stringValue = "Studio"
+        if other { base.stringValue = "https://models.example.org/v1" }
+#else
+        let dialog = NSAlert()
+        dialog.messageText = other ? "Другой совместимый API" : "Ещё одно подключение"
+        dialog.informativeText = other ?
+            "Укажите Base URL из документации сервиса OpenAI Chat Completions. Ключ добавляется на следующем шаге." :
+            "Для отдельного ключа этого сервиса задайте новое название. Регион · \(endpoint.region)."
+        let fields = NSView(frame:NSRect(x:0, y:0, width:365, height:78))
+        name.rect(0, 44, 365, 30)
+        base.rect(0, 4, 365, 30)
+        fields.addSubview(name)
+        fields.addSubview(base)
+        dialog.accessoryView = fields
+        dialog.addButton(withTitle:"Добавить")
+        dialog.addButton(withTitle:"Отмена")
+        dialog.window.initialFirstResponder = name
+        guard dialog.runModal() == .alertFirstButtonReturn else { return }
+#endif
+        var url = base.stringValue.clean
+        if url.hasSuffix("/") { url.removeLast() }
+        app.request(["action":"serviceKey", "provider":other ? "compatible" : endpoint.provider,
+                     "region":other ? "Global" : endpoint.region, "workspace":other ? "" : endpoint.workspace,
+                     "base":url, "name":name.stringValue.clean, "operation":"register",
+                     "revision":data.s("keyRevision"), "size":0])
+    }
+
     private func keyRequest(_ operation: String, size: Int = 0) -> Packet {
-        ["action":"connectionKey", "provider":endpoint.provider, "region":endpoint.region,
+        var packet: Packet = ["action":"connectionKey", "provider":endpoint.provider, "region":endpoint.region,
          "workspace":endpoint.workspace, "base":destination, "operation":operation,
          "revision":data.s("keyRevision"), "size":size]
+        if !endpoint.name.isEmpty {
+            packet["action"] = "serviceKey"
+            packet["name"] = endpoint.name
+        }
+        return packet
     }
 
     @objc func manageKey() {
@@ -771,7 +855,7 @@ final class Settings: Surface, NSTextFieldDelegate {
         guard self.index == 1, app.settings === self, app.page === self, !app.busyNow,
               !inspectOnly, personalKeys, secret.stringValue.isEmpty, let item = endpoint.binding(in: spec),
               !destination.isEmpty, (1...3).contains(index) else { return }
-        let operation = ["", "check", item.b("enabled") ? "disable" : "enable", "delete"][index]
+        let operation = hasItem ? ["", "check", item.b("enabled") ? "disable" : "enable", "delete"][index] : "delete"
         let packet = keyRequest(operation)
         if operation != "check" {
             let title = keyActions.itemTitle(at: index)
@@ -797,7 +881,7 @@ final class Settings: Surface, NSTextFieldDelegate {
             return
         }
         let mismatch = hint.flatMap { value in providers.first { $0.s("id") == value && value != spec.s("id") } }
-        let saved = personalKeys ? endpoint.binding(in: spec) != nil : spec.b("key")
+        let saved = personalKeys ? hasItem : spec.b("key")
         let packet: Packet = personalKeys ? keyRequest(saved ? "replace" : "add", size: bytes.count) :
             ["action":"storeKey", "provider":spec.s("id"), "replace":saved, "size":bytes.count]
         if personalKeys || saved || mismatch != nil {
@@ -863,15 +947,20 @@ final class Settings: Surface, NSTextFieldDelegate {
         if let providers = reply["providers"] as? [Packet], !providers.isEmpty {
             data = reply
             populate(loaded && !["saveSlots", "resetSlots", "activate"].contains(reply.s("action")))
+            if !reply.s("selectedService").isEmpty,
+               let i = providers.firstIndex(where:{ $0.s("name") == reply.s("selectedService") }) {
+                provider.selectItem(at:i)
+                configureProvider()
+            }
         }
         status.textColor = reply.s("status") == "ok" ? accent : .systemRed
         status.stringValue = reply.s("status") == "ok" ? reply.s("message") : reply.s("human_message")
         if panel != nil {
             status.stringValue = status.stringValue.replacingOccurrences(of:"«Готово»",with:"«К пульту»")
         }
-        if reply.s("action") == "discover" { receiveCatalog(reply) }
+        if ["discover","discoverService"].contains(reply.s("action")) { receiveCatalog(reply) }
         refresh()
-        if ["storeKey","connectionKey"].contains(reply.s("action")), reply.s("status") == "ok" {
+        if ["storeKey","connectionKey","serviceKey"].contains(reply.s("action")), reply.s("status") == "ok" {
             for slot in slots where slot.selected.s("id") == spec.s("id") { slot.resetCatalog() }
             resetCatalog()
             lastProbe = endpoint

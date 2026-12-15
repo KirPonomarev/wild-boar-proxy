@@ -47,7 +47,9 @@ final class RoleRow: Surface, NSTextFieldDelegate {
             let version = route.lowercased().hasPrefix(provider.lowercased() + " ")
                 ? provider + " " + route.dropFirst(provider.count + 1).capitalized : actor.s("model")
             let model = kind == "CLI" || version.isEmpty ? provider : version
-            source.stringValue = actor.b("ready") ? "\(model) · \(kind)" : "\(provider) · Проверьте подключение"
+            let service = actor.s("serviceName").isEmpty ? provider : actor.s("serviceName")
+            let routeLabel = !actor.s("serviceName").isEmpty || actor.s("provider") == "vercel" ? service : kind
+            source.stringValue = actor.b("ready") ? "\(model) · \(routeLabel)" : "\(service) · Проверьте подключение"
             if !actor.b("ready") { source.textColor = .systemRed }
         }
         source.toolTip = source.stringValue
@@ -204,6 +206,7 @@ final class BoarPanel: Surface {
     private var preview = false
     private var canRestore: Bool { preview && snapshot.b("canRestore") && !opened }
     var confirmRestore: (@escaping (Bool) -> Void) -> Void = { $0(false) }
+    var confirmDirectTest: (@escaping (Bool) -> Void) -> Void = { $0(false) }
     let preferences = Click("Настройки", "start-settings", symbol: "gearshape", flat: true)
     let start = Click("Открыть Codex", "start-open", primary: true)
     let progress = NSProgressIndicator()
@@ -272,6 +275,15 @@ final class BoarPanel: Surface {
             alert.addButton(withTitle: "Восстановить")
             alert.addButton(withTitle: "Отмена")
             alert.beginSheetModal(for: window) { reply($0 == .alertFirstButtonReturn) }
+        }
+        confirmDirectTest = { [weak self] reply in
+            guard let window = self?.window else { reply(false); return }
+            let alert = NSAlert()
+            alert.messageText = "Проверить «Только API» в Codex Custom?"
+            alert.informativeText = "В этой сборке режим предназначен для испытаний. Сообщения могут оплачиваться у сервиса. В новом чате отправьте две реплики и сверьте число запросов с графиком и кабинетом сервиса. Если их больше двух, остановите проверку."
+            alert.addButton(withTitle: "Отмена")
+            alert.addButton(withTitle: "Открыть для проверки")
+            alert.beginSheetModal(for: window) { reply($0 == .alertSecondButtonReturn) }
         }
         cost.alignment = .right
         profile.identify("start-profile")
@@ -879,6 +891,15 @@ final class BoarPanel: Surface {
             return
         }
         guard ready else { return }
+        if directAPI {
+            let revision = snapshot.s("revision")
+            confirmDirectTest { [weak self] accepted in
+                guard let self, accepted, self.waiting.isEmpty, self.directAPI,
+                      self.ready, !self.opened, self.snapshot.s("revision") == revision else { return }
+                self.sendRoles("open")
+            }
+            return
+        }
         sendRoles("open")
     }
     func openWorkspace() {
