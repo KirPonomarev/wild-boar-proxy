@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.25**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.26**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.25 · Graphite Compact for macOS.** The Apple Silicon DMG targets
+**0.9.26 · Graphite Compact for macOS.** The Apple Silicon DMG targets
 macOS 14.0 for both WBP interfaces. This is a compilation target.
 The separately installed official Codex client has its own requirements.
 Keep an existing approved
@@ -462,6 +462,8 @@ automatically.
 
 **Another service or a second key.** In **Провайдеры → Добавить** choose
 **Другой совместимый API…**. The form opens on the settings window.
+Reopening settings from the launcher preserves an outstanding confirmation.
+For additional connections, the service label and chat name are separate.
 Cancelling leaves the connection unchanged. If you change the selected
 service, region or configuration, open a fresh confirmation.
 Enter a connection name and the service's public

@@ -137,8 +137,9 @@ final class Slot: Surface, NSComboBoxDelegate {
             let name = selected.s("name")
             return name.range(of: #"^[\p{L}][\p{L}\d_-]{0,29}$"#, options:.regularExpression) == nil ? "Agent" : name
         }
+        let standard = providers.first { $0.s("id") == providerID && $0.s("name").isEmpty }
         var base = ["deepseek": "DIP", "kimi": "KIM", "qwen": "QW", "gemini": "GEM"][providerID]
-            ?? selected.s("label")
+            ?? standard?.s("label") ?? providerID
         if providerID == "openrouter" || isGateway {
             let family = model.stringValue.lowercased().split(separator: "/").last.map(String.init) ?? ""
             let names = ["deepseek": "DIP", "kimi": "KIM", "qwen": "QW", "glm": "GLM",
@@ -225,13 +226,16 @@ final class Slot: Surface, NSComboBoxDelegate {
     func pickProvider() {
         if selected.isEmpty { return }
         let spec = selected
-        if !separateNames { alias.stringValue = isGateway ? "Vercel" : spec.s("id") == "deepseek" ? "DIP" : spec.s("label") }
         transport.options(spec.b("cli") ? ["API", "CLI"] : ["API"], value: "API")
         region.options(spec.strings("regions"))
         workspace.stringValue = ""
         chosenModel = false
         discoveredAt = nil
         model.displayModels(spec.strings("models"))
+        if !separateNames {
+            alias.stringValue = !spec.s("name").isEmpty ? suggestedName :
+                isGateway ? "Vercel" : spec.s("id") == "deepseek" ? "DIP" : spec.s("label")
+        }
         update()
     }
     @objc func chooseModel() {
@@ -802,6 +806,7 @@ final class Settings: Surface, NSTextFieldDelegate {
     // Keep the approval on the settings window. A reply is usable once, and
     // only for the exact provider, address and revision shown to the user.
     private var providerPrompt: UUID?
+    var awaitingProviderReply: Bool { providerPrompt != nil }
     private func providerSheet(_ dialog: NSAlert, cancelFirst: Bool = false,
                                completion: @escaping (Settings?) -> Void) {
         guard providerPrompt == nil, let owner = window, owner === app.window,

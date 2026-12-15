@@ -799,6 +799,20 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         app.display(v)
         let panel = v.panel!
         check(v.index == 2 && panel.plot.options == GraphOptions(15))
+        // A connection's descriptive title can contain spaces and punctuation.
+        // Automatic names for named and default connections use the same provider.
+        for service in config.rows("providers") {
+            let slot = Slot(0)
+            slot.useNameFields()
+            slot.configure([service], [:], keep:false)
+            let standard = slot.draftName
+            var named = service
+            named["name"] = "Second"
+            named["label"] = "Second · " + service.s("label")
+            slot.configure([named, service], [:], keep:false)
+            check(slot.selected.s("name") == "Second")
+            check(!standard.isEmpty && slot.draftName == standard, "invalid named service alias " + service.s("id"))
+        }
         for size in [NSSize(width:976,height:560), NSSize(width:1180,height:620), NSSize(width:1400,height:790)] {
             app.window.setContentSize(size)
             click(v.links[2])
@@ -959,6 +973,11 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
             check(fields.count == 2 && fields[1].isEditable && fields[1].stringValue.isEmpty)
             fields[0].stringValue = "Fixture"
             fields[1].stringValue = "https://models.example.org/v1"
+            for pane in ["profiles", "participants"] {
+                app.receive(["event":"settings","pane":pane])
+                check(v.index == 1 && app.page === v && fields[0].stringValue == "Fixture",
+                      "reopening the panel moved a pending provider form")
+            }
             let dismiss = ControlFixture.completeSheet!
             choose(v.addService, 2)
             check(ControlFixture.sheet?.messageText == "Другой совместимый API")
@@ -1020,6 +1039,37 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
             v.secret.stringValue = "synthetic-only"
             v.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: v.secret))
             check(v.saveKey.isEnabled && !v.discover.isEnabled)
+            if CommandLine.arguments.count == 2 {
+                // Only the isolated test runner passes a write end of a synthetic pipe.
+                ControlFixture.holdSheet = true
+                for pass in 0..<3 {
+                    if pass > 0 {
+                        v.secret.stringValue = "synthetic-only"
+                        v.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: v.secret))
+                    }
+                    click(v.saveKey)
+                    check(v.secret.stringValue.isEmpty && ControlFixture.packets.isEmpty)
+                    check(ControlFixture.sheet?.informativeText.contains(custom.s("base")) == true)
+                    let respond = ControlFixture.completeSheet!
+                    app.receive(["event":"settings","pane":"profiles"])
+                    check(v.index == 1 && !app.busyNow)
+                    let oldRevision = v.data.s("keyRevision")
+                    if pass == 1 { v.data["keyRevision"] = "changed" }
+                    respond(pass == 0 ? .alertSecondButtonReturn : .alertFirstButtonReturn)
+                    v.data["keyRevision"] = oldRevision
+                    if pass == 2 {
+                        let packet = expect("serviceKey")
+                        check(packet.s("operation") == "add" && packet.s("name") == "Studio")
+                        check(packet.n("size") == "synthetic-only".utf8.count && !String(describing:packet).contains("synthetic-only"))
+                        finish(["status":"blocked"])
+                    }
+                    respond(.alertFirstButtonReturn)
+                    check(ControlFixture.packets.isEmpty && !app.busyNow)
+                }
+                ControlFixture.holdSheet = false
+                ControlFixture.sheet = nil
+                ControlFixture.completeSheet = nil
+            }
             click(panel.profile)
             click(v.links[1])
             check(v.secret.stringValue.isEmpty && ControlFixture.packets.isEmpty)

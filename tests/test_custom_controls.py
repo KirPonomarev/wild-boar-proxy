@@ -60,8 +60,15 @@ def compile_suite(source, target):
 
 
 def run_suite(binary, data):
-    output = subprocess.run([str(binary)], input=json.dumps(data).encode(), cwd=binary.parent,
-                            stdout=subprocess.PIPE, check=True, timeout=120)
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, "rb") as reader:
+        with os.fdopen(write_fd, "wb"):
+            output = subprocess.run([str(binary), str(write_fd)], pass_fds=(write_fd,),
+                                    input=json.dumps(data).encode(), cwd=binary.parent,
+                                    stdout=subprocess.PIPE, check=True, timeout=120)
+        # One approved write at each of the three window sizes, none on cancel or stale revision.
+        if reader.read() != b"synthetic-only" * 3 or b"synthetic-only" in output.stdout:
+            raise AssertionError("Unexpected provider confirmation or provisioning channel")
     return json.loads(output.stdout)
 
 

@@ -157,6 +157,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case "focus": focus()
         case "settings":
             focus()
+            // A second click on the launcher must leave the pending sheet and
+            // its parent pane intact, even after the secure field was cleared.
+            guard settings?.awaitingProviderReply != true else { return }
             preferences()
             if setup.b("settingsOnly") && !busyNow && settings?.secret.stringValue.isEmpty == true {
                 settings?.show(data.s("pane") == "profiles" ? 2 : 0)
