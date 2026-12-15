@@ -634,15 +634,19 @@ class NativeMacTests(unittest.TestCase):
             late = Path(folder) / "late"
             # Closing the input pipe does not interrupt a file open. The
             # first process must be retired before another status can retry.
-            late.write_text(
-                "#!/bin/sh\n"
-                "read -r line || exit 2\n"
-                "if test -f \"$0.once\"; then printf '%s\\n' '{\"status\":\"ok\",\"marker\":\"recovered\"}'; exit 0; fi\n"
-                ": > \"$0.once\"\n"
-                "printf '%s\\n' '{\"boot\":\"settings\"}' '{\"boot\":\"storage\"}' '{\"boot\":\"profile\"}'\n"
-                "exec /bin/sleep 6\n"
-            )
-            late.chmod(0o700)
+            for stage in ("storage", "profile"):
+                stalled = late.with_suffix("." + stage)
+                advance = "printf '%s\\n' '{\"boot\":\"profile\"}'\n" if stage == "profile" else ""
+                stalled.write_text(
+                    "#!/bin/sh\n"
+                    "read -r line || exit 2\n"
+                    "if test -f \"$0.once\"; then printf '%s\\n' '{\"status\":\"ok\",\"marker\":\"recovered\"}'; exit 0; fi\n"
+                    ": > \"$0.once\"\n"
+                    "printf '%s\\n' '{\"boot\":\"settings\"}' '{\"boot\":\"storage\"}'\n"
+                    "/bin/sleep 0.60\n"
+                    + advance + "exec /bin/sleep 6\n"
+                )
+                stalled.chmod(0o700)
             closed = Path(folder) / "closed"
             closed.write_text("#!/bin/sh\nread -r line || exit 2\nexec 1>&-\nexec /bin/sleep 6\n")
             closed.chmod(0o700)

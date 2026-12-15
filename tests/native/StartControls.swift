@@ -104,30 +104,36 @@ struct StartChecks {
         require(changed[0].n("worker") > 1 && changed[2].n("worker") > 1 &&
                 changed[0].n("worker") != changed[2].n("worker"), "profile needs a new controller")
         require(UUID(uuidString: changed[0].s("window")) != nil && changed[0].s("window") == changed[2].s("window"))
-        let stalled = ControllerPipe(URL(fileURLWithPath: late), checkMilliseconds: 350)
-        var refused = [String]()
-        var reason = ""
-        for action in ["status", "open"] {
-            stalled.send(["action": action]) { packet in
-                refused.append(packet.s("machine_error_code"))
-                if action == "status" {
-                    reason = packet.s("human_message")
-                    require(packet.b("offerFolder"))
-                } else { require(!packet.b("offerFolder")) }
+        // The fixture pauses for 600 ms at storage. Only one peer advances
+        // to profile. A timeout before that message must not offer a folder.
+        for stage in ["storage", "profile"] {
+            let url = URL(fileURLWithPath: late).appendingPathExtension(stage)
+            let stalled = ControllerPipe(url, checkMilliseconds: 2000)
+            var events = [String](), refused = [Packet]()
+            let limit = Date().addingTimeInterval(5)
+            for action in ["status", "open"] {
+                stalled.send(["action": action], progress: { events.append($0) }) { refused.append($0) }
             }
+            while refused.count < 2 && Date() < limit {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            let profile = stage == "profile"
+            let expected = ["settings", "storage"] + (profile ? ["profile"] : [])
+            require(events == expected, "expected stall at \(stage), observed \(events)")
+            require(refused.count == 2 && refused.allSatisfy {
+                $0.s("status") == "blocked" && $0.s("machine_error_code") == "WBP_LAUNCHER_OFFLINE"
+            }, "no replay on \(stage) timeout")
+            require(refused[0].s("human_message").contains(profile ? "профил" : "Диск"), "wrong stage \(stage)")
+            require(refused[0].b("offerFolder") == profile && !refused[1].b("offerFolder"),
+                    "offer a folder only when checking the profile, observed \(events)")
+            var recovered = ""
+            stalled.send(["action": "status"]) { packet in recovered = packet.s("marker") }
+            let retryLimit = Date().addingTimeInterval(2)
+            while recovered.isEmpty && Date() < retryLimit {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            require(recovered == "recovered", "next check failed after a stall at \(stage)")
         }
-        while refused.count < 2 && Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
-        require(refused == ["WBP_LAUNCHER_OFFLINE", "WBP_LAUNCHER_OFFLINE"], "no replay on timeout")
-        require(reason.contains("профил"), "show the actual blocked stage")
-        var recovered = ""
-        stalled.send(["action": "status"]) { packet in recovered = packet.s("marker") }
-        let retryLimit = Date().addingTimeInterval(2)
-        while recovered.isEmpty && Date() < retryLimit {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
-        require(recovered == "recovered", "a hung first check left a worker blocking the next status")
         func check(_ pipe: ControllerPipe) -> Packet {
             var packet: Packet?
             pipe.send(["action": "status"]) { packet = $0 }
