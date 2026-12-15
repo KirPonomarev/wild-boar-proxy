@@ -25,6 +25,15 @@ SOURCE = "https://github.com/KirPonomarev/wild-boar-proxy"
 INPUTS = ("wild_boar_proxy", "wbp_codex_auth_command.py", "CANON.md", "README.md",
           "LICENSE", "NETWORK_SOURCE_OFFER.md", "THIRD_PARTY_NOTICES.md", "EXPERIMENT_NOTICE.md")
 GUIDE = "Установка.txt"
+NOTICES = ("LICENSE", "THIRD_PARTY_NOTICES.md", GUIDE)
+LAUNCHER = "Contents/MacOS/WildBoarProxy"
+HELPER = "Contents/Helpers/Codex Custom.app/Contents/MacOS/CodexCustom"
+PROGRAMS = (
+    LAUNCHER, HELPER,
+    "Contents/Resources/Workflow.sh",
+    "Contents/Resources/Python/bin/python3.14",
+    "Contents/Resources/app/wbp_codex_auth_command.py",
+)
 CHANNELS = {"beta": "Тестовый", "stable": "Стабильный"}
 VERSION = r"(?:0|[1-9][0-9]{0,5})"
 MAX_DMG = 150 * 1024 * 1024
@@ -118,10 +127,10 @@ def verify_target(executable, src, env):
 
 def verify_app(app, src, status, env):
     # These are files in our own fresh build, never code supplied as an update.
-    launcher = app / "Contents/MacOS/WildBoarProxy"
+    launcher = app / LAUNCHER
     run(["/usr/bin/codesign", "--verify", "--strict", "--deep", str(app)], src, env)
     verify_target(launcher, src, env)
-    verify_target(app / "Contents/Helpers/Codex Custom.app/Contents/MacOS/CodexCustom", src, env)
+    verify_target(app / HELPER, src, env)
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     require(info["CFBundleShortVersionString"] == info["CFBundleVersion"] == status["version"]
             and info["CFBundleIdentifier"] == "com.kirponomarev.wildboarproxy.workflow",
@@ -176,21 +185,46 @@ WBP — независимый проект. Лицензия AGPL-3.0-or-later 
 """
 
 
+def media_permissions(media, *, prepare=False):
+    """Set modes only in private staging. Check them independently on the mounted image."""
+    app = media / APP
+    require(stat.S_ISDIR(app.lstat().st_mode), "Unexpected app file type")
+    programs = {app / name for name in PROGRAMS}
+    notices = {media / name for name in NOTICES}
+    modes = {}
+    for path in (app, *app.rglob("*"), *notices):
+        info = path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            require(path not in programs and path not in notices, "Unexpected directory")
+            modes[path] = 0o755
+        else:
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "Unexpected media file type")
+            modes[path] = 0o755 if path in programs else 0o644
+    require(programs.issubset(modes), "Missing packaged program")
+    for path, mode in modes.items():
+        if prepare and stat.S_IMODE(path.lstat().st_mode) != mode:
+            path.chmod(mode)
+        require(stat.S_IMODE(path.lstat().st_mode) == mode, "Incorrect media mode")
+
+
 def disk_image(src, temp, env, app, status, target, instructions):
     media, mount = temp / "media", temp / "mounted"
     media.mkdir()
+    media.chmod(0o755)
     mount.mkdir()
     app.rename(media / APP)
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         shutil.copyfile(src / name, media / name)
     (media / GUIDE).write_text(instructions, encoding="utf-8")
+    media_permissions(media, prepare=True)
     hdi = "/usr/bin/hdiutil"
     run([hdi, "create", "-quiet", "-volname", "WBP " + status["version"], "-srcfolder", str(media),
          "-format", "UDZO", "-fs", "HFS+", "-o", str(target)], temp, env)
     run([hdi, "verify", "-quiet", str(target)], temp, env)
     run([hdi, "attach", "-quiet", "-readonly", "-nobrowse", "-mountpoint", str(mount), str(target)], temp, env)
     try:
-        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", GUIDE):
+        media_permissions(mount)
+        for name in NOTICES:
             require(digest(mount / name) == digest(media / name), "Missing or changed notice")
         verify_app(mount / APP, src, status, env)
     finally:

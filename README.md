@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.22**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.23**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.22 · Graphite Compact for macOS.** The Apple Silicon DMG targets
+**0.9.23 · Graphite Compact for macOS.** The Apple Silicon DMG targets
 macOS 14.0 for both WBP interfaces. This is a compilation target.
 The separately installed official Codex client has its own requirements.
 Keep an existing approved
@@ -876,6 +876,13 @@ its checksum and a JSON record of the source commit and component hashes.
 It has read-only access to the code and no release step. The image includes
 the AGPL license, third-party notices and installation instructions.
 Keep technical manifests and local deployment files private.
+
+Starting with 0.9.23 the DMG builder sets predictable access modes on
+the staged application and notices, including both native launchers.
+It checks them again after mounting the image read-only. Private build
+directories and user profiles keep their original permissions. This
+fixes a packaging problem with restrictive build masks. Gatekeeper can
+still block the ad hoc build on a different Mac.
 
 ### Building and restoring a local version
 

@@ -6,6 +6,8 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -38,6 +40,75 @@ class DiskImageTests(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.folder = self.root / "output"
         self.folder.mkdir()
+
+    def private_app(self):
+        app = self.root / dmg.APP
+        for path in ("MacOS/WildBoarProxy", "Helpers/Codex Custom.app/Contents/MacOS/CodexCustom",
+                     "Resources/Workflow.sh", "Resources/Python/bin/python3.14",
+                     "Resources/app/wbp_codex_auth_command.py", "Info.plist"):
+            item = app / "Contents" / path
+            item.parent.mkdir(parents=True, exist_ok=True)
+            item.write_bytes(b"fixture")
+            item.chmod(0o600 if path == "Info.plist" else 0o700)
+        for folder in (app, *app.rglob("*")):
+            if folder.is_dir():
+                folder.chmod(0o700)
+        return app
+
+    def make_image(self, app, change=None):
+        def fake_hdi(cmd, cwd, env):
+            if cmd[1] == "attach":
+                self.assertIn("-readonly", cmd)
+                mount = self.root / "mounted"
+                shutil.copytree(self.root / "media", mount, dirs_exist_ok=True)
+                if change:
+                    change(mount / dmg.APP)
+
+        with patch.object(dmg, "run", side_effect=fake_hdi):
+            dmg.disk_image(dmg.ROOT, self.root, {}, app, valid_status(), self.folder / "test.dmg", "test")
+
+    def test_private_build_produces_readable_media_and_executable_launchers(self):
+        self.root.chmod(0o700)
+        with patch.object(dmg, "verify_app") as verify:
+            self.make_image(self.private_app())
+            verify.assert_called_once()
+        mount = self.root / "mounted"
+        self.assertEqual(stat.S_IMODE((mount / dmg.APP / "Contents/MacOS/WildBoarProxy").stat().st_mode), 0o755)
+        for item in mount.rglob("*"):
+            executable = item.name in {"WildBoarProxy", "CodexCustom", "Workflow.sh", "python3.14",
+                                       "wbp_codex_auth_command.py"}
+            self.assertEqual(stat.S_IMODE(item.stat().st_mode), 0o755 if item.is_dir() or executable else 0o644,
+                             str(item.relative_to(self.root)))
+        self.assertEqual(stat.S_IMODE(self.root.stat().st_mode), 0o700)
+
+    def test_mode_drift_on_remount_stops_before_app_probe(self):
+        with patch.object(dmg, "verify_app") as verify, self.assertRaisesRegex(ValueError, "mode"):
+            self.make_image(self.private_app(), lambda app: (app / "Contents/MacOS/WildBoarProxy").chmod(0o700))
+        verify.assert_not_called()
+        main = self.root / "mounted" / dmg.APP / "Contents/MacOS/WildBoarProxy"
+        self.assertEqual(stat.S_IMODE(main.stat().st_mode), 0o700)
+
+    def test_incomplete_program_set_stops_before_image_creation(self):
+        app = self.private_app()
+        (app / "Contents/Helpers/Codex Custom.app/Contents/MacOS/CodexCustom").unlink()
+        with patch.object(dmg, "run") as run, self.assertRaisesRegex(ValueError, "Missing packaged program"):
+            dmg.disk_image(dmg.ROOT, self.root, {}, app, valid_status(), self.folder / "test.dmg", "test")
+        run.assert_not_called()
+
+    def test_links_never_change_files_outside_staging(self):
+        other = self.root / "outside"
+        other.write_bytes(b"private")
+        other.chmod(0o600)
+        app = self.private_app()
+        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", dmg.GUIDE):
+            (self.root / name).write_bytes(b"fixture")
+        for kind in ("hardlink_to", "symlink_to"):
+            link = app / "Contents/Resources/link"
+            getattr(link, kind)(other)
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "file type"):
+                dmg.media_permissions(self.root, prepare=True)
+            self.assertEqual(stat.S_IMODE(other.stat().st_mode), 0o600)
+            link.unlink()
 
     def files(self, channel="beta"):
         image = self.folder / dmg.filename(VERSION, channel)

@@ -887,6 +887,14 @@ The verifier checks the fixed bootstrap script and pinned runtime tree without
 executing any code from the package. Unexpected contents invalidate the package
 even if the adjacent checksums have been regenerated.
 
+The local Apple Silicon image builder `tools/build_macos_dmg.py` separately
+checks POSIX modes on the read-only mounted DMG before the startup probe.
+The application tree digest covers relative names and bytes. The media
+check requires 0755 for directories and the listed programs, and 0644 for
+resources and notices. A mismatch stops the build with `WBP_DMG_FAILED`.
+The receipt retains `signature=ad-hoc` and `notarized=false`. macOS
+distribution assessment and first launch require separate verification.
+
 The launchable package surface must not include runtime/private data such as
 auth files, runtime dumps, logs, `.env`, or `~/.codex-custom-cli` material.
 
