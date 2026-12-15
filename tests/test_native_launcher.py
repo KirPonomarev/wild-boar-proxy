@@ -4,6 +4,7 @@
 import io
 import json
 import os
+import shlex
 import shutil
 from pathlib import Path
 import subprocess
@@ -27,11 +28,12 @@ class NativeStartTests(unittest.TestCase):
         self.binding = SimpleNamespace(label="Fixture", plan="free", profile="never-emit")
         self.registry = {"private": "never-emit"}
         self.client = Mock(process=None, workspace=None)
+        self.client.companion.personal = None
         self.client.state.live_dispatch_authorized = True
         self.client._launch_snapshot.side_effect = lambda: (self.binding, self.registry, self.connections, self.revision)
         self.revision = "ab" * 32
         self.client.launch.return_value = {"status": "ok", "window": 40, "pid": 42, "machine_error_code": "OK"}
-        self.engine = Mock()
+        self.engine = Mock(personal=None)
         self.status = {"status": "ok", "workflow_health": {"live_configuration_ready": True,
                                                          "provider_request_sent": False}}
         for name, value in (("chat_actors", self.actors), ("build_workflow_health_snapshot", self.status)):
@@ -536,6 +538,16 @@ class NativeMacTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             exe = Path(folder) / "start"
             compile_start(exe)
+            script = Path(folder) / "setup simulator"
+            imports = [str(Path(panel.__file__).resolve().parents[1]), str(Path(__file__).resolve().parents[1])]
+            fixture = ("import sys; sys.path[:0]=" + repr(imports) + "; "
+                       "from tests.test_personal_install import simulated_setup; raise SystemExit(simulated_setup())")
+            script.write_text("#!/bin/sh\n"
+                              "test \"$#\" = 1 && test \"$1\" = --native-setup && test -z \"$FIXTURE_PARENT\" || exit 2\n"
+                              "exec " + shlex.join([sys.executable, "-I", "-B", "-c", fixture]) + "\n")
+            script.chmod(0o700)
+            subprocess.run([exe, "--personal", script], cwd=folder, timeout=30, check=True,
+                           env=dict(os.environ, FIXTURE_PARENT="not-in-the-child"))
             from tests.test_native_metrics import make_metrics_peer
 
             graph_peer = Path(folder) / "metrics controller"

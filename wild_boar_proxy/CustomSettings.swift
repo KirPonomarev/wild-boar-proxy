@@ -544,9 +544,15 @@ final class Settings: Surface, NSTextFieldDelegate {
         region.isEnabled = ready && region.numberOfItems > 1
         updateKeyPreview()
         let pos = chosen.indexOfSelectedItem
-        activate.isEnabled = editable && profiles.indices.contains(pos) && !profiles[pos].b("selected")
+        let managed = data.b("managedProfile")
+        for field in [activate, addTitle, loginName, login] as [NSView] { field.isHidden = managed }
+        chosen.isEnabled = ready && !managed
+        if managed {
+            notice.stringValue = "Этот профиль закреплён за отдельным окном Codex. Чтобы изменить доступ к внешним API, закройте окно и нажмите на имя профиля в пульте WBP."
+        }
+        activate.isEnabled = editable && !managed && profiles.indices.contains(pos) && !profiles[pos].b("selected")
         login.emphasize(app.busy == "enroll" ? "Отменить вход" : "Получить код")
-        login.isEnabled = editable || app.busy == "enroll"
+        login.isEnabled = !managed && (editable || app.busy == "enroll")
         if app.busyNow {
             status.stringValue = app.busy == "enroll" ? "Ожидаю подтверждение отдельного входа…" :
                 app.busy == "discover" ? "Загружаю список моделей…" : "Проверяю…"
@@ -738,7 +744,7 @@ final class Settings: Surface, NSTextFieldDelegate {
         }
     }
     func beginLogin() {
-        guard !inspectOnly else { return }
+        guard !inspectOnly, !data.b("managedProfile") else { return }
         if app.busy == "enroll" { app.stop(); return }
         let name = loginName.stringValue.clean
         guard !name.isEmpty else {

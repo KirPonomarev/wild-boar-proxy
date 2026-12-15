@@ -182,6 +182,7 @@ final class BoarPanel: Surface {
     var deliver: (Packet) -> Void = { _ in }
     var adjustSize: () -> Void = {}
     var chooseStorage: (@escaping (Bool?) -> Void) -> Void = { $0(false) }
+    var beginSetup: (@escaping (String?) -> Void) -> Void = { $0("Повторите проверку установки.") }
     private var offerFolder = false
     private(set) var rows = [RoleRow]()
     private(set) var snapshot = Packet()
@@ -391,8 +392,9 @@ final class BoarPanel: Surface {
         start.toolTip = verifyingUpdate ? "\(verificationTitle) без открытия окна (⌘O)" :
             (opened ? "Вернуться в своё окно (⌘O)" : "Открыть отдельное окно (⌘O)")
         if !setupCode.isEmpty {
-            start.emphasize("Проверить ещё раз")
-            start.toolTip = "Повторить проверку установки без запуска Codex"
+            let signup = setupCode == "WBP_SETUP_PROFILE_REQUIRED"
+            start.emphasize(signup ? "Войти в отдельный профиль" : "Проверить ещё раз")
+            start.toolTip = signup ? "Получить код входа через OpenAI" : "Повторить проверку установки без запуска Codex"
         }
         cost.stringValue = selectedMode != "chatgpt_only" && visible.contains { $0.actor.s("transport") == "api" }
             ? "Запросы к API платные" : ""
@@ -406,6 +408,7 @@ final class BoarPanel: Surface {
         var detail: String?
         if !idle {
             info.stringValue = waiting == "folder" ? "Ожидаю подтверждения папки WBP…" :
+                waiting == "profile_setup" ? "Ожидаю подтверждения отдельного входа…" :
                 waiting == "status" ? "Проверяю настройки…" :
                 waiting == "verify_update" ? "Сверяю подпись, профиль и доступные модели…" :
                 waiting == "restore_profile" ? "Проверяю временные настройки…" :
@@ -553,6 +556,24 @@ final class BoarPanel: Surface {
     }
     func settings(profile: Bool = false) {
         guard preferences.isEnabled else { return }
+        if let allowed = snapshot["externalConsent"] as? Bool, profile || !allowed {
+            guard let window, window.attachedSheet == nil else { return }
+            let sheet = NSAlert()
+            sheet.messageText = profileButton.title
+            let locked = opened || !valid || officialState != "ready"
+            sheet.informativeText = (allowed ? "Внешние API разрешены." : "Включён только Codex.") +
+                "\n\nЗадачи, отправленные участникам API, обрабатываются внешними сервисами и могут быть платными." +
+                (locked ? "\n\nЧтобы изменить доступ, закройте отдельное окно и проверьте статус." : "")
+            let revision = snapshot.s("revision")
+            if !locked { sheet.addButton(withTitle: allowed ? "Отключить API" : "Разрешить API") }
+            sheet.addButton(withTitle: locked ? "Готово" : "Отмена")
+            sheet.beginSheetModal(for: window) { [weak self] answer in
+                guard let self, !locked, answer == .alertFirstButtonReturn, !self.opened,
+                      revision == self.snapshot.s("revision") else { return }
+                self.send(["action":"api_consent", "enabled": !allowed, "revision":revision])
+            }
+            return
+        }
         var packet: Packet = ["action": "settings"]
         if profile { packet["pane"] = "profiles" }
         if let plotChoice { packet["graph"] = plotChoice }
@@ -584,6 +605,8 @@ final class BoarPanel: Surface {
                 help = "Официальное приложение должно находиться в папке «Приложения». После установки повторите проверку."
             case "WBP_SETUP_RUNTIME":
                 help = "Этой локальной сборке нужен Python, выбранный при сборке WBP."
+            case "WBP_SETUP_PROFILE_REQUIRED":
+                help = "Нажмите «Войти в отдельный профиль». После входа на сайте OpenAI сверьте аккаунт и подтвердите сохранение."
             case "WBP_SETUP_STORAGE_MISSING":
                 help = "Убедитесь, что диск с данными WBP подключён и разблокирован. Вторая папка создана не будет."
             case "WBP_SETUP_BINDING_INVALID", "WBP_SETUP_CONFIG_INVALID":
@@ -622,6 +645,16 @@ final class BoarPanel: Surface {
     }
     func launch() {
         guard start.isEnabled else { return }
+        if setupCode == "WBP_SETUP_PROFILE_REQUIRED" {
+            waiting = "profile_setup"
+            update()
+            beginSetup { [weak self] error in
+                guard let self, self.waiting == "profile_setup" else { return }
+                self.waiting = ""
+                if let error { self.show(error, error: true) } else { self.check() }
+            }
+            return
+        }
         if !setupCode.isEmpty { check(); return }
         if opened { send(["action": "focus"]); return }
         if verifyingUpdate {
@@ -678,6 +711,10 @@ final class BoarPanel: Surface {
     func receive(_ result: Packet) {
         let request = waiting
         waiting = ""
+        if request == "api_consent" && result.b("consentSaved") && result.s("status") == "ok" {
+            check()
+            return
+        }
         if request == "restore_profile" && result.b("restored") && result.s("status") == "ok" {
             check()
             return
@@ -809,10 +846,11 @@ final class BoarPanel: Surface {
         if name.isEmpty { profile.stringValue = "Профиль не подтверждён" }
         profile.toolTip = profile.stringValue
         let anyCLI = actors.contains { $0.s("transport") == "cli" }
-        let solo = actors.count == 1 && actors[0].b("primary")
+        let solo = (actors.count == 1 && actors[0].b("primary")) || (result["externalConsent"] as? Bool == false)
         for i in [0, 2] { mode.setEnabled(!solo, forSegment: i) }
         if solo { mode.selectedSegment = 1 }
-        mode.toolTip = solo ? "Добавьте участника в настройках, чтобы включить режимы с API." : nil
+        mode.toolTip = result["externalConsent"] as? Bool == false ? "Разрешите внешние API в настройках профиля." :
+            (solo ? "Добавьте участника в настройках, чтобы включить режимы с API." : nil)
         mode.setLabel(anyCLI && !result.b("official") ? "Codex + агенты" : "Codex + API", forSegment: 0)
         mode.setLabel(anyCLI ? "Только агенты" : "Только API", forSegment: 2)
         if request == "verify_update" && result.s("desktopState") == "ready" && !changed && ready {

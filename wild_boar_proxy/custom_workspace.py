@@ -315,6 +315,8 @@ class Workspace:
     def settings(self):
         offered = self.profiles.bindings()
         settings = {"profiles": self.profiles.items(offered), **self.providers.catalogue()}
+        if self.profiles.base.personal is not None:
+            settings["managedProfile"] = True
         self._profile_menu = offered
         return settings
 
@@ -713,6 +715,12 @@ class Workspace:
         action = ""
         try:
             action = _require(data)
+            base = self.profiles.base
+            if base.personal is not None:
+                from .personal_install import check
+                check(base)
+                if not base.personal.external or self.state.live_dispatch_authorized is not True:
+                    raise CompanionError("WBP_SETUP_CONSENT", "Внешние API отключены в этом профиле.")
             result = self._command(action, data, emit)
             if self._profile is not None:
                 self.require_profile()

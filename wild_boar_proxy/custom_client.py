@@ -215,7 +215,9 @@ class NativeClient:
         connections = self.state.adapter.public_connections()
         # A page may outlive an account switch or a change behind a reused alias.
         # Bind the displayed selection to this panel without publishing local ids.
-        data = json.dumps([binding, registry, connections], sort_keys=True).encode()
+        personal = getattr(self.companion, "personal", None)
+        consent = [personal.receipt, personal.external] if personal is not None else []
+        data = json.dumps([binding, registry, connections, consent], sort_keys=True).encode()
         revision = hmac.new(self._revision_key, data, "sha256").hexdigest()
         return binding, registry, connections, revision
 
@@ -255,6 +257,8 @@ class NativeClient:
 
     def launch(self, mode: str, choices: dict, *, launch_revision: str = "",
                inspect_only: bool = False) -> dict:
+        if getattr(self.companion, "personal", None) and not self.companion.personal.external:
+            return _blocked("WBP_SETUP_CONSENT", "Разрешите внешние API в настройках профиля.")
         if inspect_only and (mode != "settings" or self.companion.custom is not True):
             return _blocked("WBP_CUSTOM_BUSY", "Проверьте окно настроек.")
         if not self.lock.acquire(blocking=False):

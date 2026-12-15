@@ -152,7 +152,8 @@ def verify_executable() -> None:
 class _Channel:
     """Bounded, sequential stdio. Never forward raw RPC packets or stderr."""
 
-    def __init__(self, profile: Path, scratch: Path, *, enroll: bool = False, desktop_check: bool = False) -> None:
+    def __init__(self, profile: Path, scratch: Path, *, enroll: bool = False, desktop_check: bool = False,
+                 personal: bool = False) -> None:
         self.buffer = bytearray()
         self.sequence = 0
         self.plan = "" if enroll else "free"
@@ -165,16 +166,22 @@ class _Channel:
             "notify": [], "web_search": "disabled", "sandbox_mode": "read-only",
             "approval_policy": "never", "log_dir": str(scratch), "sqlite_home": str(scratch),
         }
-        if desktop_check:
+        if desktop_check or personal:
             # A dotted override also creates a missing server table. The
             # update guard has no bridge, so that table would lack a transport.
-            servers = tomllib.loads(_private_file(profile / "config.toml", 65536).decode()).get("mcp_servers")
-            if not isinstance(servers, dict) or set(servers) not in ({"node_repl"}, {"node_repl", "wbp"}):
+            settings = tomllib.loads(_private_file(profile / "config.toml", 65536).decode())
+            servers = settings.get("mcp_servers", {})
+            if (not isinstance(servers, dict) or set(servers) - {"node_repl", "wbp"}
+                    or (personal and settings.get("cli_auth_credentials_store") != "file")
+                    or (not personal and "node_repl" not in servers)):
                 raise CompanionError("WBP_COMPANION_CONFIG", "Проверьте настройки отдельного профиля.")
+            if "node_repl" not in servers:
+                del overrides["mcp_servers.node_repl.enabled"]
             if "wbp" in servers:
                 # The actual launch overlay has a bridge. Never start it for a probe.
                 overrides["mcp_servers.wbp.enabled"] = False
         if enroll:
+            overrides.pop("mcp_servers.node_repl.enabled", None)
             # The only writable login home is a freshly allocated scratch child.
             if (profile != scratch / "codex-home" or scratch.resolve(strict=True) != scratch
                     or not _private_directory(profile) or not _private_directory(scratch)
@@ -270,6 +277,16 @@ class _Delegation:
     coding: bool = False
 
 
+@dataclass(frozen=True)
+class PersonalBinding:
+    """Confirmed native setup. Never accepted by the web control plane."""
+
+    workspace: str
+    framework: str
+    external: bool
+    receipt: str
+
+
 @dataclass
 class WorkflowCompanion:
     root: Path
@@ -278,6 +295,7 @@ class WorkflowCompanion:
     pin: dict[str, int]
     plan: str = "free"
     enrolled: bool = False
+    personal: PersonalBinding | None = field(default=None, kw_only=True, repr=False)
     custom: bool = field(default=False, init=False)
     cancel: Event = field(default_factory=Event, init=False)
     _models: list[dict[str, Any]] = field(default_factory=list, init=False)
@@ -316,22 +334,26 @@ class WorkflowCompanion:
             config_text = _private_file(profile / "config.toml", 65536).decode()
             if self._desktop_config is not None:
                 config_text = self._desktop_config(config_text)
-            if self.enrolled:
+            if self.enrolled and self.personal is None:
                 if config_text != _LOGIN_CONFIG or not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", self.plan):
                     raise error
                 return
-            if self.plan != "free":
+            if self.personal is None and self.plan != "free":
                 raise error
             config = tomllib.loads(config_text)
+            if self.personal is not None:
+                if not self.enrolled or config.pop("cli_auth_credentials_store", None) != "file":
+                    raise error
             # Preserve a documented choice made by the native client. Its
             # presence does not confer eligibility or select a service tier.
             if (("service_tier" in config and config["service_tier"] != "fast")
                     or (isinstance(config.get("features"), dict) and set(config["features"]) == {"fast_mode"})):
                 raise CompanionError(SPEED_UNSUPPORTED, SPEED_MESSAGE)
-            if set(config) - {"plugins", "marketplaces", "mcp_servers", "notify",
-                              "model", "model_reasoning_effort", "service_tier", "projects", "desktop"} or (
-                set(config.get("mcp_servers", {})) != {"node_repl"}
-            ):
+            servers = config.get("mcp_servers")
+            fresh = self.personal is not None and "mcp_servers" not in config
+            if (set(config) - {"plugins", "marketplaces", "mcp_servers", "notify",
+                               "model", "model_reasoning_effort", "service_tier", "projects", "desktop"}
+                    or not fresh and (not isinstance(servers, dict) or set(servers) != {"node_repl"})):
                 raise error
             # The signed desktop app persists these presentation choices, even
             # during an API-only window. Unknown desktop keys remain blocked.
@@ -359,6 +381,10 @@ class WorkflowCompanion:
     def _verify_account(self) -> None:
         result = self._rpc.request("account/read", refreshToken=False)
         account, uid = result.get("account") or {}, result.get("userId")
+        if self.personal is not None:
+            workspace = (result.get("workspaceRouting") or {}).get("chatgptAccountId")
+            if not isinstance(workspace, str) or hashlib.sha256(workspace.encode()).hexdigest() != self.personal.workspace:
+                raise CompanionError("WBP_COMPANION_ACCOUNT", "Не удалось подтвердить рабочую область профиля.")
         if (account.get("type") != "chatgpt" or account.get("planType") != self.plan or not isinstance(uid, str)
                 or not uid or not secrets.compare_digest(hashlib.sha256(uid.encode()).hexdigest(), self.account_sha256)):
             raise CompanionError("WBP_COMPANION_ACCOUNT", "Не удалось подтвердить закреплённый аккаунт и тариф.")

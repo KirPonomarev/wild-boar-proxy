@@ -177,7 +177,7 @@ class _Location:
 def _location(base, legacy: bytes | None = None) -> _Location:
     """Pin the original window, account and directories across a verified APFS remount."""
     binding, candidate = Profiles(base).capture()
-    if candidate is not base or candidate.enrolled or candidate.plan != "free":
+    if candidate is not base or (base.personal is None and (candidate.enrolled or candidate.plan != "free")):
         refuse()
     candidate._verify_profile()
     root = candidate.root
@@ -191,9 +191,17 @@ def _location(base, legacy: bytes | None = None) -> _Location:
             or any(entry.st_dev != device for entry in entries)):
         refuse()
     version = paths[3] / "Last Version"
-    info = version.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_size > 64:
-        refuse()
+    if base.personal is not None and os.path.lexists(root.parent / "first-window.json"):
+        # A first launch has no Chromium version yet. Never manufacture one.
+        if (any(paths[3].iterdir()) or read_record(root.parent / "first-window.json", 256)
+                != {"receipt": base.personal.receipt}):
+            refuse()
+        framework = base.personal.framework
+    else:
+        info = version.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_size > 64:
+            refuse()
+        framework = version.read_text().strip()
     prefix = [binding.profile, binding.account, binding.plan, binding.label, str(root)]
     volume = _volume_uuid(root, device)
     stable = ""
@@ -212,7 +220,7 @@ def _location(base, legacy: bytes | None = None) -> _Location:
     current = [p.stat() for p in paths]
     if any((entry.st_dev, entry.st_ino) != (device, ino) for entry, ino in zip(current, inodes)):
         refuse()
-    return _Location(key, version.read_text().strip(), device, stable)
+    return _Location(key, framework, device, stable)
 
 
 def identity(base) -> tuple[str, str]:
@@ -227,7 +235,24 @@ def vendor_settings(base) -> None:
     if base._desktop_config is not None:
         text = base._desktop_config(text)
     config = tomllib.loads(text)
-    node = config["mcp_servers"]["node_repl"]
+    if "mcp_servers" in config:
+        _verify_node(home, config["mcp_servers"]["node_repl"])
+    elif base.personal is None or config.get("cli_auth_credentials_store") != "file":
+        refuse()
+    notify = config.get("notify")
+    if notify:
+        allowed = home / ("computer-use/Codex Computer Use.app/Contents/SharedSupport/"
+                          "SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient")
+        if not isinstance(notify, list) or notify[0] != str(allowed) or allowed.resolve(strict=True) != allowed:
+            refuse()
+    for name, row in config.get("marketplaces", {}).items():
+        path = Path(row["source"])
+        if (row["source_type"] != "local" or not name.startswith("openai-")
+                or not path.is_absolute() or path.resolve() != path or not path.is_relative_to(base.root)):
+            refuse()
+
+
+def _verify_node(home: Path, node: dict) -> None:
     runtime = APP / "Contents/Resources/cua_node"
     modules = runtime / "lib/node_modules"
     env = node["env"]
@@ -256,17 +281,6 @@ def vendor_settings(base) -> None:
                 refuse()
     for path in (runtime / "bin/node_repl", runtime / "bin/node", modules):
         if path.resolve(strict=True) != path:
-            refuse()
-    notify = config.get("notify")
-    if notify:
-        allowed = home / ("computer-use/Codex Computer Use.app/Contents/SharedSupport/"
-                          "SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient")
-        if not isinstance(notify, list) or notify[0] != str(allowed) or allowed.resolve(strict=True) != allowed:
-            refuse()
-    for name, row in config.get("marketplaces", {}).items():
-        path = Path(row["source"])
-        if (row["source_type"] != "local" or not name.startswith("openai-")
-                or not path.is_absolute() or path.resolve() != path or not path.is_relative_to(base.root)):
             refuse()
 
 
@@ -315,6 +329,8 @@ def inspection(base) -> Inspection:
             or not re.fullmatch("[a-f0-9]{40}", record["digest"])):
         refuse()
     location = _location(base, raw if schema < 3 else None)
+    if base.personal is not None and (schema != 2 or record["workspace"] != base.personal.workspace):
+        refuse()
     if record["profile"] != location.key or (schema == 3 and not location.stable_key):
         raise CompanionError("WBP_DESKTOP_BINDING", STORAGE_ERRORS["WBP_DESKTOP_BINDING"])
     framework_version = location.framework
@@ -427,9 +443,13 @@ def confirm(base, expected: str = "") -> str:
     base._verify_profile()
     verify_executable()
     with tempfile.TemporaryDirectory(dir=base.root / "runtime", prefix="wbp-preflight-") as work:
-        rpc = _Channel(base.root / "codex-home", Path(work), desktop_check=bool(expected))
+        rpc = _Channel(base.root / "codex-home", Path(work), desktop_check=bool(expected),
+                       **({"personal": True} if getattr(base, "personal", None) else {}))
         try:
-            rpc.request("initialize", clientInfo={"name": "wbp", "version": WORKFLOW_DESKTOP_RELEASE_VERSION})
+            rpc.plan = base.plan
+            # The workspace binding is an opt-in field of account/read.
+            rpc.request("initialize", clientInfo={"name": "wbp", "version": WORKFLOW_DESKTOP_RELEASE_VERSION},
+                        capabilities={"experimentalApi": True})
             rpc.send({"method": "initialized", "params": {}})
             result = rpc.request("account/read", refreshToken=False)
             account = result.get("account") or {}
@@ -439,6 +459,8 @@ def confirm(base, expected: str = "") -> str:
                     or account.get("planType") != base.plan or not isinstance(workspace, str)
                     or str(uuid.UUID(workspace)) != workspace
                     or hashlib.sha256(key.encode()).hexdigest() != base.account_sha256):
+                refuse()
+            if base.personal and hashlib.sha256(workspace.encode()).hexdigest() != base.personal.workspace:
                 refuse()
             if expected:
                 config = rpc.request("config/read", includeLayers=False)["config"]
@@ -452,20 +474,24 @@ def confirm(base, expected: str = "") -> str:
             rpc.close()
 
 
-def catalogue_check(base) -> None:
+def catalogue_check(base) -> int:
     """Recheck the available models without starting a thread or sending a turn."""
     base._verify_profile()
     with tempfile.TemporaryDirectory(dir=base.root / "runtime", prefix="wbp-models-") as work:
-        rpc = _Channel(base.root / "codex-home", Path(work), desktop_check=True)
+        rpc = _Channel(base.root / "codex-home", Path(work), desktop_check=True,
+                       **({"personal": True} if getattr(base, "personal", None) else {}))
         try:
-            rpc.request("initialize", clientInfo={"name": "wbp", "version": WORKFLOW_DESKTOP_RELEASE_VERSION})
+            rpc.plan = base.plan
+            rpc.request("initialize", clientInfo={"name": "wbp", "version": WORKFLOW_DESKTOP_RELEASE_VERSION},
+                        capabilities={"experimentalApi": True})
             rpc.send({"method": "initialized", "params": {}})
             probe = replace(base)
             probe._desktop_config = base._desktop_config
             probe._rpc = rpc
             probe._verify_account()
-            probe._available_models()
+            models = probe._available_models()
             probe._verify_profile()
+            return len(models)
         finally:
             rpc.close()
 
@@ -552,8 +578,9 @@ class Overlay:
             refuse()
         self.base = base
         self.path = base.root / "codex-home/config.toml"
+        store = '' if getattr(base, "personal", None) else 'cli_auth_credentials_store = "file"\n'
         self.header = (
-            f'{_GUARD}\ncli_auth_credentials_store = "file"\nforced_login_method = "chatgpt"\n'
+            f'{_GUARD}\n{store}forced_login_method = "chatgpt"\n'
             f'forced_chatgpt_workspace_id = "{workspace}"\n'
         )
         self.active = False
@@ -591,7 +618,11 @@ class Overlay:
         for key, value in guarded.items():
             if full.pop(key, None) != value:
                 refuse()
-        if full["mcp_servers"].pop("wbp", None) != registered or full != native:
+        if full.get("mcp_servers", {}).pop("wbp", None) != registered:
+            refuse()
+        if registered and "mcp_servers" not in native and full.get("mcp_servers") == {}:
+            del full["mcp_servers"]
+        if full != native:
             refuse()
         return body
 

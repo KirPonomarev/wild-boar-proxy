@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
 
-WORKFLOW_DESKTOP_RELEASE_VERSION = "0.9.10"
+WORKFLOW_DESKTOP_RELEASE_VERSION = "0.9.11"
 
 
 class PackagingPaths(Protocol):

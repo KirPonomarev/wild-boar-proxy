@@ -7,7 +7,6 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
-import stat
 import subprocess
 from typing import BinaryIO
 
@@ -67,6 +66,10 @@ class Launcher:
         return info
 
     def _snapshot(self, *, preview=False) -> dict:
+        personal = getattr(self.client.companion, "personal", None)
+        if personal is not None:
+            from .personal_install import check
+            check(self.client.companion)
         binding, registry, connections, revision = self.client._launch_snapshot()
         selected, engine = Profiles(self.client.companion).capture()
         if binding != selected:
@@ -87,7 +90,8 @@ class Launcher:
             and all(a["alias"] in routes and routes[a["alias"]]["provider"] == a["provider"]
                     and routes[a["alias"]]["transport"] == a.get("transport", "api") for a in external)
         )
-        api_ready = bool(external) and coherent and all(c["ready"] is True for c in connections)
+        api_ready = (personal is None or personal.external) and bool(external) and coherent and all(
+            c["ready"] is True for c in connections)
         if api_ready:
             health = build_workflow_health_snapshot(self.client.state, None)
             api_ready = (health.get("status") == "ok" and
@@ -105,6 +109,7 @@ class Launcher:
         roles = API_ROLES if self.official is not None and desktop_supported else ROLES
         public = {
             "actors": team,
+            **({"externalConsent": personal.external} if personal is not None else {}),
             "opened": self.client.process is not None or bool(self.official and self.official.opened),
             "official": self.official is not None, "apiReady": api_ready,
             "desktopTeamSupported": desktop_supported,
@@ -140,7 +145,9 @@ class Launcher:
                 "profile": binding.label, "plan": binding.plan, **public, **desktop}
 
     def handle(self, request: object) -> dict:
-        if self.client.state.live_dispatch_authorized is not True:
+        personal = getattr(self.client.companion, "personal", None)
+        if self.client.state.live_dispatch_authorized is not True and not (
+                personal is not None and not personal.external and self.official is not None):
             return _blocked("WBP_LAUNCHER_DISABLED", "Локальный запуск не настроен.")
         # A read has no authority to open a window or consume a pending recovery.
         if isinstance(request, dict) and request.get("action") == "metrics":
@@ -168,6 +175,22 @@ class Launcher:
                 snapshot = self._snapshot(preview=True)
                 self.presented = snapshot.get("revision", "")
                 return snapshot
+            if personal is not None and isinstance(request, dict):
+                from .personal_install import change_consent, check
+                check(self.client.companion)
+                if request.get("action") == "api_consent":
+                    if (set(request) != {"action", "revision", "enabled"} or type(request["enabled"]) is not bool
+                            or not self.presented or request["revision"] != self.presented
+                            or self.client._launch_snapshot()[3] != self.presented
+                            or self.official is None or self.official.opened or self.official.problem
+                            or self.client.process is not None):
+                        return _blocked("WBP_CUSTOM_LAUNCH_CHANGED", _CHANGED)
+                    self.presented = ""
+                    change_consent(self.client, request["enabled"])
+                    return {"status": "ok", "machine_error_code": "OK", "consentSaved": True}
+                if not personal.external and (request.get("action") in ("workspace", "settings")
+                                              or request.get("mode", "chatgpt_only") != "chatgpt_only"):
+                    return _blocked("WBP_SETUP_CONSENT", "Разрешите внешние API в настройках профиля.")
             if (isinstance(request, dict) and request.keys() == {"action", "revision", "version"}
                     and request["action"] == "verify_update" and self.official is not None):
                 if (not self.presented or request["revision"] != self.presented
@@ -281,16 +304,24 @@ def serve(launcher: Launcher, source: BinaryIO, sink: BinaryIO) -> None:
         sink.flush()
 
 
-def run(root: Path, companion, authorization: str, source: BinaryIO, sink: BinaryIO) -> int:
+def run(root: Path, companion, authorization: str | None, source: BinaryIO, sink: BinaryIO) -> int:
+    from .workflow_desktop_release import _pipes
     if (companion is None or companion.custom is not True or companion.root.parent != root
-            or not owner_authorization_phrase_present(authorization)
-            or not all(stat.S_ISFIFO(os.fstat(stream.fileno()).st_mode) for stream in (source, sink))):
+            or not _pipes(source, sink)):
+        return 2
+    personal = getattr(companion, "personal", None)
+    if personal is not None:
+        from .personal_install import check
+        if authorization is not None:
+            return 2
+        check(companion)
+    elif authorization is None or not owner_authorization_phrase_present(authorization):
         return 2
     managed = root / "managed"
     providers = DesktopProviders.for_native(root)
     state = WorkflowControlState(
         registry_loader=providers.registry, adapter=providers,
-        lease_root=managed / "workflow-leases", live_dispatch_authorized=True,
+        lease_root=managed / "workflow-leases", live_dispatch_authorized=personal is None or personal.external,
     )
     client = NativeClient(companion, state)
     from .official_desktop import OfficialDesktop

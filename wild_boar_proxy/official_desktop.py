@@ -275,6 +275,9 @@ class OfficialDesktop:
                     self.skill.verify()
                 if profile.image_stamp(state.framework) != stamp:
                     profile.refuse()
+                if getattr(base, "personal", None):
+                    from .personal_install import before_launch
+                    before_launch(base, state)
                 self.stamp, self.active = stamp, state
                 # No host environment, LaunchServices, file argument or URL.
                 self.child = subprocess.Popen(

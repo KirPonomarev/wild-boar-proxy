@@ -363,9 +363,88 @@ struct StartChecks {
         panel.deliver = { _ in }
     }
 
+    static func checkSetup(_ path: String) {
+        let host = StartApplication(URL(fileURLWithPath: path))
+        let window = host.window, panel = host.area
+        // AppKit may order a sheet's parent. Keep this synthetic host invisible.
+        window.alphaValue = 0
+        window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        defer { window.orderOut(nil) }
+        window.contentView = panel
+        var sent = [Packet]()
+        panel.deliver = { sent.append($0) }
+        func wait(_ name: String, _ matches: () -> Bool) {
+            let end = Date().addingTimeInterval(6)
+            while Date() < end && !matches() {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            require(matches(), name)
+        }
+        func descendants(_ view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap { descendants($0) }
+        }
+        func elements() -> [NSView] {
+            guard let sheet = window.attachedSheet, let content = sheet.contentView else { return [] }
+            return descendants(content)
+        }
+        func button(_ name: String) -> NSButton? {
+            elements().compactMap { $0 as? NSButton }.first { $0.title == name && $0.isEnabled }
+        }
+        panel.check()
+        require(sent.removeFirst().s("action") == "status")
+        for cancel in [true, false] {
+            panel.receive(["status":"blocked","machine_error_code":"WBP_SETUP_PROFILE_REQUIRED",
+                           "human_message":"Для этой установки нужен отдельный профиль."])
+            panel.layoutSubtreeIfNeeded()
+            panel.start.performClick(nil)
+            wait("name sheet") { button("Получить код") != nil }
+            guard let label = elements().compactMap({ $0 as? NSTextField }).first(where: { $0.isEditable }) else {
+                require(false, "missing profile name"); return
+            }
+            label.stringValue = "Native Fixture"
+            button("Получить код")?.performClick(nil)
+            wait("review after device event") { button("Сохранить профиль") != nil }
+            require(sent.isEmpty && !panel.start.isEnabled, "no implicit open")
+            let fields = elements().compactMap { $0 as? NSTextField }.map { $0.stringValue }.joined()
+            require(fields.contains("Native Fixture") && fields.contains("plus") && fields.contains("a41f67"))
+            require(!fields.contains("MOCK-1234") && !fields.contains("sample@example.org"))
+            require(button("Разрешить внешние API в этом профиле")?.state == .off)
+            button(cancel ? "Отмена" : "Сохранить профиль")?.performClick(nil)
+            wait("recheck without a launch") { sent.count == 1 }
+            require(sent.removeFirst().s("action") == "status", "only refresh after sheet")
+            require(window.alphaValue == 0 && NSApp.activationPolicy() == .prohibited)
+        }
+        var fixture: Packet = [
+            "status":"ok", "machine_error_code":"OK", "revision":"closed", "profile":"Native Fixture",
+            "plan":"plus", "primaryReady":true, "official":true, "desktopState":"ready",
+            "actors":[["alias":"Codex", "primary":true, "provider":"chatgpt"]],
+            "roles":[["id":"orchestrator", "title":"Оркестратор"]], "externalConsent":false
+        ]
+        panel.receive(fixture)
+        for enable in [true, false] {
+            panel.layoutSubtreeIfNeeded()
+            require(panel.selectedMode == "chatgpt_only" && panel.start.isEnabled)
+            (enable ? panel.preferences : panel.profileButton).performClick(nil)
+            let title = enable ? "Разрешить API" : "Отключить API"
+            wait(title) { button(title) != nil }
+            button(title)?.performClick(nil)
+            wait("consent update") { sent.count == 1 }
+            let request = sent.removeFirst()
+            require(request.s("action") == "api_consent" && request.b("enabled") == enable)
+            require(request.s("revision") == fixture.s("revision"))
+            panel.receive(["status":"ok", "consentSaved":true])
+            require(sent.removeFirst().s("action") == "status")
+            fixture["externalConsent"] = enable
+            fixture["revision"] = enable ? "opened" : "revoked"
+            panel.receive(fixture)
+        }
+        require(sent.isEmpty && !window.isKeyWindow)
+    }
+
     static func main() throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let args = CommandLine.arguments
+        if args.count == 3 && args[1] == "--personal" { checkSetup(args[2]); return }
         if args.count == 2 && args[1] == "--exit-observer-target" { observedChild(); return }
         if args.count == 3 && args[1] == "--metrics-pipe" { try checkGraphPipe(args[2]); return }
         if args.count == 7 {
@@ -438,9 +517,13 @@ struct StartChecks {
         require(!view.start.isEnabled)
         refresh(["status":"blocked","machine_error_code":"WBP_SETUP_PROFILE_REQUIRED",
                  "human_message":"Для этой установки нужен отдельный профиль."])
-        require(view.start.isEnabled && view.start.title == "Проверить ещё раз")
+        require(view.start.isEnabled && view.start.title == "Войти в отдельный профиль")
         require(!view.ready && view.rows.isEmpty && !view.preferences.isEnabled && view.storage.isHidden)
+        var setupResult: ((String?) -> Void)?
+        view.beginSetup = { setupResult = $0 }
         click(view.start)
+        require(setupResult != nil && packets.isEmpty && !view.start.isEnabled && !view.refresh.isEnabled)
+        setupResult?(nil)
         require(expect("status").count == 1 && packets.isEmpty)
         view.receive(unavailable)
         require(!view.start.isEnabled && view.start.title != "Проверить ещё раз")

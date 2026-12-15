@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.10**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.11**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,8 +112,9 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.10 · Graphite Compact for macOS.** Use this candidate only
-with the already approved separate desktop login on this Mac. The official
+**0.9.11 · Graphite Compact for macOS.** Keep an existing approved
+deployment on its original separate profile. On a clean test Mac the new
+native setup flow can provision one dedicated profile. The official
 client supplies its interface, model selector, reasoning controls, project
 tools, conversations and account limits. WBP owns the launcher, connection
 settings and team tools. The desktop and the primary app share one vendor
@@ -138,8 +139,35 @@ A fresh check can reset local choices after the profile or team changes.
 On a new Mac, the first status check distinguishes missing Python, a
 missing or unverified client, an offline deployment and a missing profile
 binding. **Диагностика** explains the current check. **Проверить ещё раз**
-repeats it without launching a client. This build still needs a provisioned
-profile. The initial check creates no account and grants no API access.
+repeats it without launching a client. This check creates no account and
+grants no API access.
+
+On a clean Mac with a supported signed client, select **Войти в отдельный
+профиль**. Enter a local name and press **Получить код**. In a private
+browser window use the address shown in WBP to complete the OpenAI device
+login. Verify the browser identity before approving. Review the masked
+account, workspace suffix, plan and available model count in WBP. Cancel
+if anything looks wrong. WBP checks these using a dedicated Codex home.
+It does not search for an existing login. **Сохранить профиль** only
+selects the profile. Press **Открыть Codex Custom** separately.
+
+The login flow relies on [device code authentication](https://learn.chatgpt.com/docs/app-server)
+and the [workspace binding in Codex](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/v2/account.rs).
+The latter is an opt-in field. WBP stops if the client omits the workspace,
+reports an unknown plan or returns no usable model.
+
+External API permission starts off. To change it later, close Custom and
+click the profile name in WBP. Allowing API connections does not send
+a prompt. Setting up a provider and using its models can incur charges.
+Local state lives under the current user's Application Support folder.
+Existing deployments keep their original authorization requirements.
+The web panel cannot create or activate a personal installation.
+
+This flow was tested with simulated login responses and an isolated
+AppKit window. Live first launch and restart still need independent
+verification. WBP permits one initial launch into an empty window folder.
+If the client fails to record that launch or the sign-in changes, further
+launches stop. Keep the profile intact for diagnosis.
 
 While the verified desktop is running, choose a role and press **Применить**.
 This changes the defaults used by subsequent WBP team calls in that window.
@@ -507,7 +535,8 @@ instructions. Confirm the new selection before launching again. A reconnect
 cannot change accounts. If the selected profile changed outside the window,
 close Custom, check the selection in WBP and open Custom again.
 
-- **Аккаунты** lets you name a new, dedicated profile, press
+- In deployments with the separate account helper, **Аккаунты** lets you
+  name a new, dedicated profile, press
   **Получить код**, sign in manually in a private browser window, then
   choose **Сделать активным**. Use only a separate account. Verify the
   browser identity before approving. WBP neither imports an existing
@@ -700,6 +729,11 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+To roll back 0.9.11, quit the separate window and WBP. Restore the saved
+0.9.10 application. A deployment with an existing desktop configuration
+uses the original configuration. A new personal installation remains on
+disk and needs 0.9.11 to open. Never copy sign-in files into another profile.
 
 Before rolling back 0.9.10, return to the default speed in the separate
 client if Fast was selected. Quit that Custom window and WBP before restoring

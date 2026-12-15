@@ -47,6 +47,7 @@ def build(artifact: Path) -> None:
         subprocess.run(["/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-parse-as-library", "-O",
                         str(source / "CustomWidgets.swift"), str(source / "Graphite.swift"),
                         str(source / "MacLauncher/BoarPanel.swift"),
+                        str(source / "MacLauncher/PersonalSetup.swift"),
                         str(source / "MacLauncher/DeploymentFolder.swift"), str(source / "MacLauncher/Monitor.swift"),
                         str(source / "MacLauncher/StartApplication.swift"), "-o", str(target)],
                        check=True, timeout=120)

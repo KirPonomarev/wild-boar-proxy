@@ -1,0 +1,301 @@
+# SPDX-FileCopyrightText: 2026 Kirill Ponomarev
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""First Finder launch. One explicit device login, reviewed before activation."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import select
+import shutil
+import stat
+import tempfile
+import time
+from typing import BinaryIO
+import uuid
+
+from . import custom_profiles as accounts, desktop_profile as desktop
+from .custom_local import directory, read_record, write_record
+from .workflow_companion import CompanionError, PersonalBinding, WorkflowCompanion, _private_directory, _private_file
+
+SELECTOR = "personal.json"
+_FIRST = "first-window.json"
+_RECEIPT = "profile.json"
+_DIGEST = re.compile("[a-f0-9]{64}")
+# GetAccountResponse.PlanType in the Codex app-server v2 schema. No tier
+# implies eligibility. Each installation still needs a nonempty model list.
+_PLANS = {
+    "free", "go", "plus", "pro", "prolite", "promax", "team", "self_serve_business_prolite",
+    "self_serve_business_usage_based", "business", "ent26", "hc_consumption", "law", "finserv",
+    "enterprise_cbp_automation", "enterprise_cbp_usage_based", "enterprise", "edu", "edu_plus", "edu_pro",
+    "sci", "sci_plus",
+}
+_DIRECTORIES = ("home", "profile", "managed", "window")
+
+
+def _hash(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _owned(folder: Path) -> None:
+    if folder.resolve(strict=True) != folder or not _private_directory(folder):
+        raise ValueError("Invalid local folder")
+
+
+def _absent(path: Path) -> bool:
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def _check_parent(parent: Path, *, empty=False) -> None:
+    _owned(parent)
+    if not _absent(parent / "desktop.json") or empty and not _absent(parent / SELECTOR):
+        raise ValueError("Another deployment exists")
+
+
+def _read(root: Path, digest: str, external: bool) -> WorkflowCompanion:
+    _owned(root)
+    if not accounts._ACCOUNT.fullmatch(root.name) or type(external) is not bool:
+        raise ValueError("Invalid deployment")
+    for name in _DIRECTORIES:
+        _owned(root / name)
+    raw = _private_file(root / _RECEIPT, 2048)
+    if not secrets.compare_digest(hashlib.sha256(raw).hexdigest(), digest):
+        raise ValueError("Receipt changed")
+    entry = json.loads(raw)
+    if (not isinstance(entry, dict)
+            or set(entry) != {"id", "account", "label", "plan", "pin", "workspace", "framework"}
+            or entry["id"] != root.name or entry["plan"] not in _PLANS
+            or not _DIGEST.fullmatch(entry["workspace"]) or not _DIGEST.fullmatch(entry["account"])
+            or not isinstance(entry["pin"], dict) or set(entry["pin"]) != set(accounts._STAMP)
+            or any(type(v) is not int or v < 1 for v in entry["pin"].values())):
+        raise ValueError("Invalid local receipt")
+    desktop._parts(entry["framework"])
+    personal = PersonalBinding(entry["workspace"], entry["framework"], external, digest)
+    return WorkflowCompanion(root / "window", accounts._name(entry["label"]), entry["account"],
+                             entry["pin"], entry["plan"], True, personal=personal)
+
+
+def load(parent: Path) -> WorkflowCompanion:
+    _check_parent(parent)
+    selected = read_record(parent / SELECTOR, 512)
+    if (set(selected) != {"v", "id", "receipt", "external"} or type(selected["v"]) is not int or selected["v"] != 1
+            or not accounts._ACCOUNT.fullmatch(selected["id"]) or not _DIGEST.fullmatch(selected["receipt"])):
+        raise ValueError("Invalid local selection")
+    return _read(parent / selected["id"], selected["receipt"], selected["external"])
+
+
+def check(base: WorkflowCompanion) -> None:
+    current = load(base.root.parent.parent)
+    if (not base.enrolled or not base.personal or base.root != current.root or base.personal != current.personal
+            or accounts.ProfileBinding.of("", base) != accounts.ProfileBinding.of("", current)):
+        raise CompanionError("WBP_SETUP_CHANGED", "Привязка изменилась. Перезапустите WBP.")
+
+
+def change_consent(client, enabled: bool) -> None:
+    """Only on the native controller's serialized pipe, with no working window."""
+    base = client.companion
+    parent = base.root.parent.parent
+    check(base)
+    if type(enabled) is not bool or not desktop.check_window(base.root) or desktop.inspection(base).changed:
+        desktop.refuse()
+    write_record(parent / SELECTOR, {"v": 1, "id": base.root.parent.name,
+                                     "receipt": base.personal.receipt, "external": enabled})
+    base.personal = load(parent).personal
+    check(base)
+    client.state.live_dispatch_authorized = enabled
+
+
+def before_launch(base: WorkflowCompanion, state: desktop.Inspection) -> None:
+    check(base)
+    if (desktop.inspection(base) != state or state.changed or not desktop.check_window(base.root)):
+        desktop.refuse()
+    marker = base.root.parent / _FIRST
+    if not _absent(marker):
+        if (read_record(marker, 256) != {"receipt": base.personal.receipt}
+                or any((base.root / "electron-user-data").iterdir())):
+            desktop.refuse()
+        # Never grant a second empty launch, including after a crash.
+        marker.unlink()
+
+
+def _preview(result: dict, base: WorkflowCompanion, workspace: str, count: int) -> dict:
+    email = result["account"].get("email")
+    masked = "Не указан"
+    if isinstance(email, str) and re.fullmatch(r"[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,80}", email):
+        masked = email[0] + "•••@" + email.partition("@")[2]
+    return {"event": "review", "label": base.label, "plan": base.plan, "models": count,
+            "account": masked, "workspace": "…" + workspace[-6:], "nonce": secrets.token_hex(16)}
+
+
+def _publish(parent: Path, selected: dict) -> None:
+    # Commit the selection last. A competing writer cannot be overwritten.
+    with tempfile.NamedTemporaryFile(dir=parent, delete=False) as out:
+        path = Path(out.name)
+        try:
+            out.write(json.dumps(selected, ensure_ascii=True).encode())
+            out.flush()
+            os.fsync(out.fileno())
+            _check_parent(parent, empty=True)
+            os.link(path, parent / SELECTOR, follow_symlinks=False)
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def _create(parent: Path, label: str, channel) -> None:
+    from .native_launcher import controller_lease
+    label = accounts._name(label)
+    ancestor = parent.parent
+    info = ancestor.lstat()
+    if (ancestor.resolve(strict=True) != ancestor or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.getuid() or info.st_mode & 0o022):
+        raise ValueError("Invalid Application Support directory")
+    parent.mkdir(mode=0o700, exist_ok=True)
+    _check_parent(parent, empty=True)
+    with controller_lease(parent):
+        _check_parent(parent, empty=True)
+        digest, version, framework = desktop.signature()
+        number = desktop.build_number()
+        desktop._parts(version)
+        desktop._parts(framework)
+        root = parent / ("p-" + secrets.token_hex(16))
+        root.mkdir(mode=0o700)
+        original = root.lstat()
+        committed = False
+        try:
+            for name in _DIRECTORIES:
+                directory(root, name)
+            candidate, result = accounts.sign_in(root / "window", label, channel.emit, channel, require_workspace=True)
+            workspace = (result.get("workspaceRouting") or {}).get("chatgptAccountId")
+            if (not isinstance(workspace, str) or str(uuid.UUID(workspace)) != workspace
+                    or uuid.UUID(workspace).int == 0 or candidate.plan not in _PLANS):
+                raise CompanionError("WBP_SETUP_ACCOUNT", "Не удалось подтвердить рабочую область или тариф Codex.")
+            directory(candidate.root, "home")
+            directory(candidate.root, "electron-user-data")
+            write_record(root / _RECEIPT, {
+                "id": root.name, "account": candidate.account_sha256, "label": label,
+                "plan": candidate.plan, "pin": candidate.pin, "workspace": _hash(workspace), "framework": framework,
+            })
+            receipt = hashlib.sha256(_private_file(root / _RECEIPT, 2048)).hexdigest()
+            base = _read(root, receipt, False)
+            write_record(root / _FIRST, {"receipt": receipt})
+            profile_key, _ = desktop.identity(base)
+            if desktop.confirm(base) != workspace:
+                desktop.refuse()
+            count = desktop.catalogue_check(base)
+            if not count or channel.is_set():
+                raise CompanionError("WBP_CUSTOM_CANCELLED", "Вход отменён.")
+            review = _preview(result, base, workspace, count)
+            channel.emit(review)
+            answer = channel.request(300)
+            if (set(answer) != {"action", "nonce", "external"} or answer["action"] != "confirm"
+                    or answer["nonce"] != review["nonce"] or type(answer["external"]) is not bool):
+                raise CompanionError("WBP_CUSTOM_CANCELLED", "Вход отменён.")
+            _check_parent(parent, empty=True)
+            base = _read(root, receipt, answer["external"])
+            if (desktop.identity(base)[0] != profile_key or desktop.confirm(base) != workspace
+                    or desktop.signature() != (digest, version, framework) or desktop.build_number() != number):
+                desktop.refuse()
+            write_record(root / desktop.APPROVAL, {
+                "version": 2, "profile": profile_key, "build": version, "digest": digest,
+                "framework": framework, "number": number, "workspace": _hash(workspace),
+            })
+            if desktop.inspection(base).changed or not desktop.check_window(base.root) or channel.is_set():
+                desktop.refuse()
+            _publish(parent, {"v": 1, "id": root.name, "receipt": receipt, "external": answer["external"]})
+            committed = True
+        finally:
+            # Remove only the never-selected tree created by this invocation.
+            if not committed and _absent(parent / SELECTOR):
+                _owned(parent)
+                if os.path.samestat(original, root.lstat()) and shutil.rmtree.avoids_symlink_attacks:
+                    shutil.rmtree(root)
+
+
+def _unique(items: list) -> dict:
+    if len(dict(items)) != len(items):
+        raise ValueError("Duplicate key")
+    return dict(items)
+
+
+class _SetupPipe:
+    """No secrets in command arguments, telemetry or diagnostics. EOF cancels sign-in."""
+    def __init__(self, source: BinaryIO, sink: BinaryIO):
+        self.source, self.sink = source.fileno(), sink
+
+    def is_set(self) -> bool:
+        return bool(select.select([self.source], [], [], 0)[0])
+
+    def request(self, seconds: int) -> dict:
+        until = time.monotonic() + seconds
+        raw = bytearray()
+        while len(raw) < 1024:
+            delay = until - time.monotonic()
+            if delay <= 0 or not select.select([self.source], [], [], delay)[0]:
+                raise TimeoutError
+            chunk = os.read(self.source, 1024 - len(raw))
+            if not chunk:
+                raise CompanionError("WBP_CUSTOM_CANCELLED", "Вход отменён.")
+            raw.extend(chunk)
+            if b"\n" in raw:
+                if raw.count(b"\n") != 1 or not raw.endswith(b"\n"):
+                    break
+                msg = json.loads(raw, object_pairs_hook=_unique)
+                if msg == {"action": "cancel"}:
+                    raise CompanionError("WBP_CUSTOM_CANCELLED", "Вход отменён.")
+                if isinstance(msg, dict):
+                    return msg
+                break
+        raise ValueError("Invalid setup request")
+
+    def emit(self, packet: dict) -> None:
+        self.sink.write(json.dumps(packet, ensure_ascii=False, allow_nan=False).encode() + b"\n")
+        self.sink.flush()
+
+
+def setup(parent: Path, source: BinaryIO, sink: BinaryIO) -> int:
+    from .workflow_desktop_release import _pipes
+    if not _pipes(source, sink):
+        return 2
+    channel = _SetupPipe(source, sink)
+    code = "WBP_SETUP_UNVERIFIED"
+    try:
+        msg = channel.request(30)
+        if set(msg) != {"action", "label"} or msg["action"] != "begin":
+            raise ValueError("Unexpected setup action")
+        _create(parent, msg["label"], channel)
+    except CompanionError as error:
+        code = error.code
+    except TimeoutError:
+        code = "WBP_SETUP_TIMEOUT"
+    except BlockingIOError:
+        code = "WBP_SETUP_BUSY"
+    except Exception:
+        # Never pass provider errors, filesystem paths or arbitrary text to the UI.
+        pass
+    else:
+        channel.emit({"status": "ok", "machine_error_code": "OK", "created": True})
+        return 0
+    messages = {
+        "WBP_CUSTOM_CANCELLED": "Вход отменён.",
+        "WBP_CUSTOM_LABEL": "Введите имя профиля от 1 до 40 символов.",
+        "WBP_CUSTOM_SIGN_IN": "Codex не подтвердил новый вход.",
+        "WBP_CUSTOM_MODELS": "Список моделей недоступен. Проверьте доступ в Codex.",
+        "WBP_SETUP_ACCOUNT": "Тариф или рабочая область не подтверждены.",
+        "WBP_SETUP_TIMEOUT": "Время подтверждения истекло. Начните вход заново.",
+        "WBP_SETUP_BUSY": "Вход уже выполняется в другом окне WBP.",
+    }
+    if code not in messages:
+        code = "WBP_SETUP_UNVERIFIED"
+    try:
+        channel.emit({"status": "blocked", "machine_error_code": code,
+                      "human_message": messages.get(code, "Не удалось проверить новый профиль. Обновите статус.")})
+    except OSError:
+        pass
+    return 2

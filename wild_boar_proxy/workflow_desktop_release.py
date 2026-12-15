@@ -149,13 +149,18 @@ def main(argv: list[str]) -> int:
             packet, code = run_desktop_web_shell_smoke(workflow_only=True)
         print(json.dumps(packet, ensure_ascii=False))
         return code
-    native = argv == ["--native-launcher"] and sys.platform == "darwin"
+    native = argv in (["--native-launcher"], ["--native-setup"]) and sys.platform == "darwin"
     if not native and argv not in ([], ["--no-open-browser"]):
         print("Unsupported workflow desktop release argument.", file=sys.stderr)
         return 2
     owner_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
     config = owner_home / DEPLOYMENT_CONFIG
     events = native and os.environ.pop("WBP_BOOT_EVENTS", "") == "1"
+    if argv == ["--native-setup"]:
+        if not events:
+            return 2
+        from .personal_install import setup
+        return setup(config.parent, sys.stdin.buffer, sys.stdout.buffer)
 
     def report(stage: str) -> None:
         if events:
@@ -163,28 +168,41 @@ def main(argv: list[str]) -> int:
 
     try:
         report("settings")
+        personal = False
         if native:
+            from . import personal_install
+            personal = not personal_install._absent(config.parent / personal_install.SELECTOR)
             try:
                 config.lstat()
             except FileNotFoundError:
                 if config.parent.is_symlink():
                     return _setup_failure(events, "CONFIG_INVALID", "Проверьте папку настроек WBP.")
-                return _setup_failure(events, *_new_install())
+                if not personal:
+                    return _setup_failure(events, *_new_install())
+            else:
+                if personal:
+                    return _setup_failure(events, "CONFIG_INVALID", "Обнаружены две привязки WBP. Запуск остановлен.")
         try:
-            root, port, authorization = load_deployment(config, progress=report)
+            if personal:
+                report("storage")
+                companion = personal_install.load(config.parent)
+                root, authorization = companion.root.parent, None
+            else:
+                root, port, authorization = load_deployment(config, progress=report)
         except PermissionError:
             raise
         except FileNotFoundError:
             if not native:
                 raise
             return _setup_failure(events, "STORAGE_MISSING", "Папка WBP недоступна. Подключите диск и обновите статус.")
-        except (ValueError, OSError):
+        except (ValueError, OSError, TypeError, KeyError, CompanionError):
             if not native:
                 raise
             return _setup_failure(events, "CONFIG_INVALID", "Проверьте файлы настройки и права доступа WBP.")
         report("profile")
         try:
-            companion = load_workflow_companion(root)
+            if not personal:
+                companion = load_workflow_companion(root)
             if companion is not None:
                 companion.custom = True
         except PermissionError:

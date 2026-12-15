@@ -106,8 +106,11 @@ class DirectOverlay(_DirectLayout):
         """
         self.verify()
         verify_executable()
-        rpc = _Channel(self.base.root / "codex-home", self.scratch, desktop_check=True)
+        rpc = _Channel(self.base.root / "codex-home", self.scratch, desktop_check=True,
+                       **({"personal": True} if getattr(self.base, "personal", None) else {}))
         try:
+            if getattr(self.base, "personal", None):
+                rpc.plan = self.base.plan
             rpc.request("initialize", clientInfo={"name": "wbp", "version": profile.WORKFLOW_DESKTOP_RELEASE_VERSION})
             rpc.send({"method": "initialized", "params": {}})
             account = rpc.request("account/read", refreshToken=False)
@@ -154,7 +157,11 @@ class InterruptedDirect:
 
     @classmethod
     def inspect(cls, base, actors):
-        if (base.enrolled or base._desktop_config is not None or not profile.check_window(base.root)
+        personal = getattr(base, "personal", None)
+        if personal is not None:
+            from .personal_install import check
+            check(base)
+        if ((base.enrolled and not personal) or base._desktop_config is not None or not profile.check_window(base.root)
                 or base.root.resolve(strict=True) != base.root or not _private_directory(base.root / "codex-home")):
             profile.refuse()
         before = _private_file(base.root / "codex-home/config.toml", 65536)
@@ -185,7 +192,7 @@ class InterruptedDirect:
         proof = profile.inspection(probe)
         # inspection accepts a signed forward update for inspection only. It
         # must still go through reprove() after cleanup, with no GUI launch.
-        if (proof.record["version"] != 3 or "workspace" not in proof.record
+        if (proof.record["version"] != (2 if personal else 3) or "workspace" not in proof.record
                 or (proof.changed and proof.number <= proof.record["number"])):
             profile.refuse()
         proof.check_workspace(workspace)

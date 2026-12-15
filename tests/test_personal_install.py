@@ -1,0 +1,405 @@
+# SPDX-FileCopyrightText: 2026 Kirill Ponomarev
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Native personal install. No desktop app, credential store or provider is opened."""
+import json
+import os
+from pathlib import Path
+import select
+import sys
+import tempfile
+from threading import Thread
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from wild_boar_proxy import custom_profiles as accounts, desktop_profile as desktop
+from wild_boar_proxy import native_launcher as launcher, personal_install as setup
+from wild_boar_proxy import workflow_desktop_release as release, workflow_companion as engine
+from wild_boar_proxy.desktop_team import DesktopTeam
+from wild_boar_proxy.official_desktop import OfficialDesktop
+
+
+class Session:
+    def __init__(self, approve=True, external=False, review=None):
+        self.events = []
+        self.approve = approve
+        self.external = external
+        self.review = review
+
+    def emit(self, packet):
+        self.events.append(packet)
+
+    def is_set(self):
+        return False
+
+    def request(self, seconds):
+        if self.review:
+            self.review()
+        if not self.approve:
+            return {"action": "cancel"}
+        return {"action": "confirm", "nonce": self.events[-1]["nonce"], "external": self.external}
+
+
+class InstallTests(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.parent = (self.home / release.DEPLOYMENT_CONFIG).parent
+        self.parent.parent.mkdir(mode=0o700, parents=True)
+        self.signed = ("b" * 40, "26.101.1234", "152.0.0.1")
+        self.signature = self.enterContext(patch.object(desktop, "signature", return_value=self.signed))
+        self.enterContext(patch.object(desktop, "build_number", return_value=712))
+        self.enterContext(patch.object(accounts, "verify_executable"))
+        self.enterContext(patch.object(desktop, "verify_executable"))
+        self.enterContext(patch.object(engine.subprocess, "Popen", side_effect=AssertionError("real child")))
+        self.user = {"account": {"type": "chatgpt", "planType": "plus", "email": "sample@example.org"},
+                     "userId": "fixture-user", "workspaceRouting": {"chatgptAccountId": "867846aa-baaa-4455-9f7a-f43b74a41f67"}}
+        self.device = {"type": "chatgptDeviceCode", "verificationUrl": accounts._DEVICE_URL,
+                       "userCode": "MOCK-1234", "loginId": "fixture-login"}
+        self.current = self.user
+        self.models = [{"model": "model-a"}, {"model": "model-b"}, {"model": "hidden", "hidden": True}]
+        test = self
+
+        class Endpoint:
+            def __init__(self, profile, scratch, *, enroll=False, desktop_check=False, personal=False):
+                test.assertTrue(profile.is_relative_to(test.parent))
+                test.assertTrue(scratch.is_relative_to(test.parent))
+                self.profile = profile
+                self.empty = enroll
+                if not enroll:
+                    test.assertTrue(personal)
+                self.plan = ""
+
+            def request(self, method, **kwargs):
+                if method == "initialize":
+                    test.assertEqual(kwargs["capabilities"], {"experimentalApi": True})
+                    return {}
+                if method == "account/read":
+                    test.assertEqual(kwargs, {"refreshToken": False})
+                    return {"account": None} if self.empty else test.current
+                if method == "account/login/start":
+                    test.assertTrue(self.empty)
+                    test.assertEqual(kwargs, {"type": "chatgptDeviceCode"})
+                    (self.profile / "auth.json").write_text("only-a-fixture")
+                    self.empty = False
+                    return test.device
+                if method == "model/list":
+                    test.assertEqual(self.plan, test.current["account"]["planType"])
+                    return {"data": test.models}
+                if method == "config/read":
+                    import tomllib
+                    return {"config": tomllib.loads((self.profile / "config.toml").read_text())}
+                test.fail("Unexpected RPC " + method)
+
+            def receive(self):
+                return {"method": "account/login/completed", "params": {"loginId": "fixture-login", "success": True}}
+
+            def send(self, packet):
+                test.assertEqual(packet["method"], "initialized")
+
+            def close(self):
+                pass
+
+        self.enterContext(patch.object(accounts, "_Channel", Endpoint))
+        self.enterContext(patch.object(desktop, "_Channel", Endpoint))
+
+    def create(self, **kw):
+        ui = Session(**kw)
+        setup._create(self.parent, "Мой профиль", ui)
+        self.assertEqual([x["event"] for x in ui.events], ["device", "review"])
+        review = ui.events[-1]
+        self.assertEqual(review["models"], 2)
+        self.assertEqual(review["account"], "s•••@example.org")
+        self.assertEqual(review["workspace"], "…a41f67")
+        for value in ("sample@example.org", self.user["userId"], self.device["userCode"],
+                      self.user["workspaceRouting"]["chatgptAccountId"]):
+            self.assertNotIn(value, json.dumps(review))
+        base = setup.load(self.parent)
+        base.custom = True
+        return base
+
+    def test_confirm_without_api_and_first_window_consumed_once(self):
+        base = self.create()
+        self.assertFalse(base.personal.external)
+        self.assertEqual(base.plan, "plus")
+        selector = self.parent / setup.SELECTOR
+        self.assertEqual(selector.stat().st_mode & 0o777, 0o600)
+        for path in (selector, base.root.parent / "profile.json", base.root.parent / desktop.APPROVAL):
+            for value in ("fixture-user", "example.org", "MOCK-1234", "only-a-fixture", str(self.home)):
+                self.assertNotIn(value, path.read_text())
+        state = desktop.inspection(base)
+        self.assertFalse(state.changed)
+        window = base.root / "electron-user-data"
+        self.assertFalse(list(window.iterdir()))
+        ws = desktop.confirm(base)
+        for endpoint in (None, self.home / "endpoint"):
+            overlay = desktop.Overlay(base, ws, endpoint)
+            overlay.install()
+            try:
+                self.assertEqual(desktop.confirm(base, ws), ws)
+                self.assertEqual(desktop.inspection(base), state)
+                self.assertEqual(desktop.catalogue_check(base), 2)
+            finally:
+                overlay.restore()
+        self.assertEqual((base.root / "codex-home/config.toml").read_text(), engine._LOGIN_CONFIG)
+        setup.before_launch(base, state)
+        self.assertFalse((window / "Last Version").exists())
+        with self.assertRaises((OSError, engine.CompanionError)):
+            setup.before_launch(base, state)
+        (window / "Last Version").write_text(self.signed[2])
+        self.assertEqual(desktop.inspection(setup.load(self.parent)), state)
+        setup.before_launch(base, state)
+
+    def test_review_is_mandatory_and_exclusive(self):
+        def pending():
+            self.assertFalse((self.parent / setup.SELECTOR).exists())
+            with self.assertRaises(BlockingIOError):
+                setup._create(self.parent, "Second", Session())
+        for options in ({"approve": False, "review": pending}, {"external": 1}):
+            with self.assertRaises(engine.CompanionError):
+                self.create(**options)
+            self.assertEqual(list(self.parent.iterdir()), [])
+        self.create(external=True)
+        with self.assertRaises(ValueError):
+            self.create()
+        self.assertTrue(setup.load(self.parent).personal.external)
+
+    def test_client_or_workspace_changed_during_review(self):
+        def drift():
+            self.current = dict(self.user, workspaceRouting={"chatgptAccountId": "1" + self.user["workspaceRouting"]["chatgptAccountId"][1:]})
+        def update():
+            self.signature.return_value = ("f" * 40, *self.signed[1:])
+        for hook in (drift, update):
+            self.current = self.user
+            with self.assertRaises(engine.CompanionError):
+                self.create(review=hook)
+            self.assertFalse(list(self.parent.iterdir()))
+
+    def test_unknown_plan_empty_models_and_foreign_workspace(self):
+        for member in ({"workspaceRouting": {}}, {"account": dict(self.user["account"], planType="unknown")}, {}):
+            self.current = dict(self.user, **member)
+            self.models = []
+            with self.assertRaises(engine.CompanionError):
+                self.create()
+            self.assertFalse(list(self.parent.iterdir()))
+
+    def test_legacy_and_links_never_create_or_replace(self):
+        self.parent.symlink_to(self.home, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            self.create()
+        self.parent.unlink()
+        self.parent.mkdir(mode=0o700)
+        (self.parent / "desktop.json").symlink_to(self.home / "missing")
+        with self.assertRaises(ValueError):
+            self.create()
+        self.signature.assert_not_called()
+
+    def test_nonempty_prelaunch_and_changed_identity_or_storage(self):
+        base = self.create(external=True)
+        state = desktop.inspection(base)
+        data = base.root / "electron-user-data"
+        (data / "Last Version").write_text(self.signed[2])
+        with self.assertRaises(engine.CompanionError):
+            setup.before_launch(base, state)
+        data.rename(base.root / "moved")
+        data.mkdir(mode=0o700)
+        with self.assertRaises(engine.CompanionError):
+            desktop.inspection(base)
+        (base.root.parent / "profile.json").write_text("{}")
+        with self.assertRaises(ValueError):
+            setup.check(base)
+
+    def test_free_plan_and_actual_native_status_with_consent(self):
+        self.user["account"]["planType"] = "free"
+        base = self.create()
+        root = base.root.parent
+        with patch.dict(os.environ):
+            release.configure_process(root)
+            providers = launcher.DesktopProviders.for_native(root)
+            state = launcher.WorkflowControlState(registry_loader=providers.registry, adapter=providers,
+                                                    lease_root=root / "managed/workflow-leases")
+            client = launcher.NativeClient(base, state)
+            app = launcher.Launcher(client, OfficialDesktop(client))
+            status = app.handle({"action": "status"})
+            self.assertEqual(status["status"], "ok", status)
+            self.assertEqual(status["desktopState"], "ready")
+            self.assertEqual(status["profile"], "Мой профиль")
+            self.assertFalse(status["apiReady"] or status["externalConsent"])
+            revision = status["revision"]
+            self.assertEqual(app.handle({"action": "settings"})["machine_error_code"], "WBP_SETUP_CONSENT")
+            for mode in ("api_only", "chatgpt_plus_api"):
+                self.assertEqual(app.handle({"action": "open", "mode": mode, "roles": {},
+                                             "revision": revision})["machine_error_code"], "WBP_SETUP_CONSENT")
+            self.assertEqual(len(status["actors"]), 1)
+            alias = status["actors"][0]["alias"]
+            team = DesktopTeam(client, "chatgpt_only", {alias: "orchestrator"}, revision)
+            team.verify()
+            for flag in (True, False):
+                answer = app.handle({"action": "api_consent", "enabled": flag, "revision": revision})
+                self.assertTrue(answer.get("consentSaved"), answer)
+                self.assertIs(state.live_dispatch_authorized, flag)
+                self.assertEqual(setup.load(self.parent).personal.external, flag)
+                self.assertEqual(app.handle({"action": "api_consent", "enabled": not flag,
+                                             "revision": revision})["status"], "blocked")
+                status = app.handle({"action": "status"})
+                self.assertNotEqual(status["revision"], revision)
+                revision = status["revision"]
+
+    def test_device_pipe_confirmation_or_cancel(self):
+        for stop in ("review", "wrong-nonce", "confirm"):
+            with self.subTest(stop=stop):
+                read, write = os.pipe()
+                response, out = os.pipe()
+                codes = []
+                def worker():
+                    with os.fdopen(read, "rb") as source, os.fdopen(out, "wb") as target:
+                        codes.append(setup.setup(self.parent, source, target))
+                thread = Thread(target=worker, daemon=True)
+                thread.start()
+                with os.fdopen(write, "wb", buffering=0) as writer, os.fdopen(response, "rb", buffering=0) as stream:
+                    def packet():
+                        self.assertTrue(select.select([stream], [], [], 5)[0])
+                        value = stream.readline()
+                        self.assertTrue(value.endswith(b"\n"))
+                        for private in (b"sample@example.org", b"fixture-user", b"only-a-fixture",
+                                        b"fixture-login", str(self.parent).encode()):
+                            self.assertNotIn(private, value)
+                        return json.loads(value)
+                    writer.write(b'{"action":"begin","label":"Test"}\n')
+                    self.assertEqual(packet(), {"event": "device", "url": accounts._DEVICE_URL, "code": "MOCK-1234"})
+                    review = packet()
+                    self.assertEqual(review["event"], "review")
+                    self.assertFalse((self.parent / setup.SELECTOR).exists())
+                    writer.write(json.dumps({"action": "cancel"} if stop == "review" else {
+                        "action": "confirm", "external": False,
+                        "nonce": "wrong" if stop == "wrong-nonce" else review["nonce"],
+                    }).encode() + b"\n")
+                    result = packet()
+                    self.assertEqual(result["status"], "ok" if stop == "confirm" else "blocked")
+                    self.assertEqual((self.parent / setup.SELECTOR).exists(), stop == "confirm")
+                thread.join(3)
+                self.assertEqual(codes, [0 if stop == "confirm" else 2])
+
+    def test_no_web_setup_or_ambient_activation(self):
+        with patch.object(setup, "_create") as create, patch.dict(os.environ, WBP_BOOT_EVENTS="0"), \
+                patch.object(release.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(self.home))):
+            self.assertEqual(release.main(["--native-setup"]), 2)
+            self.assertEqual(release.main(["--native-setup", "--workflow-only"]), 2)
+            create.assert_not_called()
+        self.assertFalse(self.parent.exists())
+
+    def test_premature_confirmation_and_duplicate_fields_never_start_login(self):
+        begin = b'{"action":"begin","label":"Test"}\n'
+        for raw in (begin + b'{"action":"confirm"}\n', b'{"action":"begin","label":"one","label":"two"}\n'):
+            incoming, send = os.pipe()
+            receive, outgoing = os.pipe()
+            with (os.fdopen(incoming, "rb") as source, os.fdopen(receive, "rb") as response,
+                  os.fdopen(outgoing, "wb") as target, os.fdopen(send, "wb", buffering=0) as writer):
+                writer.write(raw)
+                self.assertEqual(setup.setup(self.parent, source, target), 2)
+                packet = json.loads(response.readline())
+                self.assertEqual(packet["status"], "blocked")
+                self.assertNotIn("code", packet)
+                self.assertFalse(self.parent.exists())
+        self.signature.assert_not_called()
+
+    def test_vendor_model_choice_allowed_only_with_file_store_and_verified_workspace(self):
+        base = self.create()
+        path = base.root / "codex-home/config.toml"
+        path.write_text(engine._LOGIN_CONFIG + 'model = "model-b"\nservice_tier = "fast"\n')
+        self.assertFalse(desktop.inspection(base).changed)
+        self.current = dict(self.user, workspaceRouting={})
+        with self.assertRaises(engine.CompanionError):
+            desktop.catalogue_check(base)
+        for invalid in ('cli_auth_credentials_store = "keyring"\n',
+                        engine._LOGIN_CONFIG + '[mcp_servers.other]\ncommand = "unused"\n',
+                        engine._LOGIN_CONFIG + 'model_provider = "unknown"\n'):
+            path.write_text(invalid)
+            with self.assertRaises(engine.CompanionError):
+                desktop.inspection(base)
+
+    def test_wrong_profile_never_uses_an_existing_selector(self):
+        base = self.create()
+        path = self.parent / setup.SELECTOR
+        selected = json.loads(path.read_bytes())
+        for key, value in (("id", "../elsewhere"), ("external", 1), ("v", True), ("receipt", "a" * 64)):
+            path.write_text(json.dumps({**selected, key: value}))
+            with self.assertRaises(ValueError):
+                setup.load(self.parent)
+        path.write_text(json.dumps(selected))
+        (self.parent / "desktop.json").touch(mode=0o600)
+        with self.assertRaises(ValueError):
+            setup.check(base)
+
+    def test_native_finder_restart_without_owner_files(self):
+        base = self.create()
+        incoming, send = os.pipe()
+        receive, outgoing = os.pipe()
+        with (os.fdopen(incoming, "rb") as source, os.fdopen(receive, "rb") as response,
+              os.fdopen(outgoing, "wb") as target, patch.dict(os.environ, WBP_BOOT_EVENTS="1"),
+              patch.object(release.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(self.home))),
+              patch.object(release, "load_deployment", side_effect=AssertionError),
+              patch.object(release, "load_workflow_companion", side_effect=AssertionError),
+              patch.object(sys, "platform", "darwin"),
+              patch.object(sys, "stdin", SimpleNamespace(buffer=source)),
+              patch.object(sys, "stdout", SimpleNamespace(buffer=target))):
+            with os.fdopen(send, "wb") as sender:
+                sender.write(b'{"action":"status"}\n')
+            code = release.main(["--native-launcher"])
+            target.close()
+            raw = response.read().decode()
+            self.assertNotIn(str(self.parent), raw)
+            self.assertNotIn("fixture", raw)
+            self.assertEqual(code, 0)
+            packets = [json.loads(row) for row in raw.splitlines()]
+            self.assertEqual([x["boot"] for x in packets[:-1]], ["settings", "storage", "profile", "controller", "checking"])
+            self.assertEqual(packets[-1]["desktopState"], "ready")
+            self.assertEqual(packets[-1]["profile"], base.label)
+            self.assertFalse(packets[-1]["opened"])
+            self.assertFalse(packets[-1]["externalConsent"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "Native launch guard requires macOS")
+    def test_official_launch_checks_private_home_up_to_process_boundary(self):
+        base = self.create()
+        with patch.dict(os.environ):
+            root = base.root.parent
+            release.configure_process(root)
+            providers = launcher.DesktopProviders.for_native(root)
+            state = launcher.WorkflowControlState(registry_loader=providers.registry, adapter=providers,
+                                                    lease_root=root / "managed/workflow-leases")
+            client = launcher.NativeClient(base, state)
+            app = launcher.Launcher(client, OfficialDesktop(client))
+            status = app.handle({"action": "status"})
+            alias = status["actors"][0]["alias"]
+            marker = root / "first-window.json"
+            self.assertTrue(marker.exists())
+            with patch.object(desktop, "image_stamp", return_value=(1, 2)), \
+                    patch.object(engine.subprocess, "Popen", side_effect=OSError("simulated denial")) as popen:
+                request = {"action": "open", "mode": "chatgpt_only", "roles": {alias: "orchestrator"},
+                           "revision": status["revision"]}
+                self.assertEqual(app.handle(request)["status"], "blocked")
+                popen.assert_called_once()
+                self.assertFalse(marker.exists())
+                env = popen.call_args.kwargs["env"]
+                self.assertEqual(env["CODEX_HOME"], str(base.root / "codex-home"))
+                self.assertEqual(env["HOME"], str(base.root / "home"))
+                self.assertEqual(env["CODEX_ELECTRON_USER_DATA_PATH"], str(base.root / "electron-user-data"))
+                self.assertFalse(any("TOKEN" in k or "API_KEY" in k for k in env))
+                self.assertEqual(app.handle({"action": "status"})["desktopState"], "blocked")
+                self.assertEqual(app.handle(request)["status"], "blocked")
+                popen.assert_called_once()
+            self.assertEqual((base.root / "codex-home/config.toml").read_text(), engine._LOGIN_CONFIG)
+
+
+def simulated_setup():
+    """Private AppKit test peer. Nothing survives this process."""
+    test = InstallTests()
+    try:
+        test.setUp()
+        with patch.object(release.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(test.home))):
+            result = release.main(["--native-setup"])
+            if result == 0:
+                base = setup.load(test.parent)
+                assert base.personal.external is False and base.label == "Native Fixture"
+            return result
+    finally:
+        test.doCleanups()

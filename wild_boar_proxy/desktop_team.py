@@ -81,6 +81,16 @@ def _ok(value):
     return {"status": "ok", "machine_error_code": "OK", "value": value}
 
 
+def _allowed(client, mode: str) -> bool:
+    base = getattr(client, "companion", None)
+    if getattr(base, "personal", None) is not None:
+        from .personal_install import check
+        check(base)
+        if not base.personal.external:
+            return mode == "chatgpt_only" and client.state.live_dispatch_authorized is False
+    return client.state.live_dispatch_authorized is True
+
+
 class DesktopTeam:
     """One roster per launch. Every external call is one proof-checked WBP step."""
 
@@ -90,7 +100,7 @@ class DesktopTeam:
         members = chat_actors(registry)
         if (mode not in ("chatgpt_plus_api", "chatgpt_only", "api_only") or not revision or current != revision
                 or not members or not members[0]["primary"] or len(members) > 4
-                or client.state.live_dispatch_authorized is not True):
+                or not _allowed(client, mode)):
             raise ValueError("Invalid launch")
         self.registry = registry
         self.mode = mode
@@ -173,7 +183,7 @@ class DesktopTeam:
         return tools + desktop_panel.tools()
 
     def verify(self):
-        if self.stopped.is_set() or self.client.state.live_dispatch_authorized is not True:
+        if self.stopped.is_set() or not _allowed(self.client, self.mode):
             raise ValueError("Closed")
         binding, engine = Profiles(self.client.companion).capture()
         if binding != self.binding or self.client._launch_snapshot()[3] != self.revision:

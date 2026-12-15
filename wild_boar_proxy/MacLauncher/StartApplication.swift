@@ -312,6 +312,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
     private var expandedFrame: NSRect?
     let channel: ControllerPipe
     let window: NSWindow
+    private let setup: PersonalSetup
     private var tracked: TrackedDesktop?
     private var viewer: TrackedDesktop?
     private var desktop: NSRunningApplication? { tracked?.application }
@@ -350,7 +351,9 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         channel = ControllerPipe(executable)
         window = NSWindow(contentRect: area.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
+        setup = PersonalSetup(executable, in: window)
         super.init()
+        area.beginSetup = { [weak self] done in self?.setup.begin(done) }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         let bar = NSMenu(), app = NSMenu(), actions = NSMenu(title: "Файл"), edit = NSMenu(title: "Правка")
