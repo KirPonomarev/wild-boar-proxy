@@ -18324,7 +18324,7 @@ if (
         logo_path = WEB_DESIGN_UI / "assets" / "boar_mark.png"
         image = Image.open(logo_path).convert("RGBA")
         alpha = image.getchannel("A")
-        transparent_pixels = sum(1 for value in alpha.getdata() if value == 0)
+        transparent_pixels = alpha.histogram()[0]
 
         self.assertGreaterEqual(image.width, 800)
         self.assertGreaterEqual(image.height, 800)
