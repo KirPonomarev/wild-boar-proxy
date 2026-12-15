@@ -34,12 +34,15 @@ private extension NSComboBox {
     }
 }
 
-final class Slot: Surface, NSTextFieldDelegate {
+final class Slot: Surface, NSComboBoxDelegate {
     let position: Int
     var changed: (() -> Void)?
+    var nameEdited: (() -> Void)?
     var providers = [Packet]()
     let heading: NSTextField
     let alias = entry("", "Имя в чате")
+    let shortNames = entry("", "Например, Шерлоку, Sherlock")
+    let shortLabel = label("Другие имена через запятую · до 3", 12)
     let provider = popup("", "Провайдер")
     let transport = popup("", "Подключение")
     let region = popup("", "Регион API")
@@ -79,6 +82,8 @@ final class Slot: Surface, NSTextFieldDelegate {
         enabled.isHidden = position == 0
         alias.toolTip = "Основное имя и до трёх сокращений. Например, DIP, Scout, Скаут"
         alias.setAccessibilityLabel("Имя и сокращения через запятую")
+        alias.delegate = self
+        shortNames.delegate = self
         for control in [enabled, transport, region] as [NSControl] {
             control.target = self
             control.action = #selector(endpointChanged)
@@ -89,11 +94,47 @@ final class Slot: Surface, NSTextFieldDelegate {
         model.placeholderString = "Выберите или введите ID модели"
         model.completes = true
         model.numberOfVisibleItems = 8
+        model.delegate = self
         model.target = self
         model.action = #selector(chooseModel)
         model.setAccessibilityLabel("Модель API")
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    // The compact settings editor has two fields. The older three-column
+    // workspace keeps its combined input and speaks the same roster format.
+    private var separateNames: Bool { shortNames.superview != nil }
+    func useNameFields() {
+        add(shortNames, shortLabel)
+        shortNames.identify("slot\(position)-nicknames")
+        shortNames.setAccessibilityLabel("Другие имена участника через запятую")
+        aliasLabel.stringValue = "Имя в чате"
+        alias.setAccessibilityLabel("Имя в чате")
+        alias.toolTip = "Введите своё имя или очистите поле для автоматического выбора."
+    }
+
+    private var suggestedName: String {
+        let providerID = selected.s("id")
+        var base = ["deepseek": "DIP", "kimi": "KIM", "qwen": "QW", "gemini": "GEM"][providerID]
+            ?? selected.s("label")
+        if providerID == "openrouter" {
+            let family = model.stringValue.lowercased().split(separator: "/").last.map(String.init) ?? ""
+            let names = ["deepseek": "DIP-OR", "kimi": "KIM-OR", "qwen": "QW-OR", "glm": "GLM-OR",
+                         "gemini": "GEM-OR", "mistral": "Mistral-OR", "claude": "Claude-OR"]
+            if let key = family.split(separator: "-").first, let name = names[String(key)] { base = name }
+        }
+        return base
+    }
+
+    var draftName: String {
+        separateNames && alias.stringValue.clean.isEmpty ? suggestedName : alias.stringValue.clean
+    }
+
+    private func previewName() {
+        guard separateNames else { return }
+        alias.placeholderString = suggestedName
+        nameEdited?()
+    }
     override func layout() {
         super.layout()
         let w = bounds.width
@@ -126,13 +167,22 @@ final class Slot: Surface, NSTextFieldDelegate {
                 provider.selectItem(at: specs.firstIndex { $0.s("id") == slot.s("provider") } ?? min(position, specs.count - 1))
             }
             enabled.state = position > 0 && slot.isEmpty ? .off : .on
+            alias.stringValue = ""
+            shortNames.stringValue = ""
             pickProvider()
             if !slot.isEmpty {
-                alias.stringValue = ([slot.s("alias")] + slot.strings("nicknames")).joined(separator: ", ")
                 transport.selectItem(at: slot.s("transport") == "cli" && transport.numberOfItems > 1 ? 1 : 0)
                 region.options(selected.strings("regions"), value: slot.s("region"))
                 workspace.stringValue = slot.s("workspace")
                 model.stringValue = slot.s("model")
+                if separateNames {
+                    // A legacy name, even if it matches today's suggestion, is
+                    // preserved until its owner explicitly clears the field.
+                    alias.stringValue = slot.b("automaticName") && slot.s("alias") == suggestedName ? "" : slot.s("alias")
+                    shortNames.stringValue = slot.strings("nicknames").joined(separator: ", ")
+                } else {
+                    alias.stringValue = ([slot.s("alias")] + slot.strings("nicknames")).joined(separator: ", ")
+                }
                 chosenModel = !model.stringValue.isEmpty
                 update()
                 let i = ["off", "high", "max"].firstIndex(of: slot.s("thinking")) ?? 0
@@ -148,7 +198,7 @@ final class Slot: Surface, NSTextFieldDelegate {
     func pickProvider() {
         if selected.isEmpty { return }
         let spec = selected
-        alias.stringValue = spec.s("id") == "deepseek" ? "DIP" : spec.s("label")
+        if !separateNames { alias.stringValue = spec.s("id") == "deepseek" ? "DIP" : spec.s("label") }
         transport.options(spec.b("cli") ? ["API", "CLI"] : ["API"], value: "API")
         region.options(spec.strings("regions"))
         workspace.stringValue = ""
@@ -160,9 +210,14 @@ final class Slot: Surface, NSTextFieldDelegate {
     @objc func chooseModel() {
         chosenModel = true
         update()
+        previewName()
     }
-    func controlTextDidChange(_ notification: Notification) { workspaceChanged = true }
+    func controlTextDidChange(_ notification: Notification) {
+        if notification.object as? NSTextField === workspace { workspaceChanged = true }
+        else { previewName() }
+    }
     func controlTextDidEndEditing(_ notification: Notification) {
+        guard notification.object as? NSTextField === workspace else { return }
         defer { workspaceChanged = false }
         if workspaceChanged, endpoint != discoveredAt { endpointChanged() }
     }
@@ -185,6 +240,8 @@ final class Slot: Surface, NSTextFieldDelegate {
     @objc func update() {
         provider.isEnabled = active && on
         alias.isEnabled = active && on
+        shortNames.isEnabled = active && on
+        if separateNames { alias.placeholderString = suggestedName }
         transport.isEnabled = active && on && selected.b("cli")
         for control in [model, region, thinking, workspace] as [NSControl] { control.isEnabled = active && on && !isCLI }
         region.isEnabled = region.isEnabled && region.numberOfItems > 1
@@ -214,12 +271,19 @@ final class Slot: Surface, NSTextFieldDelegate {
     }
     func payload() -> Packet {
         let effort = ["off", "high", "max"][max(0, thinking.indexOfSelectedItem)]
-        let names = alias.stringValue.components(separatedBy: ",").map { $0.clean }
+        let names: [String]
+        if separateNames {
+            let extra = shortNames.stringValue.clean
+            names = [draftName] + (extra.isEmpty ? [] : extra.components(separatedBy: ",").map { $0.clean })
+        } else {
+            names = alias.stringValue.components(separatedBy: ",").map { $0.clean }
+        }
         var result: Packet = ["provider": selected.s("id"), "alias": names.first ?? "",
                 "transport": isCLI ? "cli" : "api", "model": isCLI ? "" : model.stringValue.clean,
                 "region": isCLI ? "" : region.titleOfSelectedItem ?? "", "workspace": workspace.isHidden ? "" : workspace.stringValue.clean,
                 "thinking": isCLI ? "" : effort]
         if names.count > 1 { result["nicknames"] = Array(names.dropFirst()) }
+        if separateNames && alias.stringValue.clean.isEmpty { result["automaticName"] = true }
         return result
     }
 }
@@ -588,6 +652,7 @@ final class Settings: Surface, NSTextFieldDelegate {
     }
     func saveSlots() {
         guard loaded, !inspectOnly else { return }
+        if let panel, !panel.previewEditor() { return }
         app.request(["action": "saveSlots", "slots": slots.filter { $0.active }.map { $0.payload() },
                      "revision": data.n("revision")])
     }

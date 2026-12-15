@@ -65,6 +65,13 @@ def _role(choice) -> str:
     return "Своя инструкция" if isinstance(choice, dict) else API_ROLES[choice][0]
 
 
+def roster_names(actors: list[dict]) -> tuple[list[set[str]], set[str]]:
+    """Names shared by multiple agents must not select a provider by accident."""
+    groups = [_names(actor) for actor in actors]
+    counts = Counter(name for group in groups for name in group)
+    return groups, {name for name, count in counts.items() if count > 1}
+
+
 def _schema(properties: dict) -> dict:
     return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
 
@@ -97,13 +104,12 @@ class DesktopTeam:
         if mode != "chatgpt_only" and (len(members) <= 1 or any(a["primary"] for a in members[1:])
                 or len(self.routes) != len(connections) or len(self.routes) != len(members) - 1):
             raise ValueError("No API team")
-        names = [_names(actor) for actor in self.actors]
-        counts = Counter(name for group in names for name in group)
+        names, self.ambiguous_names = roster_names(self.actors)
         self.targets: dict[str, dict] = {}
         self.descriptions = []
         for actor, group in zip(self.actors, names):
             alias = check_text(actor["alias"], 80)
-            unique = sorted(n for n in group if counts[n] == 1 and n not in _NATIVE)
+            unique = sorted(group - self.ambiguous_names - _NATIVE)
             row = {"name": alias, "role": _role(choices[alias]), "aliases": unique}
             if actor["primary"]:
                 row["aliases"] += ["codex", "кодекс", "гпт", "gpt", "primary"]

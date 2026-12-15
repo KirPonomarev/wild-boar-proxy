@@ -78,7 +78,8 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         for b in [view.provider, view.region, view.chosen] { b.graphiteStyle() }
         for slot in view.slots {
             for b in [slot.provider, slot.region, slot.transport, slot.thinking] { b.graphiteStyle() }
-            slot.aliasLabel.stringValue = "Имя и сокращения через запятую"
+            slot.useNameFields()
+            slot.nameEdited = { [weak self] in self?.previewEditor() }
             slot.heading.textColor = Graphite.ink
             slot.heading.font = Graphite.mono(15, medium: true)
         }
@@ -108,7 +109,7 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         note.alignment = .right
         let inputs =
             [view.loginName, view.workspace, view.secret, lookup]
-            + view.slots.flatMap { [$0.alias, $0.workspace] }
+            + view.slots.flatMap { [$0.alias, $0.shortNames, $0.workspace] }
         for field in inputs {
             field.controlSize = .large
             field.font = .systemFont(ofSize: 13)
@@ -266,18 +267,77 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         host.populate(false)
         host.refresh()
     }
+
+    // Use the same reserved names and spoken forms as the controller. No
+    // request is sent on a keystroke. Saving still validates the full roster.
+    private func nameProblem() -> String? {
+        let owners = host.data.p("nameOwners")
+        let forms = host.data.p("nameForms")
+        var declared = Set<String>()
+        var spokenBy = [String: Int]()
+        for entry in active {
+            let row = entry.payload()
+            let extra = row.strings("nicknames")
+            if extra.count > 3 { return "Можно указать до трёх дополнительных имён." }
+            for name in [row.s("alias")] + extra {
+                if name.range(of: #"^\p{L}[\p{L}\p{N}_-]{0,29}$"#, options: .regularExpression) == nil {
+                    return "Укажите имя до 30 символов без пробелов. Начните с буквы."
+                }
+                for part in name.split(separator: "-") {
+                    if part.range(of: #"\p{Latin}"#, options: .regularExpression) != nil,
+                       part.range(of: #"[\p{Cyrillic}\p{Greek}]"#, options: .regularExpression) != nil {
+                        return "В одном слове используйте буквы одного алфавита."
+                    }
+                }
+                let key = name.lowercased()
+                let owner = owners.s(key)
+                if (!owner.isEmpty && owner != row.s("provider")) || key.hasPrefix("gpt-")
+                    || key.range(of: #"^agent_\d+$"#, options: .regularExpression) != nil {
+                    return "Имя уже закреплено за другим участником."
+                }
+                if !declared.insert(key).inserted {
+                    return "Имя повторяется. У каждого участника должны быть свои имена."
+                }
+                for form in [key] + forms.strings(key) {
+                    if let other = spokenBy[form], other != entry.position {
+                        return "Обращение «\(form)» подходит двум участникам."
+                    }
+                    spokenBy[form] = entry.position
+                }
+            }
+        }
+        return nil
+    }
+
+    @discardableResult
+    func previewEditor() -> Bool {
+        guard let i = editing else { return true }
+        let slot = host.slots[i]
+        let problem = nameProblem()
+        if let problem {
+            subtitle.stringValue = problem
+        } else if slot.active {
+            let source = slot.alias.stringValue.clean.isEmpty ? "Автоимя" : "Имя в чате"
+            subtitle.stringValue = "\(source)   ·   «\(slot.draftName), проверь расчёт»"
+        } else {
+            subtitle.stringValue = "После сохранения участник перестанет получать задания."
+        }
+        subtitle.textColor = problem == nil ? Graphite.small : Graphite.alert
+        host.apply.isEnabled = problem == nil && !host.app.busyNow && host.loaded && !host.inspectOnly
+        return problem == nil
+    }
+
     func sync(_ ready: Bool) {
         let v = host
         let index = v.index
         let editor = editing != nil
         v.heading.stringValue = editor ? "Настройки участника" : links[index].title
-        subtitle.stringValue =
-            editor
-            ? "Первое имя основное. Можно добавить до трёх сокращений."
-            : [
-                "Роли можно менять на пульте WBP.", "Подключения API и модели для команды.",
-                "У каждого профиля свой вход и своя история.", "Время полного ответа API",
-            ][index]
+        subtitle.textColor = Graphite.small
+        subtitle.stringValue = [
+            "Роли можно менять на пульте WBP.", "Подключения API и модели для команды.",
+            "У каждого профиля свой вход и своя история.", "Время полного ответа API",
+        ][index]
+        previewEditor()
         if v.inspectOnly && index != 3 {
             subtitle.stringValue = "Для изменений закройте Custom и снова откройте настройки."
         }
@@ -457,16 +517,21 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         s.enabled.rect(w - 132, 0, 132, 28)
         s.provider.rect(0, 34, half, 32)
         s.transport.rect(half + 24, 34, half, 32)
-        s.aliasLabel.rect(-2, 86, half, 18)
-        s.modelLabel.rect(half + 22, 86, half, 18)
-        s.alias.rect(0, 109, half, 32)
-        s.model.rect(half + 24, 109, half, 32)
-        s.regionLabel.rect(-2, 161, half, 18)
-        s.thinkingLabel.rect(half + 22, 161, half, 18)
-        s.region.rect(0, 184, half, 32)
-        s.thinking.rect(half + 24, 184, half, 32)
-        s.workspace.rect(0, 236, half, 32)
-        let offset: CGFloat = s.workspace.isHidden ? 0 : half + 24
-        s.hint.rect(offset, 236, w - offset, 64)
+        let step = min(72, floor((s.bounds.height - 70) / 4))
+        let second = half + 24
+        for (i, pair) in [(s.aliasLabel, s.shortLabel), (s.modelLabel, s.regionLabel)].enumerated() {
+            let y = 73 + CGFloat(i) * step
+            pair.0.rect(-2, y, half, 18)
+            pair.1.rect(second - 2, y, half, 18)
+        }
+        s.alias.rect(0, 92, half, 32)
+        s.shortNames.rect(second, 92, half, 32)
+        s.model.rect(0, 92 + step, half, 32)
+        s.region.rect(second, 92 + step, half, 32)
+        s.thinkingLabel.rect(-2, 73 + 2 * step, half, 18)
+        s.thinking.rect(0, 92 + 2 * step, half, 32)
+        s.workspace.rect(second, 92 + 2 * step, half, 32)
+        let hintY = 132 + 2 * step
+        s.hint.rect(0, hintY, w, max(32, s.bounds.height - hintY))
     }
 }

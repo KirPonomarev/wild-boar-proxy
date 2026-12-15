@@ -178,8 +178,16 @@ disk is unavailable.
 
 Use **Диагностика** for the actual readiness check,
 **Свернуть график** for the compact launcher and **Настройки → График** for
-display options during this run. **Участники** previews short names against
-the saved roster locally. Use the pencil to edit an agent and save to apply.
+display options during this run.
+
+In **Настройки → Участники**, use the pencil to set **Имя в чате** and
+up to three other names, separated by commas. For example, name the agent
+**Шерлок** and add **Sherlock, Шерлоку, Шерлока**. Preview the address
+before saving. **Отмена** restores the saved team. Clearing the main field
+uses the suggested name. Existing names stay in place when you change
+the role or the model. The lookup checks saved names locally at no cost.
+Reopen Custom after editing the roster. In a new thread, try
+**Шерлок, проверь расчёт** or **Кодекс, передай Шерлоку задачу**.
 
 1. Open **Wild Boar Proxy** in Applications. Check the dedicated profile
    next to the boar mark and press **Обновить**. If the deployment is
@@ -258,7 +266,10 @@ the WBP profile indicator and the model picker, for example **DIP ·
 deepseek-flash**. Ask a question directly. Each accepted turn sends a
 paid request to the selected API participant. You can switch between
 up to three configured participants in the picker. Choose the corresponding
-model before addressing a different participant by name.
+model before addressing a different participant by name. When two agents
+use the same provider, use their individual names. An explicit unknown
+address such as **@Имя** or **Имя:**, a shared provider name, an address
+without a task or a mismatch with the picker stops the request locally.
 
 WBP verifies the approved separate login and workspace before enabling the
 temporary provider. The signed engine must then report the approved API

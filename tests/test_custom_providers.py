@@ -26,6 +26,39 @@ def command(provider, alias):
 
 
 class ProviderTests(TestCase):
+    def test_auto_name_is_only_a_presentation_flag_and_legacy_slots_do_not_change(self):
+        self.allow("deepseek")
+        self.allow("kimi")
+        original = [slot(automaticName=True), slot("kimi", "Шерлок", nicknames=["Sherlock"])]
+        self.providers.save(original, 0)
+        document = json.loads(self.providers.path.read_text())
+        self.assertEqual(document["slots"], [slot(), slot("kimi", "Шерлок")])
+        settings = self.providers.catalogue()
+        self.assertEqual(settings["slots"], original)
+        self.assertEqual(settings["nameOwners"]["дипу"], "deepseek")
+        self.assertEqual(settings["nameOwners"]["кодекс"], "primary")
+        self.assertIn("скауту", settings["nameForms"]["скаут"])
+        self.providers.save([slot(alias="Лис"), original[1]], 1)
+        self.assertNotIn("automatic_names", json.loads(self.providers.path.read_text()))
+        self.assertEqual(self.providers.catalogue()["slots"][0], slot(alias="Лис"))
+        with self.assertRaises((ValueError, CompanionError)):
+            self.providers.save([slot(automaticName="yes")], 2)
+        self.assertEqual(self.providers.catalogue()["revision"], 2)
+        self.network.assert_not_called()
+
+    def test_declared_name_must_not_collide_with_another_agents_spoken_address(self):
+        self.allow("deepseek")
+        self.allow("kimi")
+        self.providers.save([slot(nicknames=["Скаут"])], 0)
+        before = self.providers.path.read_bytes()
+        for duplicate in ("Скауту", "СКАУТА"):
+            with self.subTest(duplicate=duplicate):
+                with self.assertRaises(CompanionError) as failure:
+                    self.providers.save([slot(nicknames=["Скаут"]), slot("kimi", duplicate)], 1)
+                self.assertEqual(failure.exception.code, "WBP_CUSTOM_ALIAS")
+                self.assertEqual(self.providers.path.read_bytes(), before)
+        self.network.assert_not_called()
+
     def test_scoped_short_names_round_trip_and_keep_legacy_slot_storage_readable(self):
         self.allow("deepseek")
         self.allow("kimi")

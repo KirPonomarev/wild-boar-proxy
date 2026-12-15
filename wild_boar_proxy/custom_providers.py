@@ -81,6 +81,10 @@ CLI = ("kimi", "qwen")
 _MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,143}")
 _SLOT = {"provider", "alias", "transport", "region", "workspace", "model", "thinking"}
 _FACADE_TOOLS = {"kimi": "kimi-cli", "qwen": "qwen-cli"}
+_RESERVED = {"дип": "deepseek", "дипсик": "deepseek", "кими": "kimi", "квен": "qwen", "dip": "deepseek"}
+_SHORTHAND = {"deep": "deepseek", "дипа": "deepseek", "дипу": "deepseek",
+              "дипсика": "deepseek", "дипсику": "deepseek", "глм": "glm",
+              "квена": "qwen", "квену": "qwen"}
 
 
 def _base(provider: str, region: str, workspace: str) -> str:
@@ -210,10 +214,6 @@ def _configuration(slots: list, revision: int, timestamp: str, *, editing: bool 
         raise ValueError("Invalid desktop roster")
     records, bindings = [], []
     names = {"codex", "кодекс", "luna", "луна", "sol", "сол", "agent 1", "1"}
-    reserved = {"дип": "deepseek", "дипсик": "deepseek", "кими": "kimi", "квен": "qwen", "dip": "deepseek"}
-    shorthand = {"deep": "deepseek", "дипа": "deepseek", "дипу": "deepseek",
-                 "дипсика": "deepseek", "дипсику": "deepseek", "глм": "glm",
-                 "квена": "qwen", "квену": "qwen"}
     for index, slot in enumerate(slots, 1):
         if (not isinstance(slot, dict) or set(slot) - {"nicknames"} != _SLOT
                 or not all(isinstance(slot[field], str) for field in _SLOT)
@@ -226,11 +226,11 @@ def _configuration(slots: list, revision: int, timestamp: str, *, editing: bool 
         for position, name in enumerate([alias, *extra]):
             folded = name.casefold()
             if (not re.fullmatch(r"[^\W\d_][\w-]{0,29}", name) or _has_mixed_confusable_alias_scripts(name)
-                    or folded in names or reserved.get(folded, key) != key or (folded in PROVIDERS and key != folded)):
+                    or folded in names or _RESERVED.get(folded, key) != key or (folded in PROVIDERS and key != folded)):
                 raise CompanionError("WBP_CUSTOM_ALIAS", "Укажите разные имена без пробелов. DIP закреплено за DeepSeek.")
             # Keep older rosters readable. New names cannot shadow a profile address or slot.
             if (editing or position) and (folded in {"primary", "gpt", "гпт"} or folded.startswith("gpt-")
-                    or re.fullmatch(r"agent_\d+", folded) or shorthand.get(folded, key) != key):
+                    or re.fullmatch(r"agent_\d+", folded) or _SHORTHAND.get(folded, key) != key):
                 raise CompanionError("WBP_CUSTOM_ALIAS", "Имя занято адресом участника. Выберите другое имя.")
             check_text(name, 30)
             names.add(folded)
@@ -331,6 +331,15 @@ class DesktopProviders(ApiTransportAdapter):
                     if extra:
                         slot["nicknames"] = extra
             doc, records = _configuration(data["slots"], data["revision"], data["timestamp"])
+            # Presentation metadata shares the atomic roster write but never
+            # participates in routing. Treat legacy names as user choices.
+            if "automatic_names" in data:
+                flags = data["automatic_names"]
+                if not isinstance(flags, list) or not all(type(v) is bool for v in flags):
+                    raise ValueError("Invalid name preferences")
+                for slot, automatic in zip(data["slots"], flags, strict=True):
+                    if automatic:
+                        slot["automaticName"] = True
             # Saving an alias, role or reasoning level must not re-enable a
             # target the operator disabled on the WBP API screen.
             if records and os.path.lexists(self.paths.routes_file):
@@ -452,7 +461,25 @@ class DesktopProviders(ApiTransportAdapter):
         if type(revision) is not int or current != revision:
             raise CompanionError("WBP_CUSTOM_REVISION", "Настройки изменились. Обновите список перед сохранением.")
         data = {"slots": deepcopy(slots), "revision": current + 1, "timestamp": registry.utc_now()}
-        _configuration(data["slots"], data["revision"], data["timestamp"], editing=True)
+        if not isinstance(slots, list) or not all(isinstance(s, dict) for s in slots):
+            raise ValueError("Invalid desktop roster")
+        flags = [slot.pop("automaticName", False) for slot in data["slots"]]
+        if not all(type(v) is bool for v in flags):
+            raise ValueError("Invalid name preferences")
+        if any(flags):
+            data["automatic_names"] = flags
+        doc, _ = _configuration(data["slots"], data["revision"], data["timestamp"], editing=True)
+        # A unique spelling can still conflict with a generated form such as
+        # «Скауту». Keep the original team if a declared name would disappear.
+        from .desktop_team import roster_names
+        from .web_workflow_control import chat_actors
+
+        actors = chat_actors(doc)
+        if len(actors) != len(slots) + 1:
+            raise ValueError("Invalid team")
+        _, ambiguous = roster_names(actors)
+        if any(n.casefold() in ambiguous for s in slots for n in [s["alias"], *s.get("nicknames", [])]):
+            raise CompanionError("WBP_CUSTOM_ALIAS", "Имя совпадает с обращением к другому участнику. Выберите другое.")
         nicknames = [slot.pop("nicknames", []) for slot in data["slots"]]
         if any(nicknames):
             data["nicknames"] = nicknames
@@ -471,12 +498,14 @@ class DesktopProviders(ApiTransportAdapter):
                 raise
             doc, slots = {}, []
         # Preview only the saved roster, using the same address rules as the desktop tools.
-        from .desktop_team import _names
+        from .desktop_team import _FORMS, _NATIVE, _names
         from .web_workflow_control import chat_actors
 
         addresses = [{"alias": a["alias"], "names": sorted(_names(a))} for a in chat_actors(doc)] if doc else []
+        owners = {key: key for key in PROVIDERS} | _RESERVED | _SHORTHAND | dict.fromkeys(_NATIVE, "primary")
         return {"revision": doc.get("registry_revision", 0), "slots": slots, "defaults": self._reset_choice(),
-                "addresses": addresses,
+                "addresses": addresses, "nameOwners": owners,
+                "nameForms": {key: sorted(forms) for key, forms in _FORMS.items()},
                 "providers": [{"id": key, "label": spec.label, "regions": list(spec.regions),
                                "models": list(spec.models), "key": self.has_key(key), "cli": key in CLI,
                                "cliReady": key in CLI and self.cli_ready(key)}

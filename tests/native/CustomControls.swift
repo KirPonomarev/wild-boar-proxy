@@ -769,6 +769,8 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         config["pane"] = "profiles"
         config["slots"] = Array(config.rows("slots").prefix(1))
         config["addresses"] = [["alias":"DIP","names":["дип","deep"]]]
+        config["nameOwners"] = ["дипу":"deepseek","кодекс":"primary","dip":"deepseek"]
+        config["nameForms"] = ["скаут":["скауту","скаута"]]
         config["graph"] = 15
         app.setup = config
         let v = Settings(app,config)
@@ -797,12 +799,62 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
             click(v.links[0])
             click(panel.actions[1])
             check(panel.editing == 0)
+            let slot = v.slots[0]
+            reachable(slot.alias,line:#line)
+            reachable(slot.shortNames,line:#line)
+            check(slot.alias.stringValue == "DIP" && slot.shortNames.stringValue == "Scout, Скаут")
+            check(!slot.payload().b("automaticName"))
+            slot.alias.stringValue = "Шерлок"
+            slot.shortNames.stringValue = "Sherlock, Шерлоку, Шерлока"
+            slot.nameEdited?()
+            check(panel.subtitle.stringValue.contains("Шерлок, проверь расчёт") && v.apply.isEnabled)
+            check(slot.payload().strings("nicknames") == ["Sherlock", "Шерлоку", "Шерлока"])
+            slot.shortNames.stringValue = "ШЕРЛОК"
+            slot.nameEdited?()
+            check(!v.apply.isEnabled && panel.subtitle.stringValue.contains("повторяется"))
+            v.saveSlots()
+            check(ControlFixture.packets.isEmpty)
+            slot.shortNames.stringValue = "Sherlock, Шерлоку"
+            slot.nameEdited?()
+            check(v.apply.isEnabled)
+            choose(slot.provider, 1)
+            expect("discover")
+            finish(["status":"blocked"])
+            check(slot.payload().s("alias") == "Шерлок" && slot.payload().strings("nicknames") == ["Sherlock","Шерлоку"])
             reachable(v.slots[0].model,line:#line)
             reachable(v.slots[0].thinking,line:#line)
             reachable(v.apply,line:#line)
             click(panel.cancel)
+            check(slot.alias.stringValue == "DIP" && slot.shortNames.stringValue == "Scout, Скаут")
             click(panel.add)
             check(panel.editing == 1 && v.slots[1].active)
+            let added = v.slots[1]
+            check(added.payload().b("automaticName") && added.payload().s("alias") == "KIM")
+            for invalid in ["DIP","дипу","Кодекс","gpt-5","Agent_3","Скауту","Cкаут"] {
+                added.alias.stringValue = invalid
+                added.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: added.alias))
+                check(!v.apply.isEnabled && ControlFixture.packets.isEmpty, invalid)
+            }
+            added.alias.stringValue = ""
+            added.nameEdited?()
+            check(v.apply.isEnabled && added.payload().b("automaticName"))
+            let gateway = added.providers.firstIndex { $0.s("id") == "openrouter" }!
+            choose(added.provider, gateway)
+            expect("discover")
+            finish(["status":"blocked"])
+            added.setModels(["deepseek/deepseek-chat", "moonshotai/kimi-k2"], discovered: true)
+            selectModel(added.model, 0)
+            check(added.payload().s("alias") == "DIP-OR")
+            selectModel(added.model, 1)
+            check(added.payload().s("alias") == "KIM-OR" && panel.subtitle.stringValue.contains("KIM-OR"))
+            let automatic = added.payload()
+            added.configure(added.providers, automatic, keep: false)
+            check(added.alias.stringValue.isEmpty && added.alias.placeholderString == "KIM-OR")
+            added.alias.stringValue = "Арчи"
+            added.shortNames.stringValue = "Арчу"
+            selectModel(added.model, 0)
+            check(added.payload().s("alias") == "Арчи" && !added.payload().b("automaticName"))
+            check(added.payload().strings("nicknames") == ["Арчу"])
             click(panel.cancel)
             check(!v.slots[1].active)
             click(panel.profile)
@@ -845,6 +897,20 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         }
         app.window.setContentSize(NSSize(width:976,height:560))
         click(v.links[0])
+        click(panel.actions[1])
+        v.slots[0].alias.stringValue = "Шерлок"
+        v.slots[0].shortNames.stringValue = "Sherlock, Шерлоку"
+        click(v.apply)
+        let saved = expect("saveSlots").rows("slots")
+        check(saved.count == 1 && saved[0].s("alias") == "Шерлок" && !saved[0].b("automaticName"))
+        var edited = config
+        edited["slots"] = saved
+        edited["addresses"] = [["alias":"Шерлок","names":["шерлок","шерлоку","sherlock"]]]
+        finish(edited)
+        check(panel.names[1].stringValue == "Шерлок" && panel.editing == nil)
+        panel.lookup.stringValue = "@ШЕРЛОКУ"
+        panel.checkName()
+        check(panel.match.stringValue.contains("Шерлок") && ControlFixture.packets.isEmpty)
         ControlFixture.accept = true
         click(v.restore)
         expect("resetSlots")

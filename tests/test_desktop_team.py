@@ -278,6 +278,30 @@ class TeamTests(unittest.TestCase):
             self.assertEqual(team.request(ask(name))["value"]["recipient"], expected)
         self.assertEqual(self.network.call_count, 3)
 
+    def test_agent_name_belongs_to_the_participant_across_roles_and_relaunch(self):
+        from tests.test_custom_providers import slot
+        self.providers.save([slot(alias="Шерлок", nicknames=["Sherlock", "Шерлоку", "Шерлока"]),
+                             slot(alias="Сова")], 1)
+        choices = {"Codex": "orchestrator", "Шерлок": "reviewer", "Сова": "reviewer"}
+        team = self.make(choices=choices)
+        self.assertEqual(team.request(ask("Дип"))["status"], "blocked")
+        self.network.assert_not_called()
+        for n, label in enumerate(["@ШЕРЛОК", "Sherlock", "Шерлоку", "Шерлока", "Сова"]):
+            reply = team.request(ask(label, f"Проверь 17 × {n}"))["value"]
+            self.assertEqual(reply["recipient"], "Сова" if label == "Сова" else "Шерлок")
+            self.assertEqual(reply["role"], "Ревьюер")
+        team.replace_roles(dict(choices, Шерлок="free"))
+        self.assertEqual(team.request(ask("Шерлоку", "Сколько будет 17 × 19?"))["value"]["role"], "Свободная")
+        self.assertEqual(self.network.call_args.kwargs["payload"]["messages"],
+                         [{"role": "user", "content": "Сколько будет 17 × 19?"}])
+        self.providers.save([slot(alias="Ватсон"), slot(alias="Сова")], 2)
+        self.assertEqual(team.request(ask("Шерлок", "Старый тред"))["status"], "blocked")
+        current = self.make(choices={"Codex": "orchestrator", "Ватсон": "tester", "Сова": "reviewer"})
+        for old in ("Шерлок", "Sherlock", "Шерлоку", "Шерлока"):
+            self.assertEqual(current.request(ask(old))["status"], "blocked")
+        self.assertEqual(current.request(ask("@Ватсон"))["value"]["recipient"], "Ватсон")
+        self.assertEqual(self.network.call_count, 7)
+
     def test_scoped_spoken_aliases_and_explicit_provider_addresses(self):
         from tests.test_custom_providers import slot
         group = [slot(nicknames=["Scout", "Скаут"]), slot("kimi", "Moon", nicknames=["Ким"]),

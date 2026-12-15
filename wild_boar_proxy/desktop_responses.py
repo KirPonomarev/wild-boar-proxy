@@ -32,7 +32,7 @@ _INTERNAL = re.compile(
     r"<(?:environment_context|permissions[ _]|skills_instructions|app-context|user_instructions|"
     r"subagent_notification|turn_aborted|system-reminder|ide_context|sandbox_mode|context_fragment)"
     r"|^# AGENTS\.md instructions for |^# Files mentioned by the user:", re.I | re.M)
-_ADDRESS = re.compile(r"^(@?)([\w.-]+(?:[ ]+[1-4])?)([,:—]|\s|$)", re.UNICODE)
+_ADDRESS = re.compile(r"^(@?)((?:agent|агент)[ \t]+\d+|[\w.-]+)(?=[,:—]|\s|$)", re.I)
 
 
 def models(team: DesktopTeam) -> dict[str, dict]:
@@ -95,18 +95,41 @@ class DirectTurns:
         # Only fingerprints of confirmed exchanges survive between turns.
         self.history = OrderedDict()
 
-    def _recipient(self, model, text):
-        actor = self.entries[model]
-        if match := _ADDRESS.match(text):
-            at, name, delimiter = match.groups()
-            label = _fold(name)
-            addressed = self.team.targets.get(label)
-            if addressed is not None:
-                if addressed["alias"] != actor["name"]:
-                    raise CompanionError("WBP_DIRECT_DIFFERENT", "Сначала выберите модель адресата в Codex.")
-            elif at or delimiter == ":" or (label in _NATIVE and delimiter in (",", "—")):
+    def _check_address(self, alias, raw):
+        """Validate the destination without rewriting the user's own message."""
+        text = raw.strip()
+        match = _ADDRESS.match(text)
+        if not match:
+            if text.startswith("@"):
+                raise CompanionError("WBP_DIRECT_UNKNOWN", "После @ укажите имя участника и задание.")
+            return
+        at, name = match.groups()
+        label = _fold(name)
+        rest = text[match.end():].lstrip(" \t")
+        # A number in an expression is not an agent number. A model can be
+        # the subject of a sentence, e.g. "DeepSeek API работает?".
+        if not at and name.isdecimal() and (not rest.startswith(":") or re.match(r":\d", rest)):
+            return
+        explicit = bool(at or not rest or rest.startswith((":", ",", "—", "\n", "\r")))
+        if label in self.team.ambiguous_names:
+            raise CompanionError("WBP_DIRECT_AMBIGUOUS", "Имя подходит нескольким участникам. Укажите точное имя.")
+        addressed = self.team.targets.get(label)
+        if addressed is None:
+            # Commas and dashes are also ordinary punctuation. A leading @,
+            # a colon or a numbered slot makes an unknown address explicit.
+            if (at or rest.startswith(":") or (label in _NATIVE and explicit)
+                    or re.fullmatch(r"(?:agent|агент)[ _]\d+", label)):
                 raise CompanionError("WBP_DIRECT_UNKNOWN", "Проверьте имя и выбранную API-модель. Запрос остановлен.")
-        return actor["name"]
+            return
+        if addressed["alias"] != alias:
+            raise CompanionError("WBP_DIRECT_DIFFERENT", "Сначала выберите модель адресата в Codex.")
+        if not explicit:
+            return
+        task = rest[1:].strip() if rest.startswith((":", ",", "—")) else rest.strip()
+        if not task:
+            raise CompanionError("WBP_DIRECT_EMPTY", "После имени добавьте задание.")
+        if _INTERNAL.search(task):
+            raise ValueError
 
     def _context(self, key, inputs, current) -> tuple[str, tuple[str, ...]]:
         # Codex replays arbitrary native history, project details, skills and tool
@@ -156,7 +179,8 @@ class DirectTurns:
         current = check_text(_text(inputs[-1], "user", "input_text"))
         if _INTERNAL.search(current.lstrip()):
             raise ValueError
-        alias = self._recipient(model, current.strip())
+        alias = self.entries[model]["name"]
+        self._check_address(alias, current)
         key = (thread, alias)
         if (thread, turn) in self.seen:
             raise CompanionError("WBP_DIRECT_REPLAY", _DUPLICATE)
