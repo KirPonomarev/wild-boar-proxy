@@ -26,8 +26,10 @@ WINDOW_ENV = "WBP_DIRECT_WINDOW"
 WINDOW_HEADER = "X-WBP-Window"
 _LIMIT = 4 * 1024 * 1024
 _UNAVAILABLE = "WBP остановил запрос. Проверьте окно и модель в Кабане."
+_DELIVERY_LOST = "Ответ получен, но окно больше не подтверждено. Повтор может привести к двойному списанию."
 _INPUT = "Для запроса через WBP отправьте текст без вложений и закрытых данных."
 _DUPLICATE = "WBP уже принял этот ход. Повторный платный вызов остановлен."
+_TEXT_ONLY = "В «Только API» доступны обычные сообщения. Служебный или структурированный запрос не отправлен."
 _INTERNAL = re.compile(
     r"<(?:environment_context|permissions[ _]|skills_instructions|app-context|user_instructions|"
     r"subagent_notification|turn_aborted|system-reminder|ide_context|sandbox_mode|context_fragment)"
@@ -85,6 +87,17 @@ def _text(item, role, kind):
 
 def _digest(question, answer):
     return hashlib.sha256(encode({"question": question, "answer": answer})).digest()
+
+
+def _plain_output(body: dict) -> bool:
+    # A title/summary can arrive as a new root turn. This adapter can deliver
+    # plain text only. Decide from the envelope, never the words of the prompt.
+    if body.get("background", False) is not False or "response_format" in body or "output_schema" in body:
+        return False
+    text = body.get("text", {})
+    return (isinstance(text, dict) and not text.keys() - {"verbosity", "format"}
+            and text.get("verbosity") in (None, "low", "medium", "high")
+            and text.get("format") in (None, {"type": "text"}))
 
 
 class DirectTurns:
@@ -176,6 +189,8 @@ class DirectTurns:
                 or model not in self.entries or body.get("stream") is not True
                 or body.get("previous_response_id") or not isinstance(inputs, list) or not inputs):
             raise ValueError
+        if not _plain_output(body):
+            raise CompanionError("WBP_DIRECT_TEXT_ONLY", _TEXT_ONLY)
         current = check_text(_text(inputs[-1], "user", "input_text"))
         if _INTERNAL.search(current.lstrip()):
             raise ValueError
@@ -252,7 +267,8 @@ class _Handler(BaseHTTPRequestHandler):
             if (self.path != "/v1/responses" or self.client_address[0] != "127.0.0.1"
                     or self._one("Host") != bridge.host
                     or any(key in self.headers for key in ("Authorization", "Proxy-Authorization", "Cookie",
-                           "ChatGPT-Account-ID", "OpenAI-Account-ID", "Origin", "Transfer-Encoding", "Content-Encoding"))
+                           "ChatGPT-Account-ID", "OpenAI-Account-ID", "X-OpenAI-Subagent", "Origin",
+                           "Transfer-Encoding", "Content-Encoding"))
                     or not secrets.compare_digest(self._one(WINDOW_HEADER), bridge.nonce)
                     or self._one("Content-Type").split(";")[0].lower() != "application/json"):
                 raise ValueError
@@ -270,7 +286,7 @@ class _Handler(BaseHTTPRequestHandler):
             bridge.connected.set()
             answer = bridge.turns.send(body, meta, thread)
             if not bridge.admit() or bridge.team.stopped.is_set():
-                return self._error(403, _UNAVAILABLE)
+                return self._error(403, _DELIVERY_LOST)
         except CompanionError as exc:
             return self._error(400, str(exc))
         except (ValueError, KeyError, TypeError, RecursionError, UnicodeError):

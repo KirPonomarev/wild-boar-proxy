@@ -27,6 +27,12 @@ def message(text, role="user"):
             "content": [{"type": "input_text" if role == "user" else "output_text", "text": text}]}
 
 
+def title_format():
+    return {"format": {"type": "json_schema", "name": "codex_output_schema", "strict": True,
+                       "schema": {"type": "object", "properties": {"title": {"type": "string"}},
+                                  "required": ["title"], "additionalProperties": False}}}
+
+
 class DirectTests(unittest.TestCase):
     def setUp(self):
         self.fx = fixture.TeamTests()
@@ -187,6 +193,54 @@ class DirectTests(unittest.TestCase):
                 self.assertEqual(self.fx.network.call_args.kwargs["payload"]["messages"],
                                  [{"role": "user", "content": text}])
 
+    def test_two_visible_messages_do_not_pay_for_a_background_title(self):
+        metrics = self.fx.providers.metrics
+        metrics.select("only-a-test")
+        self.fx.network.return_value.latency_ms = 80
+        accepted = []
+
+        def turn(thread, inputs, **options):
+            meta = dict(self.meta, turn_id=str(uuid.uuid4()), thread_id=thread)
+            extra = {"thread-id": thread, "x-codex-turn-metadata": json.dumps(meta)}
+            data = json.dumps(dict(self.body, input=inputs, **options))
+            code, _ = self.post(extra=extra, data=data)
+            return code, dict(extra=extra, data=data)
+
+        for i in range(20):
+            thread = str(uuid.uuid4())
+            question = message(f"Придумай заголовок {i}. Ответь в JSON.")
+            start, _ = turn(thread, [question], text={"verbosity": "low"})
+            # A second thread may still present request_kind=turn and /root.
+            hidden, _ = turn(str(uuid.uuid4()), [message(f"Служебное действие {i}")], text=title_format())
+            second, retry = turn(thread, [question, message("323", "assistant"), message(f"Продолжи {i}")],
+                                 text={"format": {"type": "text"}})
+            duplicate, _ = self.post(**retry)
+            accepted.append((start, hidden, second, duplicate))
+        self.assertEqual(self.fx.network.call_count, 40)
+        self.assertEqual(accepted, [(200, 400, 200, 400)] * 20)
+        self.assertEqual((self.team.answer_count, len(self.team.deliveries), len(self.bridge.turns.seen)), (40, 40, 40))
+        self.assertEqual(len(self.bridge.turns.history), 20)
+        for hours in (6, 12, 24, 48):
+            view = metrics.snapshot(hours)
+            self.assertEqual(view["active"], 0)
+            self.assertEqual([sum(row[i] for row in view["bins"]) for i in range(1, 5)], [40, 0, 0, 3200])
+        self.assertTrue(all("Служебное" not in str(call.kwargs["payload"]) for call in self.fx.network.call_args_list))
+
+    def test_unsupported_output_cannot_consume_a_user_turn_or_create_an_api_call(self):
+        for extra in ({"text": title_format()}, {"text": {"format": {"type": "json_object"}}},
+                      {"text": {"format": {"type": "text", "schema": {}}}}, {"text": {"format": []}},
+                      {"text": "unsupported"}, {"response_format": title_format()["format"]},
+                      {"output_schema": {}}, {"background": True}):
+            with self.subTest(extra=extra):
+                code, payload = self.post(data=json.dumps({**self.body, **extra}))
+                self.assertEqual(code, 400)
+                self.assertNotIn("response.completed", payload)
+        self.assertEqual(self.post(extra={"x-openai-subagent": "review"})[0], 400)
+        self.assertFalse(self.bridge.turns.seen)
+        self.fx.network.assert_not_called()
+        self.assertEqual(self.post()[0], 200)
+        self.fx.network.assert_called_once()
+
     def test_receipt_stream_and_paid_replay_guard(self):
         status, stream = self.post()
         self.assertEqual(status, 200)
@@ -246,6 +300,33 @@ class DirectTests(unittest.TestCase):
             self.assertNotIn("response.completed", data)
         self.fx.network.assert_called_once()
         self.assertFalse(self.team.deliveries)
+
+    def test_timeout_and_lost_window_warn_without_repeating_the_payment(self):
+        self.fx.network.side_effect = TimeoutError()
+        code, error = self.post()
+        self.assertEqual(code, 400)
+        self.assertIn("Итог неизвестен", json.loads(error)["error"]["message"])
+        self.assertIn("списани", json.loads(error)["error"]["message"])
+        self.assertEqual(self.post()[0], 400)
+        self.assertFalse(self.bridge.turns.history)
+        self.assertEqual(self.team.answer_count, 0)
+        self.fx.network.assert_called_once()
+
+        def lose_window(**kwargs):
+            self.allowed = False
+            return self.fx.network.return_value
+
+        self.fx.network.side_effect = lose_window
+        self.body["input"] = [message("Задание после восстановления")]
+        meta = dict(self.meta, turn_id=str(uuid.uuid4()))
+        headers = {"x-codex-turn-metadata": json.dumps(meta)}
+        code, error = self.post(extra=headers)
+        self.assertEqual(code, 403)
+        self.assertIn("списани", json.loads(error)["error"]["message"])
+        self.assertNotIn("323", error)
+        self.allowed = True
+        self.assertEqual(self.post(extra=headers)[0], 400)
+        self.assertEqual(self.fx.network.call_count, 2)
 
     def test_followup_only_with_matching_confirmed_pair_in_same_thread(self):
         turns = self.bridge.turns

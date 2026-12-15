@@ -284,7 +284,12 @@ style directions or history headings. Other selections retain their role
 instructions. WBP displays the answer after checking delivery.
 There is no automatic paid retry or switch to another provider.
 
-Direct mode supports text only. Start a new chat after switching modes.
+Direct mode supports text only. A request that requires an output schema
+(including a structured thread title) or a background run stops before
+dispatch. You can still ask for JSON in an ordinary message. After an
+unknown result, check the provider before resending. A new turn can incur
+a second charge even when the previous answer was never displayed.
+Start a new chat after switching modes.
 For project tools, attachments or shell commands, use **Codex + API**.
 Quit the dedicated client to restore the previous native model settings.
 If the roster includes a CLI participant, **Только агенты** uses the
