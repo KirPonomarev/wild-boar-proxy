@@ -3,6 +3,7 @@
 """Profile-scoped transcripts. Only deliberately visible text can enter a prompt."""
 from __future__ import annotations
 
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -47,7 +48,41 @@ class Conversations:
         if not identity and not self._active:
             return {"entries": [], "revision": 0, "context_digest": ledger.context_digest([])}
         target = self._open(identity) if identity else self._active
-        packet = target.snapshot()
+        return self._read(target)
+
+    def _read(self, target: ledger.ThreadContextLedger, *, title: str | None = None,
+              archived: bool | None = None) -> dict:
+        path = self.root / target.thread_id / "summary.json"
+
+        def sync(previous: ledger.LedgerEntry | None, first: ledger.LedgerEntry | None) -> None:
+            if first is None:
+                path.unlink(missing_ok=True)
+                return
+            # Fork rows have a nonempty pinned prefix. Never publish an
+            # interrupted branch, even when it contains only one message.
+            if not os.path.lexists(path):
+                if first.kind != ledger.ENTRY_USER_VISIBLE or first.context_digest != ledger.context_digest([]):
+                    return
+                info = {"archived": False}
+            else:
+                info = read_record(path, 2048)
+            changed = dict(info)
+            if title is not None:
+                changed.update(title=" ".join(check_text(title, 76).split()), title_until=None)
+            elif ("title" not in info or info.get("title_until") is not None or (
+                    "title_until" not in info and "source_digest" not in info and previous
+                    and info["title"] == " ".join(public_text(previous.content).split())[:76])):
+                # Older files did not mark generated titles. Only recognise
+                # an exact match to the first message before pruning.
+                label = public_text(first.content) if first.kind == ledger.ENTRY_USER_VISIBLE else "Чат"
+                stamp = datetime.fromisoformat(first.observed_at_utc.replace("Z", "+00:00")).timestamp()
+                changed.update(title=" ".join(label.split())[:76], title_until=stamp + _TTL)
+            if archived is not None:
+                changed["archived"] = archived
+            if changed != info:
+                write_record(path, changed)
+
+        packet = target.snapshot(sync_title=sync)
         if (packet["status"] != "ok" or any(row["thread_id"] != target.thread_id or row["kind"] not in _ALLOWED
                                               for row in packet["entries"])):
             raise CompanionError("WBP_CUSTOM_HISTORY", "Не удалось проверить сохранённые сообщения.")
@@ -74,12 +109,21 @@ class Conversations:
             try:
                 if not _private_directory(home):
                     continue
-                info = read_record(home / "summary.json", 2048)
-                stamp = (home / ledger.LEDGER_FILE).lstat().st_mtime
-                if stamp + _TTL < time.time():
-                    self._snapshot(home.name)  # prune only this owned ledger
-                    (home / "summary.json").unlink(missing_ok=True)
+                summary = home / "summary.json"
+                try:
+                    stamp = (home / ledger.LEDGER_FILE).lstat().st_mtime
+                except FileNotFoundError:
+                    # Even the very first write may be interrupted before replace.
+                    if any(ledger._STAGED.fullmatch(p.name) for p in home.iterdir()):
+                        self._open(home.name)
                     continue
+                info = read_record(summary, 2048) if os.path.lexists(summary) else {}
+                due = info.get("title_until")
+                if (not info or stamp + _TTL < time.time() or (due is not None and due < time.time())
+                        or ("title_until" not in info and "source_digest" not in info)):
+                    if not self._snapshot(home.name)["entries"] or not os.path.lexists(summary):
+                        continue
+                    info = read_record(summary, 2048)
                 rows.append({"id": home.name, "title": public_text(info["title"])[:76], "time": stamp,
                              "archived": info.get("archived") is True})
             except (OSError, KeyError, ValueError, TypeError, CompanionError):
@@ -95,24 +139,16 @@ class Conversations:
     def select(self, identity: str) -> dict:
         if identity:
             target = self._open(identity)
-            if target.snapshot().get("status") != "ok":
-                raise CompanionError("WBP_CUSTOM_HISTORY", "Чат недоступен.")
+            self._read(target)
         else:
             target = None
         self.thread, self._active = identity or secrets.token_hex(16), target
         return self.data()
 
     def update_summary(self, identity: str, *, title: str | None = None, archived: bool | None = None) -> None:
-        self._open(identity)
-        path = self.root / identity / "summary.json"
-        info = read_record(path, 2048)
-        if title is not None:
-            info["title"] = " ".join(check_text(title, 76).split())
-        if archived is not None:
-            if type(archived) is not bool:
-                raise ValueError("Invalid archive flag")
-            info["archived"] = archived
-        write_record(path, info)
+        if archived is not None and type(archived) is not bool:
+            raise ValueError("Invalid archive flag")
+        self._read(self._open(identity), title=title, archived=archived)
 
     def _append(self, kind: str, author: str, content: str, binding: str, revision: int, entry_id: str,
                 *, delivery: dict | None = None, expected_revision: int | None = None) -> dict:
@@ -129,9 +165,6 @@ class Conversations:
         last = self._snapshot()["entries"][-1]
         if last["entry_id"] != entry_id:
             raise CompanionError("WBP_CUSTOM_HISTORY_STALE", "Чат обновился. Откройте его заново.")
-        summary = self.root / self.thread / "summary.json"
-        if not os.path.lexists(summary):
-            write_record(summary, {"title": " ".join(last["content"].split())[:76], "archived": False})
         return self._row(last)
 
     def fork(self, thread: str, revision: int, entry: str) -> dict:

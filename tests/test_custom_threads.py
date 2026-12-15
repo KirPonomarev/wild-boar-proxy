@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+import fcntl
 import json
 from pathlib import Path
 import tempfile
-from unittest import TestCase
+from unittest import TestCase, mock
 
 from wild_boar_proxy import custom_threads as threads
 from wild_boar_proxy import thread_context_ledger as ledger
@@ -115,6 +117,89 @@ class ConversationTests(TestCase):
         for path in self.root.rglob("*.json"):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertNotIn(marker, path.read_text())
+
+    def test_recover_first_message_after_interrupted_summary_without_exposing_partial_fork(self):
+        with mock.patch.object(threads, "write_record", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                self.send("A", "first question")
+        reopened = threads.Conversations(self.root, "first")
+        self.assertEqual([row["id"] for row in reopened.list_threads()], [self.store.thread])
+        chat = reopened.select(self.store.thread)
+        self.assertEqual(chat["messages"][0]["text"], "first question")
+        with mock.patch.object(threads, "write_record", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                reopened.fork(chat["thread"], chat["revision"], chat["messages"][0]["id"])
+        self.assertEqual([row["id"] for row in reopened.list_threads()], [self.store.thread])
+
+    def test_active_thread_drops_title_when_its_last_message_expires(self):
+        self.send("A")
+        home = self.store.root / self.store.thread
+        self.store._active.ttl_seconds = 0
+        data = self.store.data()
+        self.assertEqual(data["messages"], [])
+        self.assertEqual(data["threads"], [])
+        self.assertFalse((home / "summary.json").exists())
+
+    def test_expired_orphan_cleaned_on_listing(self):
+        self.send("A")
+        home = self.store.root / self.store.thread
+        (home / "summary.json").unlink()
+        with mock.patch.object(threads, "_TTL", 0):
+            self.assertEqual(self.store.list_threads(), [])
+        self.assertEqual(json.loads((home / ledger.LEDGER_FILE).read_bytes())["entries"], [])
+
+    def test_stale_title_removed_under_ledger_lock_and_recovered_after_restart(self):
+        self.send("A", "expired")
+        home = self.store.root / self.store.thread
+        old_unlink = Path.unlink
+        checked = []
+        def check_lock(path, *args, **kwargs):
+            if path.name == "summary.json":
+                with (home / "ledger.lock").open("rb") as handle:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    checked.append(True)
+            return old_unlink(path, *args, **kwargs)
+        with mock.patch.object(Path, "unlink", new=check_lock):
+            with mock.patch.object(self.store._active, "ttl_seconds", 0):
+                self.store._snapshot()
+        self.assertEqual(checked, [True])
+        with mock.patch.object(threads, "write_record", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                self.send("A", "first after expiry")
+        restored = threads.Conversations(self.root, "first")
+        self.assertEqual(restored.list_threads()[0]["title"], "first after expiry")
+        data = restored.select(self.store.thread)
+        self.assertEqual(data["revision"], 2)
+        self.assertEqual([row["text"] for row in data["messages"]], ["first after expiry"])
+
+    def test_partial_expiry_keeps_renames_and_archive_but_replaces_automatic_title(self):
+        for mode in ("auto", "manual", "legacy-auto", "legacy-manual"):
+            with self.subTest(mode=mode):
+                self.store = threads.Conversations(self.root, mode)
+                self.send("A", "expired")
+                self.send("A", "current")
+                self.store.update_summary(self.store.thread, archived=True,
+                                          title="pinned" if mode.endswith("manual") else None)
+                home = self.store.root / self.store.thread
+                summary = home / "summary.json"
+                info = json.loads(summary.read_bytes())
+                if mode.startswith("legacy"):
+                    info.pop("title_until", None)
+                elif mode == "auto":
+                    info["title_until"] = 0
+                summary.write_text(json.dumps(info))
+                path = home / ledger.LEDGER_FILE
+                doc = json.loads(path.read_bytes())
+                doc["entries"][0]["observed_at_utc"] = (
+                    datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
+                path.write_text(json.dumps(doc))
+                restored = threads.Conversations(self.root, mode)
+                row = restored.list_threads()[0]
+                self.assertEqual(row["title"], "pinned" if mode.endswith("manual") else "current")
+                self.assertTrue(row["archived"])
+                self.assertEqual(len(restored.select(self.store.thread)["messages"]), 1)
+                self.assertNotIn("expired", summary.read_text())
 
     def test_pruned_prefix_and_empty_generation_survive_reload(self):
         def reopen(ttl=None):

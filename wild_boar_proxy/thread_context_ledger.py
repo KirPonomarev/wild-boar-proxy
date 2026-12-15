@@ -32,15 +32,17 @@ import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 LEDGER_SCHEMA_VERSION = 2
 LEDGER_KIND = "thread_context_ledger_v2"
 LEDGER_FILE = "ledger.json"
 LEDGER_JSONL = "ledger.jsonl"
+_STAGED = re.compile(r"\.wbp-ledger-v2-([0-9a-f]{64})-[a-zA-Z0-9_-]+\.tmp")
 
 ENTRY_USER_VISIBLE = "user_message_visible"
 ENTRY_NATIVE_ANSWER = "native_answer_visible"
@@ -211,6 +213,7 @@ class ThreadContextLedger:
         self._recovered = False
         fd = self._acquire_lock()
         try:
+            self._clean_staged_locked()
             self._load()
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN)
@@ -230,126 +233,154 @@ class ThreadContextLedger:
 
     # -- persistence ------------------------------------------------------
 
+    @staticmethod
+    def _private_file(fd: int) -> bool:
+        info = os.fstat(fd)
+        return (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                and info.st_nlink == 1 and not info.st_mode & 0o077)
+
     def _acquire_lock(self):
+        info = self.ledger_root.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("Invalid private ledger directory")
         lock_path = self.ledger_root / "ledger.lock"
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        return fd
-
-    def _reconcile_from_disk_locked(self) -> None:
-        """Re-read the ledger from disk without resetting generation.
-
-        Unlike ``_load``, this preserves the document's generation and
-        absolute revisions, so concurrent instances sharing a root can
-        append without losing state.
-        """
-        if not self.ledger_path.is_file():
-            return
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         try:
-            raw = self.ledger_path.read_text(encoding="utf-8")
-            document = json.loads(raw)
-        except (OSError, json.JSONDecodeError):
-            self._status = STATUS_FAILED
-            self._last_error = "ledger_file_unreadable"
+            if not self._private_file(fd):
+                raise ValueError("Invalid private ledger lock")
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def _clean_staged_locked(self) -> None:
+        """Remove at most one expired, verifiable staged write in this thread."""
+        if self.ttl_seconds is None:
             return
-        if not isinstance(document, dict):
-            return
-        self.generation = max(self.generation, int(document.get("generation") or 1))
-        self._revision = max(self._revision, int(document.get("revision") or 0))
-        entries_raw = document.get("entries")
-        if not isinstance(entries_raw, list):
-            return
-        loaded: list[LedgerEntry] = []
-        for raw_entry in entries_raw:
-            if not isinstance(raw_entry, dict):
+        cutoff = datetime.now(timezone.utc).timestamp() - self.ttl_seconds
+        for path in self.ledger_root.iterdir():
+            match = _STAGED.fullmatch(path.name)
+            if not match:
                 continue
             try:
-                loaded.append(LedgerEntry(**raw_entry))
-            except TypeError:
+                meta = path.lstat()
+                if not stat.S_ISREG(meta.st_mode) or meta.st_mtime >= cutoff:
+                    continue
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, "rb") as handle:
+                    if not self._private_file(fd) or not os.path.samestat(meta, os.fstat(fd)):
+                        continue
+                    digest = hashlib.sha256(self.thread_id.encode())
+                    for chunk in iter(lambda: handle.read(65536), b""):
+                        digest.update(chunk)
+                    if digest.hexdigest() != match[1]:
+                        continue
+                    handle.seek(0)
+                    doc = json.load(handle)
+                    if (isinstance(doc, dict) and doc.get("kind") == LEDGER_KIND
+                            and doc.get("schema_version") == LEDGER_SCHEMA_VERSION
+                            and doc.get("thread_id") == self.thread_id and isinstance(doc.get("entries"), list)
+                            and os.path.samestat(meta, path.lstat())):
+                        path.unlink()
+                        return
+            except (OSError, ValueError):
                 continue
-        self._entries = loaded
-        if loaded:
-            self._revision = max(self._revision, max(e.revision for e in loaded))
 
     def _load(self) -> None:
-        if not self.ledger_path.is_file():
-            return
+        """Use the same locked validation on startup, append and snapshot."""
         try:
-            raw = self.ledger_path.read_text(encoding="utf-8")
-            document = json.loads(raw)
-        except (OSError, json.JSONDecodeError):
-            self._status = STATUS_FAILED
-            self._last_error = "ledger_file_unreadable"
+            fd = os.open(self.ledger_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as handle:
+                if not self._private_file(fd):
+                    raise PermissionError
+                document = json.load(handle)
+        except FileNotFoundError:
+            if self._revision:
+                self._status, self._last_error = STATUS_FAILED, "ledger_file_missing"
+            return
+        except (OSError, ValueError):
+            self._status, self._last_error = STATUS_FAILED, "ledger_file_unreadable"
             return
         if not isinstance(document, dict):
-            self._status = STATUS_FAILED
-            self._last_error = "ledger_document_not_object"
+            self._status, self._last_error = STATUS_FAILED, "ledger_document_not_object"
             return
-        entries_raw = document.get("entries")
-        if not isinstance(entries_raw, list):
-            self._status = STATUS_FAILED
-            self._last_error = "ledger_entries_not_list"
+        rows = document.get("entries")
+        revision = document.get("revision")
+        generation = document.get("generation")
+        if (document.get("thread_id") != self.thread_id or document.get("kind") != LEDGER_KIND
+                or document.get("schema_version") != LEDGER_SCHEMA_VERSION
+                or type(revision) is not int or revision < self._revision
+                or type(generation) is not int or generation < 1 or not isinstance(rows, list)):
+            self._status, self._last_error = STATUS_FAILED, "ledger_document_invalid"
             return
         loaded: list[LedgerEntry] = []
-        recovered = False
-        for raw_entry in entries_raw:
-            if not isinstance(raw_entry, dict):
-                self._status = STATUS_DEGRADED
-                self._last_error = "ledger_entry_invalid"
-                continue
+        for row in rows:
             try:
-                loaded.append(LedgerEntry(**raw_entry))
+                entry = LedgerEntry(**row)
             except TypeError:
-                # Crash recovery: skip malformed entries instead of failing
-                # the whole ledger; the status is degraded until compaction.
-                self._status = STATUS_DEGRADED
-                self._last_error = "ledger_entry_invalid"
-                recovered = True
-                continue
-        # Recovery: enforce monotonic revision ordering; drop non-monotonic
-        # tail. Malformed or out-of-order entries mark the ledger degraded
-        # until the atomic compaction rewrites the file.
-        # A compacted/expired ledger can legitimately start at revision > 1.
-        # Never mistake this intact suffix for a broken tail on reopening.
-        generation = document.get("generation")
-        revision = document.get("revision")
-        if type(generation) is int and generation > 0:
-            self.generation = max(self.generation, generation)
-        offset = 0
-        if self.generation > 1 and type(revision) is int and revision >= len(loaded):
-            if not loaded or (loaded[-1].revision == revision and loaded[0].revision == revision - len(loaded) + 1):
-                offset = revision - len(loaded)
-        ordered: list[LedgerEntry] = []
-        for entry in loaded:
-            if entry.thread_id == self.thread_id and entry.revision == offset + len(ordered) + 1:
-                ordered.append(entry)
-            else:
-                recovered = True
-        self._entries = ordered
-        self._revision = offset + len(ordered)
-        self._recovered = recovered
-        if self._status == STATUS_OK and recovered:
-            self._status = STATUS_DEGRADED
-            self._last_error = "ledger_revision_gap_recovered"
-        if recovered or self._status == STATUS_DEGRADED:
-            self._compact_locked()
+                # A torn extra row beyond the committed revision is disposable.
+                # Never compact a damaged committed row or overwrite its neighbours.
+                if len(loaded) + 1 == len(rows) and loaded and loaded[-1].revision == revision:
+                    break
+                self._status, self._last_error = STATUS_FAILED, "ledger_entry_invalid"
+                return
+            if (entry.thread_id != self.thread_id or type(entry.revision) is not int
+                    or not isinstance(entry.observed_at_utc, str) or entry.kind not in ENTRY_KINDS):
+                self._status, self._last_error = STATUS_FAILED, "ledger_entry_invalid"
+                return
+            try:
+                observed = datetime.fromisoformat(entry.observed_at_utc.replace("Z", "+00:00"))
+                if observed.tzinfo is None:
+                    raise ValueError
+            except ValueError:
+                self._status, self._last_error = STATUS_FAILED, "ledger_timestamp_invalid"
+                return
+            loaded.append(entry)
+        # An expiry after a clock correction can leave internal holes. Only
+        # accept them when explicitly recorded at compaction, keeping IDs stable.
+        sequence = [entry.revision for entry in loaded]
+        retained = document.get("retained_revisions")
+        if retained is None:
+            valid = (generation > 1 or revision == len(loaded)) and revision >= len(loaded) and (
+                sequence == list(range(revision - len(loaded) + 1, revision + 1)))
+        else:
+            valid = (generation > 1 and retained == sequence and sequence == sorted(set(sequence))
+                     and bool(sequence) and 1 <= sequence[0] <= sequence[-1] <= revision)
+        if not valid:
+            self._status, self._last_error = STATUS_FAILED, "ledger_revision_gap"
+            return
+        self.generation = max(generation, self.generation)
+        self._revision, self._entries = revision, loaded
+        if len(loaded) < len(rows):
+            self._write_locked(loaded, revision, self.generation)
+            self._recovered = True
 
-    def _write_locked(self) -> None:
+    def _write_locked(self, entries: list[LedgerEntry], revision: int, generation: int) -> None:
         document = {
             "schema_version": LEDGER_SCHEMA_VERSION,
             "kind": LEDGER_KIND,
             "thread_id": self.thread_id,
-            "generation": self.generation,
-            "revision": self._revision,
-            "entries": [entry.as_dict() for entry in self._entries],
+            "generation": generation,
+            "revision": revision,
+            "entries": [entry.as_dict() for entry in entries],
             "updated_at_utc": utc_now(),
         }
-        with tempfile.NamedTemporaryFile(dir=self.ledger_root, delete=False) as f:
+        if entries and (entries[0].revision != revision - len(entries) + 1 or entries[-1].revision != revision):
+            document["retained_revisions"] = [entry.revision for entry in entries]
+        payload = canonical_bytes(document)
+        digest = hashlib.sha256(self.thread_id.encode())
+        digest.update(payload)
+        with tempfile.NamedTemporaryFile(dir=self.ledger_root, delete=False,
+                                         prefix=f".wbp-ledger-v2-{digest.hexdigest()}-", suffix=".tmp") as f:
             try:
-                f.write(canonical_bytes(document))
+                f.write(payload)
                 f.flush()
                 os.fsync(f.fileno())
                 os.replace(f.name, self.ledger_path)
+                # Publish only after replacement. A later directory sync error
+                # is uncertain, so a retry must still recognise the event.
+                self._entries, self._revision, self.generation = entries, revision, generation
             finally:
                 Path(f.name).unlink(missing_ok=True)
         dir_fd = os.open(self.ledger_root, os.O_RDONLY)
@@ -358,9 +389,6 @@ class ThreadContextLedger:
         finally:
             os.close(dir_fd)
 
-    def _compact_locked(self) -> None:
-        self._write_locked()
-
     def _prune_expired_locked(self) -> int:
         if self.ttl_seconds is None:
             return 0
@@ -368,13 +396,7 @@ class ThreadContextLedger:
         keep: list[LedgerEntry] = []
         pruned = 0
         for entry in self._entries:
-            try:
-                observed = datetime.fromisoformat(
-                    entry.observed_at_utc.replace("Z", "+00:00")
-                )
-            except ValueError:
-                pruned += 1
-                continue
+            observed = datetime.fromisoformat(entry.observed_at_utc.replace("Z", "+00:00"))
             if (now - observed).total_seconds() > self.ttl_seconds:
                 pruned += 1
             else:
@@ -382,9 +404,7 @@ class ThreadContextLedger:
         if pruned:
             # TTL prune keeps revision continuity: the digest changes, so the
             # generation advances (documented degradation path).
-            self._entries = keep
-            self.generation += 1
-            self._write_locked()
+            self._write_locked(keep, self._revision, self.generation + 1)
         return pruned
 
     # -- public surface ---------------------------------------------------
@@ -437,10 +457,7 @@ class ThreadContextLedger:
         try:
             if self._status == STATUS_FAILED:
                 return self._packet(STATUS_FAILED, self._last_error)
-            # R03: reread disk state under lock to prevent lost updates.
-            # Read the file directly (not _load which would reset
-            # generation and re-enforce revision monotonicity from 1).
-            self._reconcile_from_disk_locked()
+            self._load()
             if self._status == STATUS_FAILED:
                 return self._packet(STATUS_FAILED, self._last_error)
             if any(entry.entry_id == entry_id for entry in self._entries):
@@ -465,28 +482,32 @@ class ThreadContextLedger:
                 assignment_revision=assignment_revision,
                 delivery=dict(delivery) if delivery else None,
             )
-            self._entries.append(entry)
-            self._revision += 1
-            if len(self._entries) > self.max_entries:
-                # Size limit: keep the newest entries, advance generation.
-                self._entries = self._entries[-self.max_entries:]
-                self.generation += 1
-            self._write_locked()
+            entries = [*self._entries, entry]
+            generation = self.generation
+            if len(entries) > self.max_entries:
+                entries = entries[-self.max_entries:]
+                generation += 1
+            self._write_locked(entries, entry.revision, generation)
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
         return self._packet(STATUS_OK, "ledger_entry_appended")
 
-    def snapshot(self) -> dict[str, Any]:
-        """Read-only ledger snapshot with bounded entry projections."""
+    def snapshot(
+        self, *, sync_title: Callable[[LedgerEntry | None, LedgerEntry | None], None] | None = None,
+    ) -> dict[str, Any]:
+        """Keep title maintenance under the same lock as expiry and appends."""
         if self._status == STATUS_FAILED:
             return self._packet(STATUS_FAILED, self._last_error)
         fd = self._acquire_lock()
         try:
-            self._reconcile_from_disk_locked()
+            self._load()
             if self._status == STATUS_FAILED:
                 return self._packet(STATUS_FAILED, self._last_error)
+            previous = self._entries[0] if self._entries else None
             pruned = self._prune_expired_locked() if self._entries else 0
+            if sync_title and self._revision:
+                sync_title(previous, self._entries[0] if self._entries else None)
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
