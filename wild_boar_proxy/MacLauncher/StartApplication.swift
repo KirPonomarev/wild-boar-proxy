@@ -389,6 +389,9 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         actions.addItem(withTitle: "Проверить статус", action: #selector(refresh), keyEquivalent: "r").target = self
         actions.addItem(withTitle: "Открыть цепочки и историю API в WBP", action: #selector(workspace), keyEquivalent: "").target = self
         actions.addItem(withTitle: "Закрыть окно", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        actions.addItem(.separator())
+        actions.addItem(withTitle: "Сохранить настройки команды…", action: #selector(saveTeam), keyEquivalent: "").target = self
+        actions.addItem(withTitle: "Импортировать настройки команды…", action: #selector(loadTeam), keyEquivalent: "").target = self
         bar.addItem(withTitle: "Правка", action: nil, keyEquivalent: "").submenu = edit
         for (text, selector, key) in [("Отменить", "undo:", "z"), ("Вырезать", "cut:", "x"),
                                       ("Копировать", "copy:", "c"), ("Вставить", "paste:", "v"),
@@ -574,6 +577,8 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
     @objc func open() { area.launch() }
     @objc func workspace() { area.openWorkspace() }
     @objc func settings() { area.settings() }
+    @objc func saveTeam() { area.transfer(exporting: true) }
+    @objc func loadTeam() { area.transfer(exporting: false) }
     @objc func updates() { WBPUpdates.show(in: window) }
     @objc func refresh() { area.check() }
     func front() {

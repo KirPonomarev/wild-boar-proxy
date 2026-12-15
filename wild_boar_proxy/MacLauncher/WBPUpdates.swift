@@ -80,7 +80,7 @@ enum WBPUpdates {
         guard window.attachedSheet == nil else { return }
         let alert = NSAlert()
         alert.messageText = "Обновления WBP"
-        alert.informativeText = "Установлена версия \(current) · Apple Silicon\n\nЗагрузите DMG из GitHub Releases. Для тестовой версии выберите выпуск с пометкой Pre-release. Установка вручную."
+        alert.informativeText = "Установлена версия \(current) · Apple Silicon\n\nЗагрузите DMG из GitHub Releases. Для тестовой версии выберите выпуск с пометкой Pre-release. Перед заменой завершите запросы и сохраните черновики. Для копии команды выберите «Файл → Сохранить настройки команды…»."
         let choice = NSSegmentedControl(labels: Channel.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
         choice.selectedSegment = 0
         choice.sizeToFit()

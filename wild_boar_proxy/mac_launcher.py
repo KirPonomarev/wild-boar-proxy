@@ -50,6 +50,7 @@ def build(artifact: Path) -> None:
                         str(source / "MacLauncher/PersonalSetup.swift"),
                         str(source / "MacLauncher/DeploymentFolder.swift"), str(source / "MacLauncher/Monitor.swift"),
                         str(source / "MacLauncher/WBPUpdates.swift"),
+                        str(source / "MacLauncher/SettingsTransfer.swift"),
                         str(source / "MacLauncher/StartApplication.swift"), "-o", str(target)],
                        check=True, timeout=120)
         # Seal the outer resources after signing the isolated nested client.

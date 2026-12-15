@@ -558,6 +558,99 @@ final class BoarPanel: Surface {
             }
         }
     }
+    private var canTransfer: Bool {
+        valid && waiting.isEmpty && !opened && officialState == "ready" && !snapshot.s("revision").isEmpty
+    }
+
+    func transfer(exporting: Bool) {
+        guard let window, window.attachedSheet == nil else { return }
+        guard canTransfer else {
+            show("Закройте окно Custom и настройки. Проверьте статус отдельного профиля.", error: true)
+            return
+        }
+        let revision = snapshot.s("revision")
+        if !exporting {
+            SettingsTransfer.choose(in: window) { [weak self] text in
+                guard let self, self.canTransfer, self.snapshot.s("revision") == revision else { return }
+                guard let text else {
+                    self.show("Выберите небольшой файл JSON, сохранённый в WBP.", error: true)
+                    return
+                }
+                self.send(["action": "settings_preview", "revision": revision, "contents": text])
+            }
+        } else if rows.contains(where: { $0.custom }) {
+            let alert = NSAlert()
+            alert.messageText = "Сохранить свои инструкции?"
+            alert.informativeText = "В них могут быть личные сведения. Без текста для этих участников сохранится «Без роли». Перед записью вы увидите содержимое."
+            alert.addButton(withTitle: "Без текста")
+            alert.addButton(withTitle: "Включить и проверить")
+            alert.addButton(withTitle: "Отмена")
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard let self, self.canTransfer, self.snapshot.s("revision") == revision,
+                      response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else { return }
+                self.exportSettings(instructions: response == .alertSecondButtonReturn)
+            }
+        } else {
+            exportSettings(instructions: false)
+        }
+    }
+
+    private func exportSettings(instructions: Bool) {
+        var roles = Packet()
+        for row in rows {
+            if row.custom && row.instruction.currentEditor() != nil { row.instruction.validateEditing() }
+            roles[row.alias] = row.custom && !instructions ? "" : row.choice
+        }
+        send(["action": "settings_export", "revision": snapshot.s("revision"),
+              "graph": monitor.plot.options.bits, "roles": roles])
+    }
+
+    private func reviewTransfer(_ result: Packet, exporting: Bool) {
+        show("")
+        guard let window, canTransfer, !result.s("summary").isEmpty else { return }
+        let revision = snapshot.s("revision")
+        SettingsTransfer.review(in: window, summary: result.s("summary"), exporting: exporting) { [weak self] accepted in
+            guard let self, self.canTransfer, self.snapshot.s("revision") == revision else { return }
+            if exporting {
+                guard accepted else { return }
+                SettingsTransfer.save(in: window, contents: result.s("contents")) { [weak self] ok in
+                    self?.show(ok ? "Копия настроек сохранена." : "Не удалось сохранить. Выберите новое имя файла.", error: !ok)
+                }
+            } else {
+                self.send(["action": accepted ? "settings_apply" : "settings_cancel", "revision": revision,
+                           "confirm": result.s("confirm")])
+            }
+        }
+    }
+
+    private func transferred(_ result: Packet) {
+        let choices = result.p("importedRoles")
+        let kept = rows.map { $0.draft() }
+        var status = result
+        status.removeValue(forKey: "importedRoles")
+        status.removeValue(forKey: "importedGraph")
+        applyTeam(status, request: "settings_apply", restricted: false)
+        guard canTransfer, let bits = result["importedGraph"] as? Int, (0...31).contains(bits) else { return }
+        for row in rows {
+            if let value = choices[row.alias] {
+                let custom = (value as? Packet)?.s("custom")
+                guard let index = custom == nil ? row.ids.firstIndex(of: value as? String ?? "-") : row.ids.count
+                else { continue }
+                row.clearDraft()
+                row.roleMenu.selectItem(at: index)
+                row.instruction.stringValue = custom ?? ""
+                row.instruction.isHidden = custom == nil
+                row.needsLayout = true
+            } else if let saved = kept.first(where: { $0.alias == row.alias && $0.ids == row.ids }) {
+                row.restore(saved)
+            }
+        }
+        monitor.apply(GraphOptions(bits))
+        monitor.optionsChanged()
+        show("Проверьте роли и подключения перед запуском. Роли и график выбраны для текущего пульта.")
+        adjustSize()
+    }
+
     func send(_ packet: Packet) {
         guard waiting.isEmpty else { return }
         focusRevision &+= 1
@@ -898,7 +991,7 @@ final class BoarPanel: Surface {
                 applyTeam(publicTeam, request: request, restricted: true)
                 return
             }
-            if request == "verify_update" {
+            if request == "verify_update" || code == "WBP_TRANSFER_RECHECK" {
                 monitor.clearMetrics()
                 // The controller consumed the previous approval attempt.
                 // Keep drafts only until a fresh status checks the revision.
@@ -929,6 +1022,12 @@ final class BoarPanel: Surface {
                  : result.s("human_message"), error: true)
             return
         }
+        if request == "settings_preview" || request == "settings_export" {
+            reviewTransfer(result, exporting: request == "settings_export")
+            return
+        }
+        if request == "settings_cancel" { show("Импорт отменён."); return }
+        if request == "settings_apply" { transferred(result); return }
         if request == "status", !result.s("accountState").isEmpty {
             applyOffline(result)
             return

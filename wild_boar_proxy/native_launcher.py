@@ -60,6 +60,7 @@ class Launcher:
         self.recovery = None
         self.metric_scope = ""
         self.offline = None
+        self.proposal = None
 
     def _helper(self, result: dict | None = None) -> dict:
         # A status may label an existing window. Only a successful private
@@ -175,6 +176,10 @@ class Launcher:
                 "profile": binding.label, "plan": binding.plan, **public, **desktop}
 
     def handle(self, request: object) -> dict:
+        pending = None
+        if not isinstance(request, dict) or request.get("action") != "metrics":
+            # Never keep an approval across a refusal or a change of workspace.
+            pending, self.proposal = self.proposal, None
         personal = getattr(self.client.companion, "personal", None)
         if self.offline is not None:
             return self.offline.handle(request)
@@ -257,6 +262,10 @@ class Launcher:
                 if not personal.external and (request.get("action") in ("workspace", "settings")
                                               or request.get("mode", "chatgpt_only") != "chatgpt_only"):
                     return _blocked("WBP_SETUP_CONSENT", "Разрешите внешние API в настройках профиля.")
+            if isinstance(request, dict) and request.get("action") in (
+                    "settings_export", "settings_preview", "settings_apply", "settings_cancel"):
+                from .settings_transfer import handle
+                return handle(self, request, pending)
             if (isinstance(request, dict) and request.keys() == {"action", "revision", "version"}
                     and request["action"] == "verify_update" and self.official is not None):
                 if (not self.presented or request["revision"] != self.presented

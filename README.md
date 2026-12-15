@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.16**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.17**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.16 · Graphite Compact for macOS.** Keep an existing approved
+**0.9.17 · Graphite Compact for macOS.** Keep an existing approved
 deployment on its original separate profile. On a clean test Mac the new
 native setup flow can provision separate personal profiles. The official
 client supplies its interface, model selector, reasoning controls, project
@@ -748,6 +748,43 @@ over a new edit. The model has no direct shell or project write access.
 on synthetic files, including conflicting providers, malformed TOML,
 concurrent edits and link substitution. This is an offline rehearsal only.
 It grants no access to the regular account or permission to launch it.
+
+### Save and import team preferences
+
+With a verified separate profile, close Custom and the settings window.
+Use **Файл → Сохранить настройки команды…** in the WBP launcher. Review
+the preview before saving. Choose a new filename. Existing backups stay
+intact. Save message drafts separately before an update.
+
+The version 1 JSON file lists the current role choices, the chart period
+and display options, and up to three API participants with provider,
+region, model, name and nicknames. For a custom role, **Без текста**
+records **Без роли**. To keep the text, select **Включить и проверить**
+and read the preview carefully. The file is plain text. Keep it private.
+Free-form instructions can contain personal details the checks cannot detect.
+
+1. On the destination Mac, sign in to a separate profile. Set up local
+   API connections and permission for the providers you intend to use.
+2. Use **Файл → Импортировать настройки команды…**. Check the names, short
+   forms, targets and any instructions. A plus marks additions. Use **Отмена**
+   to leave the roster unchanged. A change of profile invalidates the preview.
+3. **Применить** adds new API participants to the local roster. Existing
+   connections stay in place. If names collide, check the suggested suffix
+   before accepting. A full roster or an unresolved conflict blocks the
+   change. WBP checks the resulting team before accepting its roles and
+   graph settings. If that check fails it reverts its own write, preserving
+   any subsequent edit. Refresh the status if recovery cannot be confirmed.
+   Check each local connection before opening Custom.
+4. The roles and graph are selections for the current launcher window.
+   Reapply the file after reopening WBP if necessary. No chat, API call
+   or account switch starts during import.
+
+The format excludes profile data, permissions, history, diagnostics and
+credentials. CLI slots, Qwen workspace overrides and gateway pins require
+manual configuration. New API slots use the standard endpoint for the
+specified region and start with thinking off. A previous 0.9.16 build
+can read the saved team. It has no import menu. Import merges participants.
+It cannot restore a previous login or remove later entries.
 
 ### Manual WBP updates on Apple Silicon
 

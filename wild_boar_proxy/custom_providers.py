@@ -521,7 +521,7 @@ class DesktopProviders(ApiTransportAdapter):
             payload["reasoning_effort"] = route["thinking"]["reasoning_effort"]
         return payload, meta
 
-    def save(self, slots: list[dict], revision: int) -> None:
+    def save(self, slots: list[dict], revision: int) -> dict:
         try:
             current = self.registry().get("registry_revision", 0)
         except (ValueError, KeyError, OSError):
@@ -562,6 +562,8 @@ class DesktopProviders(ApiTransportAdapter):
             if slot["transport"] == "api" and not self.has_key(slot["provider"]):
                 raise CompanionError("WBP_CUSTOM_KEY", "Сохраните ключ выбранного провайдера перед подключением.")
         write_record(self.path, data)
+        # The transfer writer may undo only this exact local revision.
+        return data
 
     def catalogue(self) -> dict:
         try:
