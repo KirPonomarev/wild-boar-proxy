@@ -790,9 +790,13 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
             click(v.links[0])
             check(panel.add.frame.height == 38 && panel.lookup.frame.height == 32)
             check(panel.match.stringValue.contains("DIP"))
-            panel.lookup.stringValue = "@Нет"
-            panel.checkName()
-            check(panel.match.stringValue.contains("не найдено"))
+            for name in ["@Нет", "Дип, Кими", "@Дип:", "Дип,", "Дип —", "Deep –", " @DEEP : ",
+                         "Дип: ответь", "«Дип»", "Дип::", "@@Дип"] {
+                panel.lookup.stringValue = name
+                panel.checkName()
+                let expected = ["@Дип:", "Дип,", "Дип —", "Deep –", " @DEEP : "].contains(name)
+                check(panel.match.stringValue.contains(expected ? "DIP" : "не найдено"))
+            }
             panel.lookup.stringValue = "@Deep"
             panel.checkName()
             click(panel.actions[0])
@@ -1085,9 +1089,11 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         edited["addresses"] = [["alias":"Шерлок","names":["шерлок","шерлоку","sherlock"]]]
         finish(edited)
         check(panel.names[1].stringValue == "Шерлок" && panel.editing == nil)
-        panel.lookup.stringValue = "@ШЕРЛОКУ"
-        panel.checkName()
-        check(panel.match.stringValue.contains("Шерлок") && ControlFixture.packets.isEmpty)
+        for name in ["@ШЕРЛОКУ", " Шерлоку, ", "Sherlock:", "@Шерлок —"] {
+            panel.lookup.stringValue = name
+            panel.checkName()
+            check(panel.match.stringValue.contains("Шерлок") && ControlFixture.packets.isEmpty)
+        }
         click(panel.actions[1])
         click(v.slots[0].enabled)
         check(v.apply.title.contains("Отключить") && !v.slots[0].alias.isEnabled)

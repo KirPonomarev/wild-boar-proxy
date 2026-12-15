@@ -240,7 +240,12 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
     }
     func controlTextDidChange(_ notification: Notification) { checkName() }
     func checkName() {
-        let q = lookup.stringValue.clean
+        // The preview takes a single addressee. Accept the same trailing
+        // delimiter as a chat address, without guessing at a list or body.
+        var q = lookup.stringValue.clean
+        if let end = q.last, ":,–—".contains(end) {
+            q = String(q.dropLast()).clean
+        }
         let key = (q.first == "@" ? String(q.dropFirst()) : q).lowercased()
             .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         let found = host.data.rows("addresses").filter { $0.strings("names").contains(key) }

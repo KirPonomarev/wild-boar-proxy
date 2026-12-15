@@ -514,6 +514,8 @@ struct StartChecks {
         for enable in [true, false] {
             panel.layoutSubtreeIfNeeded()
             require(panel.selectedMode == "chatgpt_only" && panel.start.isEnabled)
+            require(panel.info.stringValue.contains("Внешние API отключены") == enable)
+            require(!panel.mode.isEnabled(forSegment: 0) && !panel.mode.isEnabled(forSegment: 2))
             (enable ? panel.preferences : panel.profileButton).performClick(nil)
             let title = enable ? "Разрешить API" : "Отключить API"
             wait(title) { button(title) != nil }
@@ -779,6 +781,27 @@ struct StartChecks {
         new["apiReady"] = false
         refresh(new)
         require(first.instruction.stringValue.isEmpty && !view.rows[0].custom && !view.start.isEnabled)
+        for (hint, caption) in [("key_missing", "Нужен API-ключ"), ("disabled", "Отключено")] {
+            var problem = new
+            problem["revision"] = "case-" + hint
+            var actors = problem.rows("actors")
+            actors[1]["ready"] = false
+            actors[1]["connectionHint"] = hint
+            problem["actors"] = actors
+            refresh(problem)
+            for i in [0, 2, 1] {
+                select(i)
+                require(view.start.isEnabled == (i == 1) && packets.isEmpty)
+                if i != 1 {
+                    let subtitle = view.rows[1].source
+                    require(subtitle.stringValue == caption && (subtitle.toolTip ?? "").contains("DeepSeek"))
+                    require(view.info.stringValue.contains(hint == "key_missing" ? "Провайдеры" : "Отключено"))
+                } else {
+                    require(!view.info.stringValue.contains("Провайдеры"))
+                }
+            }
+        }
+        refresh(new)
         select(1)
         require(view.start.isEnabled)
         select(2)

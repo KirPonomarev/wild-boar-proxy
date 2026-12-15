@@ -48,6 +48,28 @@ class NativeStartTests(unittest.TestCase):
         self.request = dict(action="open", mode="chatgpt_plus_api",
                             roles={"Codex": "orchestrator", "DIP": "developer"}, revision=self.revision)
 
+    def test_unavailable_connection_discloses_only_a_local_display_hint(self):
+        link = self.connections[0]
+        for reason in ("key_missing", "disabled", "never-emit", None):
+            with self.subTest(reason=reason):
+                link.update(ready=False, state=reason)
+                reply = self.panel.handle({"action": "status"})
+                self.assertEqual(reply["status"], "ok")
+                self.assertFalse(reply["apiReady"])
+                self.assertTrue(reply["primaryReady"])
+                self.assertNotIn("connectionHint", reply["actors"][0])
+                expected = reason if reason in ("key_missing", "disabled") else None
+                self.assertEqual(reply["actors"][1].get("connectionHint"), expected)
+                self.assertNotIn("never-emit", str(reply))
+                self.assertEqual(self.panel.handle(self.request)["machine_error_code"],
+                                 "WBP_CHAT_MODE_UNAVAILABLE")
+        for transport, ready in (("cli", False), ("api", True)):
+            link.update(transport=transport, ready=ready, state="key_missing")
+            self.actors[1]["transport"] = transport
+            reply = self.panel.handle({"action": "status"})
+            self.assertNotIn("connectionHint", reply["actors"][1])
+        self.client.launch.assert_not_called()
+
     def test_visual_options_are_bounded_and_do_not_launch_a_chat(self):
         for extra in ({"pane": "unknown"}, {"graph": True}, {"graph": 32}, {"graph": -1},
                       {"graph": "1"}, {"graph": 2, "mode": "api_only"}):

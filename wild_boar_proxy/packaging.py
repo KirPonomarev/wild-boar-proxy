@@ -8,7 +8,7 @@ import platform
 from typing import Any, Callable, Protocol
 
 
-WORKFLOW_DESKTOP_RELEASE_VERSION = "0.9.23"
+WORKFLOW_DESKTOP_RELEASE_VERSION = "0.9.24"
 MACOS_DEPLOYMENT_TARGET = "14.0"
 
 

@@ -37,6 +37,7 @@ final class RoleRow: Surface, NSTextFieldDelegate {
         name.stringValue = alias
         name.toolTip = alias
         let route = actor.s("model").replacingOccurrences(of: "-", with: " ")
+        var detail: String?
         if actor.b("primary") {
             source.stringValue = "Модель профиля"
         } else {
@@ -49,10 +50,19 @@ final class RoleRow: Surface, NSTextFieldDelegate {
             let model = kind == "CLI" || version.isEmpty ? provider : version
             let service = actor.s("serviceName").isEmpty ? provider : actor.s("serviceName")
             let routeLabel = !actor.s("serviceName").isEmpty || actor.s("provider") == "vercel" ? service : kind
-            source.stringValue = actor.b("ready") ? "\(model) · \(routeLabel)" : "\(service) · Проверьте подключение"
-            if !actor.b("ready") { source.textColor = .systemRed }
+            if actor.b("ready") {
+                source.stringValue = "\(model) · \(routeLabel)"
+            } else {
+                switch actor.s("connectionHint") {
+                case "key_missing": source.stringValue = "Нужен API-ключ"
+                case "disabled": source.stringValue = "Отключено"
+                default: source.stringValue = "Проверьте \(kind)"
+                }
+                source.textColor = .systemRed
+                detail = "\(service) · \(source.stringValue)"
+            }
         }
-        source.toolTip = source.stringValue
+        source.toolTip = detail ?? source.stringValue
         roleMenu.options(roles.map { $0.s("title") } + ["Своя инструкция"])
         if let index = ids.firstIndex(of: "free") {
             roleMenu.item(at: index)?.toolTip = "Только ваш запрос или бриф Codex. WBP не добавляет инструкций."
@@ -511,6 +521,12 @@ final class BoarPanel: Surface {
                 info.stringValue = "Проверьте статус перед запуском."
             } else if needsAPITeam && snapshot.b("apiReady") && snapshot.b("primaryReady") && officialState == "ready" {
                 info.stringValue = "Для Codex выберите API вместо CLI в настройках.\nС CLI доступен режим «Только агенты»."
+            } else if !ready && selectedMode != "chatgpt_only" && !snapshot.b("apiReady"),
+                      let row = visible.first(where: { !$0.actor.b("primary") && !$0.actor.b("ready")
+                          && !$0.actor.s("connectionHint").isEmpty }) {
+                info.stringValue = row.actor.s("connectionHint") == "key_missing"
+                    ? "Добавьте или включите ключ API.\nНастройки → Провайдеры"
+                    : "Отключено подключение API.\nПроверьте «Настройки → Провайдеры»."
             } else if !ready {
                 info.stringValue = selectedMode != "chatgpt_only" && !snapshot.b("apiReady")
                     ? "Проверьте подключения в настройках или выберите «Только Codex»."
@@ -530,7 +546,9 @@ final class BoarPanel: Surface {
                 if directAPI {
                     info.stringValue = check + "\nТекст в новом чате получит выбранная API-модель."
                 } else if official && selectedMode != "api_only" {
-                    info.stringValue = "Отдельный профиль готов к запуску"
+                    info.stringValue = snapshot["externalConsent"] as? Bool == false
+                        ? "Профиль готов · Внешние API отключены"
+                        : "Отдельный профиль готов к запуску"
                     detail = check + "\nВ активном окне ищите «WBP» в строке меню."
                 } else {
                     info.stringValue = check

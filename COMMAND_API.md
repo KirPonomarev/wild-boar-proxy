@@ -2684,6 +2684,12 @@ Live exact-response proof is reserved for W13.
 
 ### Personal desktop connection settings
 
+The launcher status may include an optional display hint on an unavailable
+API participant. The only values of `actors[].connectionHint` are `key_missing`
+(no active key binding at the chosen destination) and `disabled` (route
+disabled). The hint requires a coherent roster. It reads no key material,
+grants no access and never changes readiness, routing or profile consent.
+
 The private AppKit pipe accepts `connectionKey` with exactly `provider`,
 `region`, `workspace`, `base`, `operation`, `revision` and `size`. Add and
 replace use a separate bounded descriptor. Check, disable, enable and delete

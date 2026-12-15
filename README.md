@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.23**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.24**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.23 · Graphite Compact for macOS.** The Apple Silicon DMG targets
+**0.9.24 · Graphite Compact for macOS.** The Apple Silicon DMG targets
 macOS 14.0 for both WBP interfaces. This is a compilation target.
 The separately installed official Codex client has its own requirements.
 Keep an existing approved
@@ -437,6 +437,11 @@ regions and Qwen workspaces need their own confirmation and key. Changing
 panes clears the draft. **Сохранить ключ** uses the personal macOS Keychain.
 **Действия** checks local access, disables, enables or removes a binding.
 
+If the launcher says **Нужен API-ключ**, open **Настройки → Провайдеры**
+and add or enable a key for that destination. **Отключено** on a participant
+means its route is disabled. A profile with external APIs switched off
+starts in **Только Codex**. Refreshing status does not send a model request.
+
 After a local build update macOS may ask for access again. Cancelling leaves
 the previous item untouched. Earlier provider files stay in place for
 rollback and are never imported or used as fallback by this native build.
@@ -707,6 +712,8 @@ provider, select a unique name. Custom rejects ambiguous names and never
 autocorrects a name to another participant. An address inside a quote or
 task does not change the recipient. Each participant receives its own
 public name. The user's profile label and the list of nicknames stay local.
+The local name check accepts one address, including forms like
+**@Дип:**, **Дип,** and **Дип —**. Enter the name alone, without a task.
 
 **Команды** (⌘K), `/` or `/help` opens the command list. Enter a shortcut
 alone. Commands do not send a chat message. Use `/status`, `/team`,

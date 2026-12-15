@@ -118,6 +118,9 @@ class Launcher:
             if not actor["primary"] and coherent:
                 route = routes[actor["alias"]]
                 item.update(model=route["model"], transport=route["transport"], ready=route["ready"] is True)
+                if (not item["ready"] and route["transport"] == "api"
+                        and route.get("state") in ("key_missing", "disabled")):
+                    item["connectionHint"] = route["state"]
                 if "serviceName" in route:
                     item["serviceName"] = route["serviceName"]
             team.append(item)
