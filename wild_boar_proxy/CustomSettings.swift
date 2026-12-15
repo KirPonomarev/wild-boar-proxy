@@ -799,6 +799,41 @@ final class Settings: Surface, NSTextFieldDelegate {
         return item["hasItem"] == nil || item.b("hasItem")
     }
 
+    // Keep the approval on the settings window. A reply is usable once, and
+    // only for the exact provider, address and revision shown to the user.
+    private var providerPrompt: UUID?
+    private func providerSheet(_ dialog: NSAlert, cancelFirst: Bool = false,
+                               completion: @escaping (Settings?) -> Void) {
+        guard providerPrompt == nil, let owner = window, owner === app.window,
+              owner.attachedSheet == nil, !app.busyNow, app.page === self,
+              app.settings === self, index == 1, loaded, !inspectOnly else {
+            completion(nil)
+            return
+        }
+        let token = UUID(), route = endpoint, address = destination
+        let revision = data.s("keyRevision"), team = data.n("revision")
+        providerPrompt = token
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self, weak owner] response in
+            guard let self else { completion(nil); return }
+            guard self.providerPrompt == token else { return }
+            self.providerPrompt = nil
+            guard response == (cancelFirst ? .alertSecondButtonReturn : .alertFirstButtonReturn),
+                  let owner, self.window === owner, self.app.page === self, self.app.settings === self,
+                  self.loaded, self.index == 1, !self.app.busyNow, self.secret.stringValue.isEmpty,
+                  self.data.s("keyRevision") == revision, self.data.n("revision") == team,
+                  self.endpoint == route, self.destination == address else {
+                completion(nil)
+                return
+            }
+            completion(self)
+        }
+#if CUSTOM_CONTROL_TESTS
+        ControlFixture.present(dialog, cancelFirst: cancelFirst, finish: finish)
+#else
+        dialog.beginSheetModal(for: owner, completionHandler: finish)
+#endif
+    }
+
     @objc func registerService() {
         let option = addService.indexOfSelectedItem
         addService.selectItem(at: 0)
@@ -809,11 +844,6 @@ final class Settings: Surface, NSTextFieldDelegate {
         let base = entry("serviceURL", "https://…/v1")
         if !other { base.stringValue = destination }
         base.isEditable = other
-#if CUSTOM_CONTROL_TESTS
-        guard ControlFixture.accept else { return }
-        name.stringValue = "Studio"
-        if other { base.stringValue = "https://models.example.org/v1" }
-#else
         let dialog = NSAlert()
         dialog.messageText = other ? "Другой совместимый API" : "Ещё одно подключение"
         dialog.informativeText = other ?
@@ -828,14 +858,16 @@ final class Settings: Surface, NSTextFieldDelegate {
         dialog.addButton(withTitle:"Добавить")
         dialog.addButton(withTitle:"Отмена")
         dialog.window.initialFirstResponder = name
-        guard dialog.runModal() == .alertFirstButtonReturn else { return }
-#endif
-        var url = base.stringValue.clean
-        if url.hasSuffix("/") { url.removeLast() }
-        app.request(["action":"serviceKey", "provider":other ? "compatible" : endpoint.provider,
-                     "region":other ? "Global" : endpoint.region, "workspace":other ? "" : endpoint.workspace,
-                     "base":url, "name":name.stringValue.clean, "operation":"register",
-                     "revision":data.s("keyRevision"), "size":0])
+        providerSheet(dialog) { view in
+            guard let view else { return }
+            var url = other ? base.stringValue.clean : view.destination
+            if other && url.hasSuffix("/") { url.removeLast() }
+            view.app.request(["action":"serviceKey", "provider":other ? "compatible" : view.endpoint.provider,
+                              "region":other ? "Global" : view.endpoint.region,
+                              "workspace":other ? "" : view.endpoint.workspace,
+                              "base":url, "name":name.stringValue.clean, "operation":"register",
+                              "revision":view.data.s("keyRevision"), "size":0])
+        }
     }
 
     private func keyRequest(_ operation: String, size: Int = 0) -> Packet {
@@ -857,12 +889,17 @@ final class Settings: Surface, NSTextFieldDelegate {
               !destination.isEmpty, (1...3).contains(index) else { return }
         let operation = hasItem ? ["", "check", item.b("enabled") ? "disable" : "enable", "delete"][index] : "delete"
         let packet = keyRequest(operation)
-        if operation != "check" {
-            let title = keyActions.itemTitle(at: index)
-            let note = "\(endpoint.region) · \(destination)\n\(affectedNames)"
-            guard app.confirm("\(title) · \(spec.s("label"))?", note, title, cancelFirst: true) else { return }
+        if operation == "check" {
+            if providerPrompt == nil { app.request(packet) }
+            return
         }
-        app.request(packet)
+        let title = keyActions.itemTitle(at: index)
+        let dialog = NSAlert()
+        dialog.messageText = "\(title) · \(spec.s("label"))?"
+        dialog.informativeText = "\(endpoint.region) · \(destination)\n\(affectedNames)"
+        dialog.addButton(withTitle: "Отмена")
+        dialog.addButton(withTitle: title)
+        providerSheet(dialog, cancelFirst: true) { $0?.app.request(packet) }
     }
 
     func storeKey() {
@@ -871,11 +908,11 @@ final class Settings: Surface, NSTextFieldDelegate {
         guard saveKey.isEnabled else { return }
         let hint = suggestedProvider
         var bytes = Data(secret.stringValue.clean.utf8)
-        defer { bytes.resetBytes(in: 0..<bytes.count) }
         clearKeyDraft()
         updateKeyPreview()
         guard bytes.count >= 8, bytes.count <= 2048, CommandLine.arguments.count == 2,
               let fd = Int32(CommandLine.arguments[1]), fd > 2 else {
+            bytes.resetBytes(in: 0..<bytes.count)
             status.textColor = .systemRed
             status.stringValue = "Укажите действующий ключ API."
             return
@@ -884,6 +921,17 @@ final class Settings: Surface, NSTextFieldDelegate {
         let saved = personalKeys ? hasItem : spec.b("key")
         let packet: Packet = personalKeys ? keyRequest(saved ? "replace" : "add", size: bytes.count) :
             ["action":"storeKey", "provider":spec.s("id"), "replace":saved, "size":bytes.count]
+        let commit: (Settings?) -> Void = { view in
+            defer { bytes.resetBytes(in: 0..<bytes.count) }
+            guard let view else { return }
+            do {
+                try FileHandle(fileDescriptor: fd, closeOnDealloc: false).write(contentsOf: bytes)
+                view.app.request(packet)
+            } catch {
+                view.status.textColor = .systemRed
+                view.status.stringValue = "Защищённый канал недоступен. Откройте настройки заново."
+            }
+        }
         if personalKeys || saved || mismatch != nil {
             let verb = saved ? "Заменить" : "Сохранить"
             var note = mismatch.map { "Формат похож на \($0.s("label")). Вы выбрали другой сервис.\n" } ?? ""
@@ -894,14 +942,14 @@ final class Settings: Surface, NSTextFieldDelegate {
                 note += destination
                 if saved { note += "\nЗамена затронет всех участников с этим провайдером." }
             }
-            if !app.confirm("\(verb) ключ \(spec.s("label"))?", note, verb) { return }
-        }
-        do {
-            try FileHandle(fileDescriptor: fd, closeOnDealloc: false).write(contentsOf: bytes)
-            app.request(packet)
-        } catch {
-            status.textColor = .systemRed
-            status.stringValue = "Защищённый канал недоступен. Откройте настройки заново."
+            let dialog = NSAlert()
+            dialog.messageText = "\(verb) ключ \(spec.s("label"))?"
+            dialog.informativeText = note
+            dialog.addButton(withTitle: verb)
+            dialog.addButton(withTitle: "Отмена")
+            providerSheet(dialog, completion: commit)
+        } else {
+            commit(self)
         }
     }
     func beginLogin() {

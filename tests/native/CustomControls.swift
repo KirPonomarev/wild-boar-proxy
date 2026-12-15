@@ -8,6 +8,26 @@ enum ControlFixture {
     static var packets = [Packet]()
     static var confirmations = [String]()
     static var accept = false
+    static var holdSheet = false
+    static var sheet: NSAlert?
+    static var completeSheet: ((NSApplication.ModalResponse) -> Void)?
+    static func present(_ dialog: NSAlert, cancelFirst: Bool,
+                        finish: @escaping (NSApplication.ModalResponse) -> Void) {
+        check(dialog.buttons.count == 2 && dialog.buttons[cancelFirst ? 0 : 1].title == "Отмена")
+        if holdSheet {
+            sheet = dialog
+            completeSheet = finish
+            return
+        }
+        if let fields = dialog.accessoryView?.subviews.compactMap({ $0 as? NSTextField }) {
+            check(fields.count == 2)
+            fields[0].stringValue = "Studio"
+            if fields[1].isEditable { fields[1].stringValue = "https://models.example.org/v1" }
+        } else {
+            confirmations.append(dialog.messageText)
+        }
+        finish(accept != cancelFirst ? .alertFirstButtonReturn : .alertSecondButtonReturn)
+    }
     static var rename = "Local name"
     static var folder = "/synthetic/project"
     static var controls = Set<String>()
@@ -930,6 +950,51 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
             check(expect("connectionKey").s("operation") == "enable")
             finish()
             ControlFixture.accept = false
+            // Hold a real, constructed form instead of substituting a name and a URL
+            // before the form exists. A changed destination invalidates confirmation.
+            ControlFixture.holdSheet = true
+            choose(v.addService, 1)
+            check(ControlFixture.sheet?.messageText == "Другой совместимый API", "missing registration sheet")
+            let fields = ControlFixture.sheet!.accessoryView!.subviews.compactMap { $0 as? NSTextField }
+            check(fields.count == 2 && fields[1].isEditable && fields[1].stringValue.isEmpty)
+            fields[0].stringValue = "Fixture"
+            fields[1].stringValue = "https://models.example.org/v1"
+            let dismiss = ControlFixture.completeSheet!
+            choose(v.addService, 2)
+            check(ControlFixture.sheet?.messageText == "Другой совместимый API")
+            check(ControlFixture.packets.isEmpty)
+            dismiss(.alertSecondButtonReturn)
+            check(ControlFixture.packets.isEmpty)
+            choose(v.addService, 2)
+            let fixed = ControlFixture.sheet!.accessoryView!.subviews.compactMap { $0 as? NSTextField }
+            check(!fixed[1].isEditable && fixed[1].stringValue == "https://api.moonshot.ai/v1")
+            fixed[0].stringValue = "Temporary"
+            dismiss(.alertFirstButtonReturn)
+            check(ControlFixture.packets.isEmpty)
+            v.data["keyRevision"] = "newer"
+            ControlFixture.completeSheet!(.alertFirstButtonReturn)
+            check(ControlFixture.packets.isEmpty)
+            v.data["keyRevision"] = "mock-revision"
+            choose(v.keyActions, 2)
+            check(ControlFixture.sheet?.informativeText.contains("api.moonshot.ai") == true)
+            v.region.selectItem(at: 1)
+            ControlFixture.completeSheet!(.alertSecondButtonReturn)
+            check(ControlFixture.packets.isEmpty)
+            v.region.selectItem(at: 0)
+            choose(v.addService, 1)
+            let confirm = ControlFixture.completeSheet!
+            let inputs = ControlFixture.sheet!.accessoryView!.subviews.compactMap { $0 as? NSTextField }
+            inputs[0].stringValue = "External"
+            inputs[1].stringValue = "https://models.example.org/v1/"
+            confirm(.alertFirstButtonReturn)
+            let approved = expect("serviceKey")
+            check(approved.s("name") == "External" && approved.s("base") == "https://models.example.org/v1")
+            finish(["status":"blocked"])
+            confirm(.alertFirstButtonReturn)
+            check(ControlFixture.packets.isEmpty)
+            ControlFixture.holdSheet = false
+            ControlFixture.sheet = nil
+            ControlFixture.completeSheet = nil
             choose(v.addService, 1)
             check(ControlFixture.packets.isEmpty)
             ControlFixture.accept = true
