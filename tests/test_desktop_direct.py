@@ -511,6 +511,32 @@ class DirectTests(unittest.TestCase):
         self.assertEqual(self.post()[0], 400)
         self.fx.network.assert_called_once()
 
+    def test_accidental_key_paste_stops_before_api_and_receipt(self):
+        for prefix in ("sk-", "gsk_", "vck_", "AIza"):
+            marker = prefix + "7" * 24
+            with self.subTest(prefix=prefix):
+                self.body["input"] = [message("Задача " + marker)]
+                status, raw = self.post()
+                self.assertEqual(status, 400)
+                self.assertNotIn(marker, raw)
+        self.fx.network.assert_not_called()
+        self.assertFalse(self.fx.providers.path.with_name("direct-turns.json").exists())
+
+    def test_disconnected_team_is_reported_before_reservation_or_local_output(self):
+        destination = self.fx.providers.path.with_name("direct-turns.json")
+        for error in (ValueError("Stale team"), OSError("private-diagnosis"), KeyError("private-field")):
+            for task in ("Сколько будет 6 × 7?", "/team"):
+                with self.subTest(error=type(error).__name__, task=task), patch.object(
+                        self.team, "verify", side_effect=error):
+                    self.body["input"] = [message(task)]
+                    status, raw = self.post()
+                    self.assertEqual(status, 400)
+                    self.assertIn("обновите статус в WBP", json.loads(raw)["error"]["message"])
+                    self.assertNotIn("private-", raw)
+                    self.assertFalse(destination.exists())
+        self.fx.network.assert_not_called()
+        self.assertFalse(self.bridge.turns.seen)
+
     def test_no_remote_data_or_automatic_routing_for_bad_envelopes(self):
         for extra in ({responses.WINDOW_HEADER: "invalid"}, {"Host": "example.invalid"},
                       {"Origin": "https://example.invalid"}, {"Authorization": "blocked"},

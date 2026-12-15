@@ -24,7 +24,7 @@ from . import desktop_panel
 from .custom_local import check_text, write_record
 from .custom_providers import _valid_model
 from .desktop_mcp import decode, encode
-from .desktop_team import DesktopTeam, _NATIVE, _fold
+from .desktop_team import DesktopTeam, _CHANGED, _NATIVE, _fold
 from .workflow_companion import CompanionError, _private_directory, _private_file
 
 WINDOW_ENV = "WBP_DIRECT_WINDOW"
@@ -325,7 +325,6 @@ class DirectTurns:
         return task, fields
 
     def _local_info(self, alias, command):
-        self.team.verify()
         roster = desktop_panel.roster(self.team.descriptions)
         lines = [f"WBP · Только API · выбран {alias}"]
         for row in roster["participants"]:
@@ -403,13 +402,18 @@ class DirectTurns:
             raise CompanionError("WBP_DIRECT_REPLAY", _DUPLICATE)
         if len(self.seen) >= 10000:
             raise ValueError
+        # A stale roster is a local refusal, including on /team. Do not
+        # consume the ID or misreport a profile error as malformed input.
+        try:
+            self.team.verify()
+        except (ValueError, KeyError, TypeError, CompanionError, OSError):
+            raise CompanionError("WBP_DESKTOP_CHANGED", _CHANGED) from None
         if local:
             self.seen.add((thread, turn))
             return self._local_info(alias, command)
         task, dialogue = (step, ()) if fields else self._context(key, inputs, current)
         if fields:
             self._require_context(alias, step)
-        self.team.verify()
         _claim_turn(self.team.client.state.adapter.path.with_name("direct-turns.json"), thread, turn)
         self.seen.add((thread, turn))
         result = request({"op": "ask", "recipient": alias, "task": task, **fields},
