@@ -344,12 +344,22 @@ attempt rather than treating a stale artifact as authoritative truth.
 (schema v2, `AGENT_BINDINGS_SCHEMA_VERSION = 2`).
 
 The local desktop overlay in `custom-desktop/actors.json` stores a revision,
-timestamp and one to three ordered external slots. It projects these into
+timestamp and up to three ordered external slots. It projects these into
 the registry as Agent 2 through Agent 4. Agent 1 is the native participant.
 The overlay leaves the primary model unset. The verified profile supplies
 the model catalogue, default and reasoning efforts at launch. A role does
 not confer any account access or grant permission to run a provider.
 The original registry remains available when the overlay is reset.
+
+Starting with 0.9.28 the private desktop record
+`custom-desktop/direct-turns.json` contains `version` 1 and a `turns`
+map. Each key is the SHA-256 digest of the canonical thread UUID, a colon
+and the canonical turn UUID. Its value is the attempt time in Unix seconds.
+The map holds at most 10,000 attempts. Entries expire after seven days
+and are pruned on the next successful reservation. A lock on the directory
+serializes the read and atomic replacement. There are no message contents,
+keys, answers or provider names in this file. Keep this local record out
+of settings transfers. The scope is a single WBP data root.
 
 The canonical entity separation is non-negotiable:
 
@@ -491,6 +501,24 @@ Schema migration and legacy import must use one transaction model:
 5. rollback
 
 No migration is considered successful if old and new state are partially mixed.
+
+### Local session and thread recovery in 0.9.28
+
+The legacy session reader validates the single-model manifest and keeps
+its original bytes in memory while it prepares and checks schema 3. It
+compares the source again before replacing only `session.json`. Both
+line-oriented files stay unchanged. Invalid versions and ambiguous JSON
+are skipped. The previous manifest survives a failed pre-switch write.
+Keep a private copy before manually testing a downgrade of legacy data.
+The settings export excludes session history.
+
+The local desktop thread ledger retains at most 240 entries per thread
+for up to seven days, with expiry checked on access. The optional
+`retained_revisions` array records holes after expiry when clock changes
+move entries out of order. An unexplained gap stops recovery. A per-thread
+lock covers validation, replacement and summary changes. `title_until`
+marks the expiry of a generated title. A manual title uses JSON null.
+These limits apply to the WBP thread store. Codex manages its own history.
 
 ### Native personal connections
 

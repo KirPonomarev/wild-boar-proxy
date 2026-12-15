@@ -1271,10 +1271,21 @@ command must not write runtime truth state.
   (`ACTOR_REGISTRY_MIGRATION_VALIDATION_FAILED` blocks)
 - `machine_error_code=ACTOR_REGISTRY_MIGRATED` on success; migration
   machinery failures surface the underlying state-migration
-  `machine_error_code` with `rollback_available=true`
+  `machine_error_code`. On failure, `rollback_available=true` requires
+  a newly written backup matching the exact validated source. Failure
+  before a verified backup exists leaves rollback unavailable.
 
 Both surfaces must remain strict JSON, use the command payload envelope, and
 never expose secret values, raw backend details, or registry paths.
+
+### Restored legacy sessions
+
+Session creation rejects a retired model in any slot with
+`STALE_ROUTE_REJECTED`, even when an outdated provider snapshot lists
+it. An old secondary slot can remain visible in history. Reloaded slots
+require revalidation before dispatch. A failed revalidation also revokes
+the current in-memory admission. A historical selection digest alone
+cannot establish the identity of the current account.
 
 ## Additional dispatch resolution owner surface
 
@@ -2756,6 +2767,17 @@ provider receipt or billing event. For one step use a roster role command,
 of «» or “” quotes around the instruction before the task. A missing task
 or an ambiguous recipient stops before dispatch. One-step turns never
 change the saved role or enter later provider context.
+
+In 0.9.28 a short standalone continuation without a matching recent
+exchange can return `WBP_DIRECT_CONTEXT`. The user must supply the quote
+or a self-contained question. One-step roles always start without history.
+For a paid direct call WBP rechecks the approved profile, then reserves a
+digest of the canonical thread and turn UUIDs under an exclusive lock.
+`WBP_DIRECT_REPLAY` blocks a repeated pair. `WBP_DIRECT_JOURNAL` blocks
+the send when the private record cannot be verified or updated, another
+writer holds the lock or the retention limit is reached. All three are
+local refusals. A timeout after reservation still consumes that attempt.
+Local information commands remain available without this record.
 
 ### Provider errors in the desktop chat
 

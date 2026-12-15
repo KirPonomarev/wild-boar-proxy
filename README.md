@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.27**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.28**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.27 · Graphite Compact for macOS.** The Apple Silicon DMG targets
+**0.9.28 · Graphite Compact for macOS.** The Apple Silicon DMG targets
 macOS 14.0 for both WBP interfaces. This is a compilation target.
 The separately installed official Codex client has its own requirements.
 Keep an existing approved
@@ -282,8 +282,13 @@ Reopen Custom after editing the roster. In a new thread, try
 **Шерлок, проверь расчёт** or **Кодекс, передай Шерлоку задачу**.
 
 With an approved profile and no external participants, the native launcher
-selects **Только Codex**. No API key is required. Add the first participant
-in **Настройки → Участники** to enable the other modes. To disconnect the
+selects **Только Codex**. No API key is required. On a new personal setup
+with no active key or ready CLI, **Настройки** opens **Провайдеры**.
+You can also choose **Участники → Подключить API**. Save or enable the
+service key, select its model and add your agent in **Участники**.
+If you disable a key shared by several agents, you can still remove
+those agents one at a time. Reconnect any remaining unavailable agents
+before using their API modes. To disconnect the
 last participant, clear **Подключить** and choose **Отключить участника**.
 Saved provider keys remain available. Before reverting to a build that
 requires an external participant, restore or add one in the newer build.
@@ -426,6 +431,15 @@ assistant messages ending with the current question. WBP adds no role,
 style directions or history headings. Other selections retain their role
 instructions. WBP displays the answer after checking delivery.
 There is no automatic paid retry or switch to another provider.
+
+Starting in 0.9.28, WBP also checks for repeated API-only turns across
+restarts. It remembers a hash of the thread and turn IDs with the time
+of the attempt for seven days. The local check covers retries with those
+same IDs, including an attempt that timed out. A fresh message can have
+a new ID and cost another request. If WBP cannot confirm the recent
+exchange, short requests such as **Дип, продолжи** stop locally.
+Paste the relevant quote and your complete question in the new message.
+WBP never recovers the conversation from the payment protection record.
 
 Direct mode supports text only. A request that requires an output schema
 (including a structured thread title) or a background run stops before
@@ -864,15 +878,16 @@ overrides and gateway pins require manual configuration. Standard API slots use 
 specified region and start with thinking off. A previous 0.9.16 build
 can read the saved team. It has no import menu. Import never restores a login.
 
-For a local rollback in 0.9.27, use **Файл → Создать копию для отката…**.
+For a local rollback in 0.9.27 or later, use **Файл → Создать копию для отката…**.
 Verify the instructions before saving. The private copy also remembers
 reasoning levels and automatic naming. **Файл → Восстановить из копии…**
 lists up to 50 recent copies for this profile on this Mac. Review the
 replacement roster, roles and graph options before confirming. Reconnect
 missing services separately. This operation keeps your current key store.
-To return to 0.9.26, first restore your preferred team in 0.9.27, save
+To return to 0.9.26, first restore your preferred team in the newer version, save
 drafts, close Custom and WBP, and reinstall the previous local app. The
-previous launcher cannot read the local rollback menu.
+previous launcher lacks the local rollback menu and the restart check for
+repeated API-only turns. Check the provider before resending a task.
 
 ### Manual WBP updates on Apple Silicon
 
