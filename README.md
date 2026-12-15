@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.8**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.9**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.8 · Graphite Compact for macOS.** Use this candidate only
+**0.9.9 · Graphite Compact for macOS.** Use this candidate only
 with the already approved separate desktop login on this Mac. The official
 client supplies its interface, model selector, reasoning controls, project
 tools, conversations and account limits. WBP owns the launcher, connection
@@ -316,6 +316,25 @@ and save the participants. A catalogue lookup makes no chat request.
 Only a completed reply confirms access. WBP keeps saved choices and
 supports manual ID entry when a catalogue is unavailable.
 
+**Vercel AI Gateway.** Selecting this connection retrieves the
+[public catalogue](https://vercel.com/docs/ai-gateway/models-and-providers)
+without a key. Only language models with compatible text input and output
+are offered. On failure, a previously cached list is labelled with its UTC
+date. A catalogue is never evidence of model access. Enter a separate
+Gateway key in the native window before saving participants.
+
+Use the full ID, for example `moonshotai/kimi-k2.6` or
+`google/gemini-2.5-flash`. Automatic names include `KIM-V` and `GEM-V`.
+You can override each name independently. To restrict one participant to a
+specific executor, enter its provider ID in **Только исполнитель**.
+For Kimi, `moonshotai` means the request carries
+[`providerOptions.gateway.only`](https://vercel.com/docs/ai-gateway/models-and-providers/provider-filtering-and-ordering)
+with one value. A blank field leaves routing to Vercel. The restriction
+describes the request. WBP does not verify the actual executor or billing
+source. Vercel manages routing and charges according to your Gateway settings.
+Replacing the shared Gateway key affects every Vercel participant. Direct
+connections keep their own credentials.
+
 The [Qwen catalogue](https://help.aliyun.com/zh/model-studio/list-models)
 can span multiple pages. WBP requests text generation models and checks
 page numbers, sizes and totals before showing the list. An incomplete
@@ -480,7 +499,7 @@ close Custom, check the selection in WBP and open Custom again.
   the endpoint selection changes. The key stays bound to that provider.
   DeepSeek, Kimi, GLM and Qwen have provider-specific options. Qwen accepts
   a workspace ID. The shared OpenAI-compatible adapter has pinned endpoints
-  for OpenRouter, Mistral, Groq, Cerebras and Gemini. Model discovery does
+  for OpenRouter, Mistral, Groq, Cerebras, Gemini and Vercel AI Gateway. Model discovery does
   not run a completion or verify that a particular model can answer.
 - **Участники** assigns one to three independently named external slots.
   `Agent 1` is the primary participant. External slots have aliases
@@ -659,6 +678,10 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+Before rolling back 0.9.9, disconnect all Vercel participants in **Участники**
+and save the team. Quit WBP and restore the saved 0.9.8 application.
+Previous versions do not recognize Vercel connections.
 
 To roll back 0.9.8, restore at least one external participant first if you
 saved an empty roster. Save work, close the dedicated client and settings,

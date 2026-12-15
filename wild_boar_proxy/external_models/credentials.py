@@ -150,7 +150,7 @@ def admit_owner_credential(
     keychain_service: str | None = None, keychain_account: str | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     normalized_source = str(source).strip()
-    if normalized_source not in ("owner-env", "owner-keychain"):
+    if normalized_source not in ("owner-env", "owner-keychain") or provider == "vercel":
         raise RuntimeErrorInfo(
             "Unsupported credential source for external-models admission.",
             machine_error_code=errors.EXTERNAL_MODELS_CREDENTIAL_SOURCE_UNSUPPORTED,
@@ -205,7 +205,7 @@ def check_native_store(paths: ExternalModelsPaths) -> None:
 def native_credential_ref(provider: str) -> str:
     """Only named desktop providers may use the private native store."""
     if provider not in ("deepseek", "kimi", "glm", "qwen", "openrouter",
-                        "mistral", "groq", "cerebras", "gemini"):
+                        "mistral", "groq", "cerebras", "gemini", "vercel"):
         raise ValueError("Invalid native provider")
     return _provider_spec(provider).credential_ref
 
@@ -321,6 +321,13 @@ def provider_specs_inventory() -> list[dict[str, Any]]:
 
 
 def _provider_spec(provider: str) -> CredentialProviderSpec:
+    # Native overlay only. No ambient variable lookup or global preset.
+    if provider == "vercel":
+        return CredentialProviderSpec(
+            provider="vercel", credential_ref="WBP_VERCEL_GATEWAY_API_KEY",
+            owner_env_candidates=(), provider_dashboard_url="https://vercel.com/ai-gateway",
+            provider_family="provider_router",
+        )
     normalized = str(provider).strip().lower()
     if normalized in _PROVIDER_SPECS:
         return _PROVIDER_SPECS[normalized]

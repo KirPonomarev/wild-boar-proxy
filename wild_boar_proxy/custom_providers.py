@@ -6,6 +6,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -76,6 +77,7 @@ PROVIDERS = {
     "cerebras": _compatible("cerebras", "Cerebras", "https://api.cerebras.ai/v1", "gpt-oss-120b"),
     "gemini": _compatible("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai",
                           "gemini-2.5-flash"),
+    "vercel": _compatible("vercel", "Vercel AI Gateway", "https://ai-gateway.vercel.sh/v1", "moonshotai/kimi-k2.6"),
 }
 CLI = ("kimi", "qwen")
 _MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,143}")
@@ -103,6 +105,11 @@ def _valid_model(model: Any) -> bool:
     return isinstance(model, str) and bool(_MODEL_ID.fullmatch(model)) and ".." not in model and "://" not in model
 
 
+def _gateway_id(model: Any) -> bool:
+    return (_valid_model(model) and model.count("/") == 1
+            and all(part[0:1].isalnum() for part in model.split("/")))
+
+
 def _chat_model(provider: str, row: dict) -> bool:
     """An ID alone is a suggestion. Never offer an explicitly incompatible model."""
     if provider == "groq":
@@ -111,7 +118,11 @@ def _chat_model(provider: str, row: dict) -> bool:
         capabilities = row.get("capabilities", {})
         return (not row.get("archived") and isinstance(capabilities, dict)
                 and capabilities.get("completion_chat", True) is True)
-    if provider == "openrouter":
+    if provider == "vercel":
+        if row.get("type") != "language" or not _gateway_id(row.get("id")):
+            return False
+        info, fields = row.get("modalities", {}), ("input", "output")
+    elif provider == "openrouter":
         info, fields = row.get("architecture", {}), ("input_modalities", "output_modalities")
     elif provider == "qwen":
         if "capabilities" in row:
@@ -191,7 +202,7 @@ def _route(slot: dict, index: int) -> dict:
     key, model = slot["provider"], slot["model"]
     provider = PROVIDERS[key]
     base = _base(key, slot["region"], slot["workspace"])
-    if (not _valid_model(model) or
+    if (not _valid_model(model) or (key == "vercel" and not _gateway_id(model)) or
             slot["thinking"] not in ("off", "high", "max") or
             (slot["thinking"] != "off" and (not provider.supports_thinking
                 or (key == "kimi" and not model.startswith(("kimi-k3", "kimi-k2.6")))
@@ -199,6 +210,8 @@ def _route(slot: dict, index: int) -> dict:
         raise CompanionError("WBP_CUSTOM_MODEL", "Проверьте название модели и режим рассуждения.")
     check_text(model, 144)
     identity = f"{key}|{base}|{model}|{slot['thinking']}"
+    if "gatewayOnly" in slot:
+        identity += "|only=" + slot["gatewayOnly"]
     digest = hashlib.sha256(identity.encode()).hexdigest()[:12]
     record = provider.builder(route_id=f"wbp-custom-{index}-{key}-{digest}", upstream_model=model, enabled=True)
     record.update(provider=key, base_url=base, display_name=provider.label, lane_role=f"{key}_api_lane")
@@ -215,18 +228,25 @@ def _configuration(slots: list, revision: int, timestamp: str, *, editing: bool 
     records, bindings = [], []
     names = {"codex", "кодекс", "luna", "луна", "sol", "сол", "agent 1", "1"}
     for index, slot in enumerate(slots, 1):
-        if (not isinstance(slot, dict) or set(slot) - {"nicknames"} != _SLOT
+        if (not isinstance(slot, dict) or set(slot) - {"nicknames", "gatewayOnly"} != _SLOT
                 or not all(isinstance(slot[field], str) for field in _SLOT)
                 or slot["provider"] not in PROVIDERS or slot["transport"] not in ("api", "cli")):
             raise ValueError("Invalid desktop slot")
         key, alias = slot["provider"], slot["alias"]
+        if "gatewayOnly" in slot:
+            only = slot["gatewayOnly"]
+            if (key != "vercel" or not isinstance(only, str)
+                    or not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", only)):
+                raise CompanionError("WBP_GATEWAY_PROVIDER", "Укажите один ID исполнителя Vercel или оставьте поле пустым.")
+            check_text(only, 63)
         extra = slot.get("nicknames", [])
         if not isinstance(extra, list) or len(extra) > 3 or not all(isinstance(v, str) for v in extra):
             raise CompanionError("WBP_CUSTOM_ALIAS", "Можно добавить до трёх коротких имён для участника.")
         for position, name in enumerate([alias, *extra]):
             folded = name.casefold()
             if (not re.fullmatch(r"[^\W\d_][\w-]{0,29}", name) or _has_mixed_confusable_alias_scripts(name)
-                    or folded in names or _RESERVED.get(folded, key) != key or (folded in PROVIDERS and key != folded)):
+                    or folded in names or _RESERVED.get(folded, key) != key
+                    or (folded in PROVIDERS and key != folded and (editing or folded != "vercel"))):
                 raise CompanionError("WBP_CUSTOM_ALIAS", "Укажите разные имена без пробелов. DIP закреплено за DeepSeek.")
             # Keep older rosters readable. New names cannot shadow a profile address or slot.
             if (editing or position) and (folded in {"primary", "gpt", "гпт"} or folded.startswith("gpt-")
@@ -271,7 +291,8 @@ def _initial_route(route: dict) -> dict:
     routes.validate_route_schema(route)
     if (route.get("base_url") not in spec.regions.values() or route["endpoint_path"] != expected["endpoint_path"]
             or route["auth"] != expected["auth"] or route.get("fallback_eligible") is not False
-            or not _valid_model(route["upstream_model"])):
+            or not _valid_model(route["upstream_model"])
+            or (provider == "vercel" and not _gateway_id(route["upstream_model"]))):
         raise ValueError("Unapproved desktop route")
     check_text(route["upstream_model"], 144)
     return route
@@ -467,6 +488,16 @@ class DesktopProviders(ApiTransportAdapter):
             ]
         if route["provider"] == "openrouter":
             payload["provider"] = {"allow_fallbacks": False}
+        if route["provider"] == "vercel":
+            # The restriction participates in the route ID. Resolve it from the
+            # same admitted roster, never from a model prefix or chat message.
+            _, records, slots = self.snapshot()
+            api_slots = [s for s in slots if s["transport"] == "api"]
+            matched = [s for s, r in zip(api_slots, records, strict=True) if r == route]
+            if len(matched) != 1:
+                raise ValueError("Gateway participant has changed")
+            if "gatewayOnly" in matched[0]:
+                payload["providerOptions"] = {"gateway": {"only": [matched[0]["gatewayOnly"]]}}
         if route["provider"] == "kimi" and "k2.6" not in route["upstream_model"]:
             payload.pop("thinking", None)
             if route["upstream_model"].startswith("kimi-k3"):
@@ -542,19 +573,24 @@ class DesktopProviders(ApiTransportAdapter):
 
     def discover(self, provider: str, region: str, workspace: str) -> list[str]:
         base = _base(provider, region, workspace)
+        if provider == "vercel":
+            return self._models(provider, base, {"Accept": "application/json"}, "")
         if not self.has_key(provider):
             raise CompanionError("WBP_CUSTOM_KEY", "Сначала добавьте ключ этого провайдера.")
-        spec = PROVIDERS[provider]
         try:
-            headers = _provider_headers(spec.builder(), self.paths)
+            headers = _provider_headers(PROVIDERS[provider].builder(), self.paths)
             bearer = headers["Authorization"].removeprefix("Bearer ")
         except Exception:
             raise CompanionError("WBP_CUSTOM_NETWORK", "Каталог недоступен. Проверьте сеть и регион.") from None
+        return self._models(provider, base, headers, bearer)
+
+    def _models(self, provider: str, base: str, headers: dict, bearer: str) -> list[str]:
+        spec = PROVIDERS[provider]
         names = set()
         for row in _catalogue_rows(provider, base + spec.listing, headers):
             name = row.get("model") if provider == "qwen" else None
             name = name or row.get("id") or row.get("model") or row.get("model_name")
-            if _valid_model(name) and bearer not in name and _chat_model(provider, row):
+            if _valid_model(name) and (not bearer or bearer not in name) and _chat_model(provider, row):
                 try:
                     names.add(check_text(name, 144))
                 except CompanionError:
@@ -562,6 +598,34 @@ class DesktopProviders(ApiTransportAdapter):
         if not names:
             raise CompanionError("WBP_CUSTOM_CATALOG", "Провайдер не вернул список моделей. Проверьте ID вручную.")
         return sorted(names)[:1500]
+
+    def model_catalogue(self, provider: str, region: str, workspace: str, *, cache_allowed: bool = True) -> dict:
+        """Only public model IDs can be cached. A catalogue never proves access."""
+        if provider != "vercel":
+            return {"available": self.discover(provider, region, workspace)}
+        _base(provider, region, workspace)
+        path = self.path.with_name("vercel-models.json")
+        try:
+            names = self.discover(provider, region, workspace)
+        except CompanionError as error:
+            try:
+                saved = read_record(path, 300_000)
+                date, names = saved["date"], saved["available"]
+                parsed = datetime.strptime(date, "%Y-%m-%d")
+                if (parsed.date() > datetime.now(timezone.utc).date() or parsed.date().isoformat() != date
+                        or not isinstance(names, list) or not 1 <= len(names) <= 1500
+                        or not all(_gateway_id(n) and check_text(n, 144) for n in names)):
+                    raise ValueError("Invalid public catalogue")
+            except (OSError, ValueError, TypeError, KeyError, CompanionError):
+                raise error from None
+            return {"available": names, "catalogueSource": "cache", "catalogueDate": date}
+        saved = {"available": names, "date": datetime.now(timezone.utc).date().isoformat()}
+        if cache_allowed:
+            try:
+                write_record(path, saved)
+            except (OSError, ValueError, CompanionError):
+                pass  # A non-writable cache must not invalidate a fresh public result.
+        return {"available": names, "catalogueSource": "public", "catalogueDate": saved["date"]}
 
     def _facade(self):
         from .one_shot_cli_runtime import default_production_facade

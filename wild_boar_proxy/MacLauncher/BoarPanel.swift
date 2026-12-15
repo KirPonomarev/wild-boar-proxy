@@ -42,7 +42,7 @@ final class RoleRow: Surface, NSTextFieldDelegate {
         } else {
             let kind = actor.s("transport") == "cli" ? "CLI" : "API"
             let provider = ["deepseek": "DeepSeek", "kimi": "Kimi", "glm": "GLM", "qwen": "Qwen",
-                            "openrouter": "OpenRouter", "mistral": "Mistral", "groq": "Groq",
+                            "openrouter": "OpenRouter", "vercel": "Vercel", "mistral": "Mistral", "groq": "Groq",
                             "cerebras": "Cerebras", "gemini": "Gemini"][actor.s("provider")] ?? actor.s("provider")
             let version = route.lowercased().hasPrefix(provider.lowercased() + " ")
                 ? provider + " " + route.dropFirst(provider.count + 1).capitalized : actor.s("model")

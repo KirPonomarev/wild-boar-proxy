@@ -4,7 +4,7 @@ import AppKit
 
 private let providerNames = ["deepseek": "DeepSeek", "kimi": "Kimi", "qwen": "Qwen", "glm": "GLM",
                              "openrouter": "OpenRouter", "gemini": "Gemini", "mistral": "Mistral",
-                             "groq": "Groq", "cerebras": "Cerebras"]
+                             "groq": "Groq", "cerebras": "Cerebras", "vercel": "Vercel"]
 
 struct NativeModel {
     let id: String

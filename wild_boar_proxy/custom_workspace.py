@@ -332,10 +332,14 @@ class Workspace:
         if self._profile is not None and action != "storeKey":
             self.require_profile()
         if action == "discover":
-            names = self.providers.discover(data["provider"], data["region"], data["workspace"])
-            return {"available": names, "provider": data["provider"],
+            catalogue = self.providers.model_catalogue(data["provider"], data["region"], data["workspace"],
+                                                       cache_allowed=not self.inspect_only)
+            message = f'Моделей в каталоге — {len(catalogue["available"])}. Доступ подтвердит ответ.'
+            if catalogue.get("catalogueSource") == "cache":
+                message = f'Нет связи с каталогом Vercel. Список от {catalogue["catalogueDate"]}.'
+            return {**catalogue, "provider": data["provider"],
                     "region": data["region"], "workspace": data["workspace"],
-                    "message": f"Моделей в каталоге — {len(names)}. Доступ подтвердит ответ."}
+                    "message": message}
         if action == "storeKey":
             # Always drain this request's separate pipe before rejecting a stale
             # window. Never let a later command consume the preceding secret.

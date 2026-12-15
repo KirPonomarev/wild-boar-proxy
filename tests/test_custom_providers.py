@@ -249,6 +249,99 @@ class ProviderTests(TestCase):
                          "WBP_CHAT_REGISTRY_CHANGED")
         self.network.assert_called_once()
 
+    def test_gateway_public_catalogue_never_uses_credentials_or_claims_access(self):
+        language = {"id": "moonshotai/kimi-k2.6", "type": "language",
+                    "modalities": {"input": ["text", "video"], "output": ["text"]}}
+        data = [language, language, {"type": "language", "id": "google/gemini-2.5-flash"},
+                {"type": "embedding", "id": "co/embed"}, {"type": "image", "id": "co/image"},
+                {"id": "x/no-type"}, {**language, "modalities": {"input": ["image"]}, "id": "x/pic"},
+                {**language, "modalities": {"output": ["audio"]}, "id": "x/audio"},
+                {**language, "id": "bad-id"}, {**language, "id": "one/two/three"}]
+        cache = self.providers.path.with_name("vercel-models.json")
+        with (mock.patch.object(providers, "_provider_headers", side_effect=AssertionError),
+              mock.patch.object(self.providers, "has_key", side_effect=AssertionError),
+              mock.patch.object(providers, "request_json", return_value=SimpleNamespace(
+                  status_code=200, payload={"data": data})) as catalog):
+            preview = self.providers.model_catalogue("vercel", "Global", "", cache_allowed=False)
+            self.assertFalse(cache.exists())
+            result = self.providers.model_catalogue("vercel", "Global", "")
+            self.assertEqual(preview, result)
+            self.assertEqual(result["available"], ["google/gemini-2.5-flash", "moonshotai/kimi-k2.6"])
+            self.assertEqual(result["catalogueSource"], "public")
+            for call in catalog.call_args_list:
+                self.assertEqual(call.kwargs["headers"], {"Accept": "application/json"})
+                self.assertEqual(call.kwargs["method"], "GET")
+                self.assertEqual(call.kwargs["url"], "https://ai-gateway.vercel.sh/v1/models")
+            catalog.side_effect = TimeoutError
+            offline = self.providers.model_catalogue("vercel", "Global", "")
+            self.assertEqual(offline, {**result, "catalogueSource": "cache"})
+            with self.assertRaises((ValueError, CompanionError)):
+                self.providers.model_catalogue("vercel", "China", "")
+            self.assertEqual(catalog.call_count, 3)
+            cache.write_text('{"date":"2026-01-01","available":["bad"]}')
+            with self.assertRaises(CompanionError):
+                self.providers.model_catalogue("vercel", "Global", "")
+        self.assertFalse(self.store.exists())
+        with self.assertRaises(CompanionError):
+            self.providers.save([slot("vercel", "Арчи")], 0)
+        self.network.assert_not_called()
+
+    def test_two_gateway_agents_and_one_direct_provider_use_their_own_routes(self):
+        team = [slot("vercel", "Арчи", gatewayOnly="moonshotai", nicknames=["Арч"]),
+                slot("vercel", "Ирис", model="google/gemini-2.5-flash"), slot("deepseek", "DIP")]
+        for key in ("vercel", "deepseek"):
+            credentials.admit_native_credential(self.providers.paths, provider=key,
+                                               value="fixture-" + key, replace=False)
+        self.providers.save(team, 0)
+        doc, records, stored = self.providers.snapshot()
+        self.assertEqual(stored, team)
+        self.assertEqual(len(set(r["route_id"] for r in records)), 3)
+        instance = WorkflowCompanion(self.root / "unused", "Separate", "0" * 64, {})
+        self.addCleanup(instance.close)
+        opened = instance.open_chat(self.state, "api_only")
+        for index, member in enumerate(team):
+            result = instance.message(self.state, opened["session"], member["alias"], "Question", "")
+            self.assertEqual(result["status"], "ok", result.get("machine_error_code"))
+            sent = self.network.call_args.kwargs
+            provider = member["provider"]
+            self.assertEqual(sent["headers"], {"Authorization": "Bearer fixture-" + provider})
+            base = "https://ai-gateway.vercel.sh/v1" if provider == "vercel" else "https://api.deepseek.com/v1"
+            self.assertEqual(sent["url"], base + "/chat/completions")
+            self.assertEqual(sent["payload"]["model"], member["model"])
+            if index == 0:
+                self.assertEqual(sent["payload"]["providerOptions"], {"gateway": {"only": ["moonshotai"]}})
+            else:
+                self.assertNotIn("providerOptions", sent["payload"])
+        self.assertEqual(self.network.call_count, 3)
+        self.assertNotIn("fixture-", json.dumps(self.providers.catalogue()))
+        team[0].pop("gatewayOnly")
+        self.providers.save(team, 1)
+        self.assertNotEqual(self.providers.snapshot()[1][0]["route_id"], records[0]["route_id"])
+        with self.assertRaises(ValueError):
+            self.providers.build_provider_request(route=records[0], text="Old route")
+        self.assertEqual(self.network.call_count, 3)
+
+    def test_gateway_rejects_bad_filters_before_dispatch(self):
+        self.allow("vercel")
+        for item in [slot("deepseek", "DIP", gatewayOnly="moonshotai"),
+                     slot("vercel", "Арчи", model="without-family"),
+                     slot("vercel", "Арчи", model="auto/"),
+                     *[slot("vercel", "Арчи", gatewayOnly=p) for p in ("", "a,b", "https://other.invalid", [], "a b")]]:
+            with self.subTest(item=item), self.assertRaises(CompanionError):
+                self.providers.save([item], 0)
+        self.assertFalse(self.providers.path.exists())
+        self.network.assert_not_called()
+
+    def test_pre_gateway_roster_remains_readable_when_name_becomes_reserved(self):
+        legacy = [slot("deepseek", "Vercel")]
+        providers.write_record(self.providers.path, {"revision": 1, "slots": legacy,
+                                                    "timestamp": "2026-01-01T00:00:00Z"})
+        self.assertEqual(self.providers.snapshot()[2], legacy)
+        with self.assertRaises(CompanionError) as denied:
+            self.providers.save(legacy, 1)
+        self.assertEqual(denied.exception.code, "WBP_CUSTOM_ALIAS")
+        self.assertEqual(self.providers.snapshot()[2], legacy)
+
     def test_api_only_team_routes_all_three_slots_and_rejects_stale_session(self):
         slots = [slot("groq", "Scan"), slot("mistral", "Plan"), slot("gemini", "Check")]
         for item in slots:

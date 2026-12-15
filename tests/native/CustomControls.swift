@@ -808,6 +808,7 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
             slot.shortNames.stringValue = "Sherlock, Шерлоку, Шерлока"
             slot.nameEdited?()
             check(panel.subtitle.stringValue.contains("Шерлок, проверь расчёт") && v.apply.isEnabled)
+            check(panel.subtitle.stringValue.contains("DIP → Шерлок"))
             check(slot.payload().strings("nicknames") == ["Sherlock", "Шерлоку", "Шерлока"])
             slot.shortNames.stringValue = "ШЕРЛОК"
             slot.nameEdited?()
@@ -855,11 +856,49 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
             selectModel(added.model, 0)
             check(added.payload().s("alias") == "Арчи" && !added.payload().b("automaticName"))
             check(added.payload().strings("nicknames") == ["Арчу"])
+            choose(added.provider, added.providers.firstIndex { $0.s("id") == "vercel" }!)
+            expect("discover")
+            finish(["status":"blocked"])
+            added.alias.stringValue = ""
+            added.setModels(["moonshotai/kimi-k2.6", "google/gemini-2.5-flash"], discovered: true)
+            selectModel(added.model, 0)
+            check(added.payload().s("alias") == "KIM-V" && !added.workspace.isHidden)
+            added.workspace.stringValue = "a,b"
+            added.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: added.workspace))
+            check(!v.apply.isEnabled && panel.subtitle.stringValue.contains("исполнителя"))
+            added.workspace.stringValue = "moonshotai"
+            added.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: added.workspace))
+            check(v.apply.isEnabled)
+            let restricted = added.payload()
+            check(restricted.s("gatewayOnly") == "moonshotai" && restricted.s("workspace") == "")
+            check(added.endpoint.workspace == "")
+            added.configure(added.providers, restricted, keep: false)
+            check(added.workspace.stringValue == "moonshotai")
+            added.workspace.stringValue = ""
+            added.setModels(["moonshotai/kimi-k2.6", "google/gemini-2.5-flash"], discovered: true)
+            selectModel(added.model, 1)
+            check(added.payload().s("alias") == "GEM-V" && added.payload()["gatewayOnly"] == nil)
             click(panel.cancel)
             check(!v.slots[1].active)
             click(panel.profile)
             check(v.index == 2)
             click(v.links[1])
+            if app.busyNow { expect("discover"); finish(["status":"blocked"]) }
+            let selectedProvider = v.provider.indexOfSelectedItem
+            choose(v.provider, v.providers.firstIndex { $0.s("id") == "vercel" }!)
+            var fresh = expect("discover")
+            fresh["available"] = ["google/gemini-2.5-flash"]
+            fresh["catalogueSource"] = "public"
+            finish(fresh)
+            check(v.catalogInfo.stringValue.contains("Публичный") && v.providerIntro.stringValue.contains("Vercel"))
+            click(v.discover)
+            var offline = expect("discover")
+            offline["available"] = ["google/gemini-2.5-flash"]
+            offline["catalogueSource"] = "cache"
+            offline["catalogueDate"] = "2026-01-02"
+            finish(offline)
+            check(v.catalogInfo.stringValue.contains("2026-01-02"))
+            choose(v.provider, selectedProvider)
             if app.busyNow { expect("discover"); finish(["status":"blocked"]) }
             reachable(v.region,line:#line)
             reachable(v.secret,line:#line)
@@ -1108,7 +1147,7 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
                     check(Set(reply.keys) == Set(["action","provider","region","workspace"]))
                     reply["available"] = models
                     finish(reply)
-                    check(!slot.model.stringValue.isEmpty && slot.workspace.isHidden == (key != "qwen"))
+                    check(!slot.model.stringValue.isEmpty && slot.workspace.isHidden == (key != "qwen" && key != "vercel"))
                     check(settings.apply.isEnabled && settings.apply.alphaValue == 1)
                     ControlFixture.catalogues.append("\(index)/\(key)/\(regions[regionIndex])")
                 }

@@ -313,11 +313,20 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
     func previewEditor() -> Bool {
         guard let i = editing else { return true }
         let slot = host.slots[i]
-        let problem = nameProblem()
+        var problem = nameProblem()
+        if problem == nil && slot.active && slot.isGateway {
+            let only = slot.workspace.stringValue.clean
+            if !only.isEmpty && only.range(of: "^[a-z][a-z0-9-]{0,62}$", options: .regularExpression) == nil {
+                problem = "Укажите один ID исполнителя Vercel или оставьте поле пустым."
+            }
+        }
         if let problem {
             subtitle.stringValue = problem
         } else if slot.active {
-            let source = slot.alias.stringValue.clean.isEmpty ? "Автоимя" : "Имя в чате"
+            let saved = host.data.rows("slots")
+            let previous = saved.indices.contains(i) ? saved[i].s("alias") : ""
+            let source = !previous.isEmpty && previous != slot.draftName ? "\(previous) → \(slot.draftName)" :
+                (slot.alias.stringValue.clean.isEmpty ? "Автоимя" : "Имя в чате")
             subtitle.stringValue = "\(source)   ·   «\(slot.draftName), проверь расчёт»"
         } else {
             subtitle.stringValue = "После сохранения участник перестанет получать задания."
@@ -396,6 +405,10 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
                 ? provider + " " + model.dropFirst(provider.count + 1).capitalized : row.s("model")
             models[i].stringValue = primary ? "Модель профиля" : cli ? provider : display
             routes[i].stringValue = primary ? profileName : cli ? "CLI" : "API · " + row.s("region")
+            if row.s("provider") == "vercel" {
+                let only = row.s("gatewayOnly")
+                routes[i].stringValue = only.isEmpty ? "Vercel · авто" : "Vercel · только " + only
+            }
             let extra = row.strings("nicknames")
             let fallback = ["deepseek": "Дип   Deep   Дипсик", "kimi": "Кими", "qwen": "Квен", "glm": "ГЛМ"]
             aliases[i].stringValue =

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import AppKit
 
-// Discovery can request only the enrolled provider and its selected region.
+// Discovery can request only the selected preset and its selected region.
 // No URL, model, key, conversation or paid turn is included.
 struct CatalogEndpoint: Equatable {
     let provider: String
@@ -60,10 +60,11 @@ final class Slot: Surface, NSComboBoxDelegate {
         return providers.indices.contains(i) ? providers[i] : [:]
     }
     var isCLI: Bool { transport.indexOfSelectedItem == 1 }
+    var isGateway: Bool { selected.s("id") == "vercel" }
     var active: Bool { (!separateNames && position == 0) || enabled.state == .on }
     var endpoint: CatalogEndpoint {
         CatalogEndpoint(provider: selected.s("id"), region: region.titleOfSelectedItem ?? "",
-                        workspace: workspace.isHidden ? "" : workspace.stringValue.clean)
+                        workspace: isGateway || workspace.isHidden ? "" : workspace.stringValue.clean)
     }
     private var chosenModel = false
     private var discoveredAt: CatalogEndpoint?
@@ -118,11 +119,14 @@ final class Slot: Surface, NSComboBoxDelegate {
         let providerID = selected.s("id")
         var base = ["deepseek": "DIP", "kimi": "KIM", "qwen": "QW", "gemini": "GEM"][providerID]
             ?? selected.s("label")
-        if providerID == "openrouter" {
+        if providerID == "openrouter" || isGateway {
             let family = model.stringValue.lowercased().split(separator: "/").last.map(String.init) ?? ""
-            let names = ["deepseek": "DIP-OR", "kimi": "KIM-OR", "qwen": "QW-OR", "glm": "GLM-OR",
-                         "gemini": "GEM-OR", "mistral": "Mistral-OR", "claude": "Claude-OR"]
-            if let key = family.split(separator: "-").first, let name = names[String(key)] { base = name }
+            let names = ["deepseek": "DIP", "kimi": "KIM", "qwen": "QW", "glm": "GLM",
+                         "gemini": "GEM", "mistral": "Mistral", "claude": "Claude"]
+            if isGateway { base = "Vercel" }
+            if let key = family.split(separator: "-").first, let name = names[String(key)] {
+                base = name + (isGateway ? "-V" : "-OR")
+            }
         }
         return base
     }
@@ -174,7 +178,7 @@ final class Slot: Surface, NSComboBoxDelegate {
             if !slot.isEmpty {
                 transport.selectItem(at: slot.s("transport") == "cli" && transport.numberOfItems > 1 ? 1 : 0)
                 region.options(selected.strings("regions"), value: slot.s("region"))
-                workspace.stringValue = slot.s("workspace")
+                workspace.stringValue = slot.s(isGateway ? "gatewayOnly" : "workspace")
                 model.stringValue = slot.s("model")
                 if separateNames {
                     // A legacy name, even if it matches today's suggestion, is
@@ -199,7 +203,7 @@ final class Slot: Surface, NSComboBoxDelegate {
     func pickProvider() {
         if selected.isEmpty { return }
         let spec = selected
-        if !separateNames { alias.stringValue = spec.s("id") == "deepseek" ? "DIP" : spec.s("label") }
+        if !separateNames { alias.stringValue = isGateway ? "Vercel" : spec.s("id") == "deepseek" ? "DIP" : spec.s("label") }
         transport.options(spec.b("cli") ? ["API", "CLI"] : ["API"], value: "API")
         region.options(spec.strings("regions"))
         workspace.stringValue = ""
@@ -214,13 +218,16 @@ final class Slot: Surface, NSComboBoxDelegate {
         previewName()
     }
     func controlTextDidChange(_ notification: Notification) {
-        if notification.object as? NSTextField === workspace { workspaceChanged = true }
+        if notification.object as? NSTextField === workspace {
+            workspaceChanged = !isGateway
+            if isGateway { nameEdited?() }
+        }
         else { previewName() }
     }
     func controlTextDidEndEditing(_ notification: Notification) {
         guard notification.object as? NSTextField === workspace else { return }
         defer { workspaceChanged = false }
-        if workspaceChanged, endpoint != discoveredAt { endpointChanged() }
+        if workspaceChanged, !isGateway, endpoint != discoveredAt { endpointChanged() }
     }
     @objc func endpointChanged() {
         update()
@@ -253,13 +260,19 @@ final class Slot: Surface, NSComboBoxDelegate {
         thinking.options(reason ? [key == "kimi" ? "Низкое" : "Выкл.", "Высокое", "Максимум"] :
             binary ? ["Выкл.", "Вкл."] : ["От модели"])
         thinking.isEnabled = thinking.isEnabled && (reason || binary)
-        workspace.isHidden = key != "qwen" || isCLI
+        workspace.isHidden = (key != "qwen" && !isGateway) || isCLI
+        workspace.placeholderString = isGateway ? "Только исполнитель · ID" : "ID пространства Qwen, если нужен"
+        workspace.setAccessibilityLabel(isGateway ? "Один исполнитель Vercel, необязательно" : "ID пространства Qwen")
+        workspace.toolTip = isGateway ?
+            "ID из каталога Vercel. Если оставить пустым, исполнителя выбирает Gateway." : nil
         hint.textColor = .secondaryLabelColor
         if !active { hint.stringValue = "Дополнительный участник отключён." }
         else if isCLI {
             hint.stringValue = selected.b("cliReady") ? "Одноразовый CLI с отдельным входом. Без доступа к проекту." :
                 "CLI недоступен. Нужны проверенная установка и отдельный вход через WBP."
             if !selected.b("cliReady") { hint.textColor = .systemOrange }
+        } else if isGateway && selected.b("key") {
+            hint.stringValue = "Задайте ID исполнителя или оставьте выбор Vercel. Списание зависит от настроек Gateway."
         } else if selected.b("key") {
             hint.stringValue = discoveredAt == endpoint ?
                 "Каталог загружен. Доступ к модели подтвердит ответ." :
@@ -281,8 +294,9 @@ final class Slot: Surface, NSComboBoxDelegate {
         }
         var result: Packet = ["provider": selected.s("id"), "alias": names.first ?? "",
                 "transport": isCLI ? "cli" : "api", "model": isCLI ? "" : model.stringValue.clean,
-                "region": isCLI ? "" : region.titleOfSelectedItem ?? "", "workspace": workspace.isHidden ? "" : workspace.stringValue.clean,
+                "region": isCLI ? "" : region.titleOfSelectedItem ?? "", "workspace": endpoint.workspace,
                 "thinking": isCLI ? "" : effort]
+        if isGateway && !workspace.stringValue.clean.isEmpty { result["gatewayOnly"] = workspace.stringValue.clean }
         if names.count > 1 { result["nicknames"] = Array(names.dropFirst()) }
         if separateNames && alias.stringValue.clean.isEmpty { result["automaticName"] = true }
         return result
@@ -506,7 +520,7 @@ final class Settings: Surface, NSTextFieldDelegate {
         for v in [provider, workspace, list, chosen] as [NSControl] { v.isEnabled = ready }
         for v in [secret, saveKey, apply, restore, loginName] as [NSControl] { v.isEnabled = editable }
         region.isEnabled = ready && region.numberOfItems > 1
-        discover.isEnabled = ready && spec.b("key")
+        discover.isEnabled = ready && (spec.b("key") || spec.s("id") == "vercel")
         keyStatus.stringValue = spec.b("key") ? "Есть локальный ключ" : "Ключ не добавлен"
         keyStatus.textColor = spec.b("key") ? accent : .secondaryLabelColor
         saveKey.emphasize(spec.b("key") ? "Заменить ключ" : "Сохранить ключ")
@@ -531,6 +545,9 @@ final class Settings: Surface, NSTextFieldDelegate {
     @objc func chooseModel() { chosenModel = true }
     private func configureProvider() {
         secret.stringValue = ""
+        providerIntro.stringValue = spec.s("id") == "vercel" ?
+            "Один ключ для участников Vercel. Маршрут и списание зависят от настроек Gateway. Прямые ключи хранятся отдельно." :
+            "Ключ хранится в локальном хранилище WBP. Он не передаётся в чат, браузер или другим провайдерам."
         workspace.stringValue = ""
         workspace.isHidden = spec.s("id") != "qwen"
         region.options(spec.strings("regions"))
@@ -562,13 +579,16 @@ final class Settings: Surface, NSTextFieldDelegate {
             window?.makeFirstResponder(list)
             return
         }
-        let alias = target.selected.s("id") == spec.s("id") ? target.alias.stringValue : ""
+        // Reassigning a model must not silently erase the user's chat name.
+        // Validate reserved names against the new provider before saving.
+        let alias = target.active ? target.alias.stringValue : ""
+        let only = target.isGateway && spec.s("id") == "vercel" ? target.workspace.stringValue : ""
         target.provider.selectItem(at: provider.indexOfSelectedItem)
         target.enabled.state = .on
         target.pickProvider()
         if !alias.isEmpty { target.alias.stringValue = alias }
         target.region.selectItem(at: max(0, region.indexOfSelectedItem))
-        target.workspace.stringValue = workspace.stringValue
+        target.workspace.stringValue = target.isGateway ? only : workspace.stringValue
         target.setModels(list.objectValues.compactMap { $0 as? String }, discovered: catalogFor == target.endpoint,
                          choice: list.stringValue.clean)
         show(0)
@@ -581,10 +601,10 @@ final class Settings: Surface, NSTextFieldDelegate {
         let requested: CatalogEndpoint
         if let slot {
             let target = slots[slot]
-            guard target.active, !target.isCLI, target.selected.b("key") else { return }
+            guard target.active, !target.isCLI, target.selected.b("key") || target.isGateway else { return }
             requested = target.endpoint
         } else {
-            guard spec.b("key") else { return }
+            guard spec.b("key") || spec.s("id") == "vercel" else { return }
             requested = endpoint
             lastProbe = requested
         }
@@ -607,7 +627,13 @@ final class Settings: Surface, NSTextFieldDelegate {
         } else {
             list.displayModels(names, keeping: list.manualValue(chosen: chosenModel))
             catalogFor = current
-            catalogInfo.stringValue = "Список получен от \(spec.s("label")). Доступ к модели проверяется первым ответом."
+            if reply.s("catalogueSource") == "cache" {
+                catalogInfo.stringValue = "Сохранённый список от \(reply.s("catalogueDate")). Доступ не проверен."
+            } else if current.provider == "vercel" {
+                catalogInfo.stringValue = "Публичный каталог Vercel. Ключ и доступ к модели не проверялись."
+            } else {
+                catalogInfo.stringValue = "Список получен от \(spec.s("label")). Доступ к модели проверяется первым ответом."
+            }
         }
     }
     func storeKey() {
