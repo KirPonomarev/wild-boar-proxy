@@ -307,6 +307,7 @@ struct StartChecks {
             panel.receiveMetrics(read(packet), for: packet)
             require(panel.waiting.isEmpty && panel.preferences.isEnabled && panel.start.isEnabled)
         }
+        require(chart.plot.emptyText == "Загрузка статистики…")
         poll()
         require(chart.plot.total == 0 && chart.plot.active == 1 && chart.activity.stringValue.contains("В работе"))
         for index in 0..<4 {
@@ -785,6 +786,7 @@ struct StartChecks {
             require(graph.periods.sendAction(graph.periods.action!, to: graph.periods.target))
             view.receiveMetrics(["status": "ok", "metrics": graphData(i)], for: old)
             require(graph.plot.samples.isEmpty, "old period painted a new graph")
+            require(graph.plot.emptyText == "Загрузка статистики…")
             let request = view.metricRequest!
             require(request.s("action") == "metrics" && request.n("hours") == [6, 12, 24, 48][i])
             view.receiveMetrics(["status": "ok", "metrics": graphData(i)], for: request)
@@ -794,6 +796,8 @@ struct StartChecks {
         checkGraph(view)
         click(graph.expand)
         require(view.full && view.start.isHidden && !graph.isHidden)
+        require(view.toggle.title == "К пульту")
+        require(view.toggle.intrinsicContentSize.width <= view.toggle.bounds.width)
         click(view.toggle)
         click(view.toggle)
         require(view.compact && graph.isHidden)

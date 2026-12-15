@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.6**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.7**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.6 · Graphite Compact for macOS.** Use this candidate only
+**0.9.7 · Graphite Compact for macOS.** Use this candidate only
 with the already approved separate desktop login on this Mac. The official
 client supplies its interface, model selector, reasoning controls, project
 tools, conversations and account limits. WBP owns the launcher, connection
@@ -160,7 +160,9 @@ uses successful responses only. Cancellations and calls in progress stay
 separate. Profile models in **Только Codex** bypass WBP. The chart cannot
 measure them. Launch readiness and recent API results are independent.
 
-Visible charts refresh from local memory about once a second. Choose 6, 12,
+Visible charts refresh from local memory about once a second. If WBP opens
+behind another window, bring it forward to load the first sample. Click
+**К пульту** to leave the expanded graph. Choose 6, 12,
 24 or 48 hours for 2, 5, 10 or 15 minute columns. Hover to inspect a local
 time range. Green shows mean latency, red marks failures and amber indicates
 a pending request. Empty intervals stay blank. A disconnected chart dates
@@ -612,6 +614,10 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+To roll back 0.9.7, save work, close the dedicated client and settings,
+then quit WBP and restore the saved 0.9.6 application bundle. Both versions
+use the same chart history.
 
 To roll back 0.9.6, save your work, close the dedicated client and settings,
 then quit WBP. Restore the previous WBP app bundle only. Earlier versions

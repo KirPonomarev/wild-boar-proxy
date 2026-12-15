@@ -87,8 +87,8 @@ final class Monitor: Surface {
     func applyMetrics(_ data: Packet) {
         if plot.applyMetrics(data) { updateMetrics() }
     }
-    func clearMetrics() {
-        plot.clearMetrics()
+    func clearMetrics(loading: Bool = false) {
+        plot.clearMetrics(loading: loading)
         updateMetrics()
     }
     private func updateMetrics() {

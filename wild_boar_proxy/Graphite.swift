@@ -288,7 +288,9 @@ final class Spectrum: Surface {
     static let success = Graphite.color(0x61c8a9), working = Graphite.color(0xe6ae55), failure = Graphite.color(0xff876c)
     var options = GraphOptions() {
         didSet {
-            if options.period != oldValue.period { clearMetrics() }
+            if options.period != oldValue.period {
+                clearMetrics(loading: loading || !samples.isEmpty || directCodex)
+            }
             else if options != oldValue { describeSelection(); needsDisplay = true }
         }
     }
@@ -297,6 +299,8 @@ final class Spectrum: Surface {
     private(set) var statusText = ""
     private var asOf = 0
     private var memoryOnly = false
+    // A window can be fully covered at launch, before its first visible poll.
+    private var loading = true
     var successes: Int { samples.reduce(0) { $0 + $1.successes } }
     var errors: Int { samples.reduce(0) { $0 + $1.errors } }
     var cancelled: Int { samples.reduce(0) { $0 + $1.cancelled } }
@@ -314,6 +318,7 @@ final class Spectrum: Surface {
     }
     var emptyText: String {
         if directCodex { return "Запросы этой модели идут напрямую через Codex" }
+        if loading { return "Загрузка статистики…" }
         if samples.isEmpty { return stale ? "Нет связи с контроллером" : "Статистика API недоступна" }
         if total > 0 || active > 0 { return "" }
         return cancelled == 0 ? "За этот период запросов к API не было" : "Все запросы отменены · \(cancelled)"
@@ -361,7 +366,8 @@ final class Spectrum: Surface {
         return text
     }
 
-    func clearMetrics() {
+    func clearMetrics(loading: Bool = true) {
+        self.loading = loading
         samples = []
         active = 0
         asOf = 0
@@ -410,8 +416,9 @@ final class Spectrum: Surface {
             status = ""
         }
         if memoryOnly { status += (status.isEmpty ? "" : " · ") + "Только в памяти" }
-        let changed = next != samples || offline != stale || direct != directCodex || (pending > 0) != (active > 0)
+        let changed = loading || next != samples || offline != stale || direct != directCodex || (pending > 0) != (active > 0)
         guard changed || status != statusText else { return false }
+        loading = false
         let previous = samples.last
         let anchor = selected.map { samples[$0].start }
         samples = next

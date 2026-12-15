@@ -540,7 +540,7 @@ final class BoarPanel: Surface {
     func toggleFull() {
         guard !compact else { return }
         full.toggle()
-        toggle.title = full ? "Вернуться к пульту" : "Свернуть график"
+        toggle.title = full ? "К пульту" : "Свернуть график"
         toggle.setAccessibilityLabel(toggle.title)
         needsLayout = true
     }
@@ -604,7 +604,7 @@ final class BoarPanel: Surface {
         }
         send(["action": action, "mode": selectedMode, "roles": values, "revision": snapshot.s("revision")])
     }
-    private func reset(keepHistory: Bool = false) {
+    private func reset(keepHistory: Bool = false, loadingGraph: Bool = false) {
         window?.makeFirstResponder(nil)
         for row in rows {
             row.instruction.stringValue = ""
@@ -615,7 +615,7 @@ final class BoarPanel: Surface {
         if keepHistory {
             monitor.applyMetrics(["hours": monitor.plot.options.hours, "stale": true])
         } else {
-            monitor.clearMetrics()
+            monitor.clearMetrics(loading: loadingGraph)
         }
         snapshot = [:]
         valid = false
@@ -715,7 +715,7 @@ final class BoarPanel: Surface {
                 || !NSArray(array: snapshot.rows("actors")).isEqual(to: actors)
                 || !NSArray(array: snapshot.rows("roles")).isEqual(to: roles))))
         if changed || rows.isEmpty {
-            reset()
+            reset(loadingGraph: !restricted)
             for (i, actor) in actors.enumerated() {
                 let row = RoleRow(actor, roles, i)
                 row.changed = { [weak self] in
