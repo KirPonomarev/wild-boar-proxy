@@ -30,6 +30,7 @@ from .custom_agent_bindings import (
     FORBIDDEN_STALE_ROUTE_IDS,
     agent_bindings_state_path,
     utc_now,
+    validate_agent_bindings,
 )
 
 ACTOR_REGISTRY_SCHEMA_VERSION = 2
@@ -137,17 +138,19 @@ ALLOWED_ROLE_ASSIGNMENT_FIELDS = {
     "scope",
     "expires_at",
 }
-ALLOWED_DOCUMENT_FIELDS = {
+LEGACY_DOCUMENT_FIELDS = {
     "schema_version",
     "packet_kind",
     "updated_at_utc",
+    "agent_bindings",
+    "raw_backend_details_exposed",
+    "secret_value_exposed",
+}
+ALLOWED_DOCUMENT_FIELDS = LEGACY_DOCUMENT_FIELDS | {
     "registry_revision",
     "actors",
     "slot_bindings",
     "role_assignments",
-    "agent_bindings",
-    "raw_backend_details_exposed",
-    "secret_value_exposed",
 }
 
 
@@ -243,7 +246,7 @@ def build_actor_registry_document(
         if not agent_id:
             continue
         lane = _safe_text(raw.get("lane"), max_length=32)
-        role = _safe_text(raw.get("role"), max_length=64)
+        role = _safe_text(raw.get("role", "coding_agent"), max_length=64)
         aliases = _safe_list(raw.get("aliases"))
         enabled = raw.get("enabled") is not False
         allowed_actions = _safe_list(raw.get("allowed_actions"), max_length=64)
@@ -298,7 +301,7 @@ def build_actor_registry_document(
             "assignment_id": f"assignment-{slot_id}",
             "assignment_revision": 1,
             "slot_id": slot_id,
-            "role_label": role or "coding_agent",
+            "role_label": role,
             "role_instruction": "",
             "assignment_context_policy": CONTEXT_POLICY_FRESH,
             "scope": "slot",
@@ -307,7 +310,7 @@ def build_actor_registry_document(
         legacy_projection.append({
             "agent_id": agent_id,
             "display_name": display_name,
-            "role": role or "coding_agent",
+            "role": role,
             "aliases": aliases,
             "lane": lane,
             "enabled": enabled,
@@ -352,7 +355,8 @@ def project_legacy_agent_bindings(document: Mapping[str, Any]) -> list[dict[str,
         binding: dict[str, Any] = {
             "agent_id": actor_id,
             "display_name": str(actor.get("display_name") or ""),
-            "role": role_by_slot.get(slot_id) or str(actor.get("capability_profile_id") or ""),
+            # A v1 assignment can intentionally have no role.
+            "role": role_by_slot.get(slot_id, str(actor.get("capability_profile_id") or "")),
             "aliases": _safe_list(raw.get("aliases")),
             "lane": lane,
             "enabled": raw.get("enabled") is True,
@@ -372,9 +376,9 @@ def validate_actor_registry_document(document: object) -> dict[str, Any]:
     if not _is_mapping(document):
         return {"valid": False, "reasons": ["document_not_object"]}
     doc = dict(document)
-    if doc.get("schema_version") != ACTOR_REGISTRY_SCHEMA_VERSION:
+    if type(doc.get("schema_version")) is not int or doc["schema_version"] != ACTOR_REGISTRY_SCHEMA_VERSION:
         reasons.append("schema_version_not_2")
-    if doc.get("packet_kind") not in ACCEPTED_STATE_PACKET_KINDS:
+    if not isinstance(doc.get("packet_kind"), str) or doc["packet_kind"] not in ACCEPTED_STATE_PACKET_KINDS:
         reasons.append("packet_kind_wrong")
     unknown_fields = sorted(set(doc) - ALLOWED_DOCUMENT_FIELDS)
     if unknown_fields:
@@ -522,15 +526,38 @@ def validate_actor_registry_document(document: object) -> dict[str, Any]:
     return {"valid": not reasons, "reasons": reasons}
 
 
-def _migration_step_v1_to_v2(route_records: list[dict[str, Any]] | None = None):
-    def migrate(payload: dict[str, Any]) -> dict[str, Any]:
-        raw_bindings = payload.get("agent_bindings")
-        return build_actor_registry_document(raw_bindings, route_records=route_records)
-    return state_migration.MigrationStep(
-        from_version=1,
-        to_version=ACTOR_REGISTRY_SCHEMA_VERSION,
-        migrate=migrate,
-    )
+def _unique_registry_fields(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    # A backup contains the original bytes, including any shadowed JSON values.
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError("Duplicate registry field.")
+    return result
+
+
+def _validated_v1_bindings(
+    document: dict[str, Any],
+    route_records: list[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Validate before publishing v1 data, projecting away fields or backing up."""
+    if set(document) - LEGACY_DOCUMENT_FIELDS:
+        return [], ["legacy_document_unknown_fields"]
+    if (
+        document.get("packet_kind", "codex_custom_agent_bindings_state") != "codex_custom_agent_bindings_state"
+        or not isinstance(document.get("updated_at_utc", ""), str)
+        or document.get("secret_value_exposed", False) is not False
+        or document.get("raw_backend_details_exposed", False) is not False
+    ):
+        return [], ["legacy_document_metadata_invalid"]
+    checked = validate_agent_bindings(document.get("agent_bindings"), route_records=route_records)
+    # The offline list/migrate CLI has no route catalogue. Keep static stale
+    # route checks there and enforce a supplied catalogue even when it is empty.
+    reasons = []
+    for reason in checked["blocking_reasons"]:
+        code = reason.partition(":")[0]  # Never echo an untrusted alias in an error.
+        if route_records is None and code.endswith("_route_registry_unavailable"):
+            continue
+        reasons.append(code)
+    return ([] if reasons else checked["agent_bindings"]), reasons
 
 
 def _migration_backup_dir(managed_dir: Path) -> Path:
@@ -589,12 +616,14 @@ def read_actor_registry_packet(path: Path) -> dict[str, Any]:
             },
         )
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
+        document = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_registry_fields)
     except (OSError, ValueError):
         return _invalid_packet("state_file_unreadable_or_invalid_json")
     if not isinstance(document, dict):
         return _invalid_packet("state_document_not_object")
     version = document.get("schema_version")
+    if type(version) is not int:
+        return _invalid_packet("schema_version_unsupported")
     if version == ACTOR_REGISTRY_SCHEMA_VERSION:
         validation = validate_actor_registry_document(document)
         if not validation["valid"]:
@@ -624,6 +653,9 @@ def read_actor_registry_packet(path: Path) -> dict[str, Any]:
             },
         )
     if version == 1:
+        bindings, reasons = _validated_v1_bindings(document)
+        if reasons:
+            return _invalid_packet(";".join(reasons))
         return _packet(
             status="migration_pending",
             machine_error_code="ACTOR_REGISTRY_MIGRATION_PENDING",
@@ -640,7 +672,7 @@ def read_actor_registry_packet(path: Path) -> dict[str, Any]:
                 "actors": [],
                 "slot_bindings": [],
                 "role_assignments": [],
-                "agent_bindings": document.get("agent_bindings", []),
+                "agent_bindings": bindings,
                 "migration_status": "v1_pending",
                 "secret_value_exposed": False,
             },
@@ -676,12 +708,15 @@ def run_actor_registry_migrate(
             },
         )
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
+        source = path.read_bytes()
+        document = json.loads(source.decode("utf-8"), object_pairs_hook=_unique_registry_fields)
     except (OSError, ValueError):
         return _invalid_packet("state_file_unreadable_or_invalid_json")
     if not isinstance(document, dict):
         return _invalid_packet("state_document_not_object")
     from_version = document.get("schema_version")
+    if type(from_version) is not int:
+        return _invalid_packet("schema_version_unsupported")
     if from_version == ACTOR_REGISTRY_SCHEMA_VERSION:
         validation = validate_actor_registry_document(document)
         return _packet(
@@ -708,15 +743,12 @@ def run_actor_registry_migrate(
         )
     if from_version != 1:
         return _invalid_packet("schema_version_unsupported")
-    # Preview the migrated document for dry-run and validation before any write.
-    raw_bindings = document.get("agent_bindings")
-    migrated_document = build_actor_registry_document(raw_bindings, route_records=route_records)
-    validation = validate_actor_registry_document(migrated_document)
-    if not validation["valid"]:
+
+    def validation_failure(reasons: list[str]) -> dict[str, Any]:
         return _packet(
             status="blocked",
             machine_error_code="ACTOR_REGISTRY_MIGRATION_VALIDATION_FAILED",
-            human_message="Migrated registry document failed canonical validation.",
+            human_message="Actor registry migration failed validation.",
             changed_files=[],
             next_action="repair_agent_bindings_first",
             liveness="down",
@@ -730,9 +762,20 @@ def run_actor_registry_migrate(
                 "to_schema_version": ACTOR_REGISTRY_SCHEMA_VERSION,
                 "backup_path": None,
                 "rollback_available": False,
-                "invalid_reasons": validation["reasons"],
+                "invalid_reasons": reasons,
             },
         )
+
+    # Preview the migrated document for dry-run and validation before any write.
+    bindings, reasons = _validated_v1_bindings(document, route_records)
+    if reasons:
+        return validation_failure(reasons)
+    migrated_document = build_actor_registry_document(bindings, route_records=route_records)
+    reasons = validate_actor_registry_document(migrated_document)["reasons"]
+    if migrated_document["agent_bindings"] != bindings:
+        reasons.append("legacy_bindings_changed")
+    if reasons:
+        return validation_failure(reasons)
     if dry_run:
         return _packet(
             status="ok",
@@ -757,21 +800,50 @@ def run_actor_registry_migrate(
                 "migrated_actor_count": len(migrated_document.get("actors", [])),
             },
         )
+
+    source_changed = False
+
+    def migrate(payload: dict[str, Any]) -> dict[str, Any]:
+        # The transaction rereads the source. Never migrate a different file
+        # or build a second, unchecked projection after validation.
+        nonlocal source_changed
+        if payload != document or path.read_bytes() != source:
+            source_changed = True
+            raise ValueError("Registry changed during migration.")
+        return migrated_document
+
+    backup_dir = _migration_backup_dir(path.parent)
+    backup = backup_dir / f"{path.name}.v1-to-v2.backup"
+    previous_backup = None
     try:
+        if backup.is_file():
+            previous_backup = backup.stat()
         result = state_migration.migrate_json_file(
             path,
             target_schema_version=ACTOR_REGISTRY_SCHEMA_VERSION,
-            migrations=(_migration_step_v1_to_v2(route_records),),
+            migrations=(state_migration.MigrationStep(1, ACTOR_REGISTRY_SCHEMA_VERSION, migrate),),
             # The atomic state writer creates its parent only on apply.
-            backup_dir=_migration_backup_dir(path.parent),
+            backup_dir=backup_dir,
         )
-    except state_migration.StateMigrationError as exc:
+        if not result.committed:  # Source switched to v2 before the step ran.
+            return validation_failure(["registry_changed_during_migration"])
+    except (state_migration.StateMigrationError, state_store.StateStoreError, OSError) as exc:
+        if source_changed:
+            return validation_failure(["registry_changed_during_migration"])
+        # A failed switch can leave a newly written backup. Do not promise
+        # rollback from an older backup or expose an exception containing paths.
+        backup_path = None
+        try:
+            if not backup.is_symlink() and backup.stat() != previous_backup and backup.read_bytes() == source:
+                backup_path = str(backup)
+        except OSError:
+            pass
         return _packet(
             status="blocked",
-            machine_error_code=exc.machine_error_code,
-            human_message=f"Actor registry migration failed: {exc.message}",
-            changed_files=[],
-            next_action="restore_backup_or_repair",
+            machine_error_code=getattr(exc, "machine_error_code", state_migration.STATE_MIGRATION_FAILED),
+            human_message="Actor registry migration failed. Recheck the state file.",
+            changed_files=[backup_path] if backup_path else [],
+            next_action="restore_backup_or_repair" if backup_path else "repair_agent_bindings_first",
             liveness="down",
             extra={
                 "schema_version": ACTOR_REGISTRY_SCHEMA_VERSION,
@@ -781,14 +853,14 @@ def run_actor_registry_migrate(
                 "dry_run": False,
                 "from_schema_version": 1,
                 "to_schema_version": ACTOR_REGISTRY_SCHEMA_VERSION,
-                "backup_path": None,
-                "rollback_available": True,
+                "backup_path": backup_path,
+                "rollback_available": bool(backup_path),
             },
         )
     return _packet(
         status="ok",
-        machine_error_code="ACTOR_REGISTRY_MIGRATED" if result.committed else "ACTOR_REGISTRY_ALREADY_CURRENT",
-        human_message="Actor registry migrated v1 -> v2 with backup." if result.committed else "Actor registry is already current.",
+        machine_error_code="ACTOR_REGISTRY_MIGRATED",
+        human_message="Actor registry migrated v1 -> v2 with backup.",
         changed_files=list(result.changed_files),
         next_action="none",
         liveness="healthy",
@@ -803,12 +875,8 @@ def run_actor_registry_migrate(
             "from_schema_version": result.from_schema_version,
             "to_schema_version": result.to_schema_version,
             "backup_path": result.backup_path,
-            "rollback_available": result.committed,
-            "rollback_instruction": (
-                "restore the backup file to the registry path to roll back"
-                if result.committed
-                else None
-            ),
+            "rollback_available": True,
+            "rollback_instruction": "restore the backup file to the registry path to roll back",
         },
     )
 

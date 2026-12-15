@@ -8403,7 +8403,7 @@ class WebDesignLiveServerTests(unittest.TestCase):
     def test_functional_app_integration_proof_wires_first_screen_lanes_and_three_modes(
         self,
     ) -> None:
-        payloads = live_payloads()
+        payloads = session_route_payloads()
         payloads[("status", "--json")] = status_packet(
             claim_gate={"status": "ok"},
             pool_summary={
@@ -8446,7 +8446,7 @@ class WebDesignLiveServerTests(unittest.TestCase):
                 "observed_routes_count": 1,
                 "available_secret_refs": ["DEEPSEEK_API_KEY"],
                 "observed_routes": {
-                    "wbp-deepseek-v3": {
+                    "wbp-deepseek-chat": {
                         "availability_state": "verified",
                         "last_check": "2026-05-25T00:00:00Z",
                         "last_verified_at": "2026-05-25T00:00:00Z",
@@ -8482,7 +8482,7 @@ class WebDesignLiveServerTests(unittest.TestCase):
                 "runtime_claim_blocked": True,
                 "models": [
                     {
-                        "route_id": "wbp-deepseek-v3",
+                        "route_id": "wbp-deepseek-chat",
                         "display_name": "DeepSeek V3",
                         "provider": "deepseek",
                         "base_url": "https://api.deepseek.com/v1",
@@ -8509,7 +8509,7 @@ class WebDesignLiveServerTests(unittest.TestCase):
                 "routes": [
                     {
                         "schema_version": 1,
-                        "route_id": "wbp-deepseek-v3",
+                        "route_id": "wbp-deepseek-chat",
                         "display_name": "DeepSeek V3",
                         "provider": "deepseek",
                         "base_url": "https://api.deepseek.com/v1",
@@ -8567,7 +8567,7 @@ class WebDesignLiveServerTests(unittest.TestCase):
                         f"{base}/api/codex/custom/execution-mode-dry-run",
                         {
                             "execution_mode": "api_only",
-                            "api_model_id": "wbp-deepseek-v3",
+                            "api_model_id": "wbp-deepseek-chat",
                             "api_reasoning_option_id": "catalog_default",
                         },
                     )
@@ -8578,7 +8578,7 @@ class WebDesignLiveServerTests(unittest.TestCase):
                         {
                             "execution_mode": "chatgpt_plus_api",
                             "chatgpt_model_id": "gpt-5.5",
-                            "api_model_id": "wbp-deepseek-v3",
+                            "api_model_id": "wbp-deepseek-chat",
                             "api_reasoning_option_id": "catalog_default",
                         },
                     )
@@ -8588,7 +8588,7 @@ class WebDesignLiveServerTests(unittest.TestCase):
                         f"{base}/api/codex/custom/quick-start/config-admission",
                         {
                             "execution_mode": "api_only",
-                            "api_model_id": "wbp-deepseek-v3",
+                            "api_model_id": "wbp-deepseek-chat",
                             "api_reasoning_option_id": "catalog_default",
                         },
                     )
@@ -8598,7 +8598,7 @@ class WebDesignLiveServerTests(unittest.TestCase):
                         f"{base}/api/codex/custom/api-only-executor-truth",
                         {
                             "execution_mode": "api_only",
-                            "api_model_id": "wbp-deepseek-v3",
+                            "api_model_id": "wbp-deepseek-chat",
                             "api_reasoning_option_id": "catalog_default",
                         },
                     )
@@ -8608,7 +8608,7 @@ class WebDesignLiveServerTests(unittest.TestCase):
                         f"{base}/api/codex/custom/api-only-deepseek/live-format",
                         {
                             "execution_mode": "api_only",
-                            "api_model_id": "wbp-deepseek-v3",
+                            "api_model_id": "wbp-deepseek-chat",
                         },
                     )
                 )
@@ -8663,7 +8663,7 @@ class WebDesignLiveServerTests(unittest.TestCase):
                             f"{authorized_base}/api/codex/custom/sessions",
                             {
                                 "primary_model_id": "gpt-5.5",
-                                "coding_agent_model_id": "wbp-deepseek-v3",
+                                "coding_agent_model_id": "wbp-deepseek-chat",
                             },
                         )
                     )
@@ -8714,7 +8714,7 @@ class WebDesignLiveServerTests(unittest.TestCase):
         self.assertEqual(api_connections["status"], "ok")
         self.assertEqual(api_connections["source"], "api_connections_readonly")
         self.assertTrue(api_connections["primary_truth_ok"])
-        self.assertEqual(api_connections["routes"][0]["route_id"], "wbp-deepseek-v3")
+        self.assertEqual(api_connections["routes"][0]["route_id"], "wbp-deepseek-chat")
         self.assertEqual(api_connections["routes"][0]["provider"], "deepseek")
         self.assertEqual(api_connections["routes"][0]["secret_ref"], "DEEPSEEK_API_KEY")
         self.assertEqual(api_connections["routes"][0]["secret_status_label"], "available")
@@ -8753,7 +8753,7 @@ class WebDesignLiveServerTests(unittest.TestCase):
 
         self.assertEqual(api_only["status"], "ok")
         self.assertEqual(api_only["primary_model_slot"]["lane"], "api_route_lane")
-        self.assertEqual(api_only["primary_model_slot"]["model_id"], "wbp-deepseek-v3")
+        self.assertEqual(api_only["primary_model_slot"]["model_id"], "wbp-deepseek-chat")
         self.assertFalse(api_only["chatgpt_line_used_as_executor"])
         self.assertFalse(api_only["api_only_calls_chatgpt"])
         self.assertFalse(api_only["live_call_attempted"])
@@ -8764,7 +8764,7 @@ class WebDesignLiveServerTests(unittest.TestCase):
         self.assertEqual(chatgpt_plus_api["coding_agent_model_slot"]["lane"], "api_route_lane")
         self.assertEqual(
             chatgpt_plus_api["coding_agent_model_slot"]["model_id"],
-            "wbp-deepseek-v3",
+            "wbp-deepseek-chat",
         )
         self.assertTrue(chatgpt_plus_api["dual_lane_slots_preserved"])
         self.assertFalse(chatgpt_plus_api["live_call_attempted"])
@@ -8791,7 +8791,7 @@ class WebDesignLiveServerTests(unittest.TestCase):
         )
         self.assertTrue(api_executor_truth["api_primary_slot_proven"])
         self.assertEqual(api_executor_truth["primary_model_slot"]["lane"], "api_route_lane")
-        self.assertEqual(api_executor_truth["selected_api_model"], "wbp-deepseek-v3")
+        self.assertEqual(api_executor_truth["selected_api_model"], "wbp-deepseek-chat")
         self.assertTrue(api_executor_truth["api_line_used_as_executor"])
         self.assertFalse(api_executor_truth["chatgpt_line_used_as_executor"])
         self.assertFalse(api_executor_truth["fallback_used"])
@@ -8810,7 +8810,7 @@ class WebDesignLiveServerTests(unittest.TestCase):
                 "external-models",
                 "live-format-check",
                 "--route",
-                "wbp-deepseek-v3",
+                "wbp-deepseek-chat",
                 "--prompt",
                 "Return exactly this single line, with no quotes and no extra text: API_ONLY_DEEPSEEK_READY",
                 "--expected-text",
@@ -8836,7 +8836,7 @@ class WebDesignLiveServerTests(unittest.TestCase):
         )
         self.assertEqual(
             session_created["session"]["role_slots"]["coding_agent_model_slot"]["model_id"],
-            "wbp-deepseek-v3",
+            "wbp-deepseek-chat",
         )
         self.assertEqual(primary_prompt["status"], "ok")
         self.assertEqual(primary_prompt["current_execution_slot_id"], "primary_model_slot")
@@ -8862,7 +8862,7 @@ class WebDesignLiveServerTests(unittest.TestCase):
                 },
                 {
                     "prompt": "Reply with exactly API_LANE_OK.",
-                    "model_id": "wbp-deepseek-v3",
+                    "model_id": "wbp-deepseek-chat",
                     "slot_id": "coding_agent_model_slot",
                 },
             ],
@@ -14773,12 +14773,19 @@ class ReadyFakeOperatorSurfaceSession(FakeOperatorSurfaceSession):
         return payload
 
 
+def session_route_payloads() -> dict[tuple[str, ...], dict[str, object]]:
+    payloads = live_payloads()
+    payloads[("external-models", "routes", "list", "--json")] = routes_list_packet("wbp-deepseek-chat")
+    payloads[("external-models", "models", "--json")]["data"]["models"][0]["route_id"] = "wbp-deepseek-chat"
+    return payloads
+
+
 class ExternalRouteFakeOperatorSurfaceSession(ReadyFakeOperatorSurfaceSession):
     def status_payload(self) -> dict[str, object]:
         payload = dict(super().status_payload())
         payload["models"] = {
             "ok": True,
-            "model_ids": ["gpt-5.5", "wbp-deepseek-v3"],
+            "model_ids": ["gpt-5.5", "wbp-deepseek-chat"],
             "server_issued": True,
         }
         return payload
@@ -14787,7 +14794,7 @@ class ExternalRouteFakeOperatorSurfaceSession(ReadyFakeOperatorSurfaceSession):
         return {
             "ok": True,
             "captured_at_utc": "2026-05-23T00:00:00Z",
-            "model_ids": ["gpt-5.5", "wbp-deepseek-v3"],
+            "model_ids": ["gpt-5.5", "wbp-deepseek-chat"],
             "server_issued": True,
         }
 
@@ -14833,7 +14840,7 @@ class DualLaneFakeOperatorSurfaceSession(ExternalRouteFakeOperatorSurfaceSession
             "auth_header_recorded": False,
             "secret_value_recorded": False,
         }
-        route_backed = payload.get("model_id") == "wbp-deepseek-v3"
+        route_backed = payload.get("model_id") == "wbp-deepseek-chat"
         return {
             "status": "ok",
             "machine_error_code": "OK",
@@ -29272,7 +29279,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             created_sessions.append(session)
             return session
 
-        payloads = live_payloads()
+        payloads = session_route_payloads()
         payloads[("status", "--json")] = status_packet(
             claim_gate={"status": "blocked_by_policy_drift"},
             pool_summary={"selected_backend_ids": ["acct-active"]},
@@ -29297,7 +29304,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                         f"{base}/api/codex/custom/sessions",
                         {
                             "primary_model_id": "gpt-5.5",
-                            "coding_agent_model_id": "wbp-deepseek-v3",
+                            "coding_agent_model_id": "wbp-deepseek-chat",
                         },
                     )
                 )
@@ -29354,7 +29361,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
         )
         self.assertEqual(
             created["session"]["role_slots"]["coding_agent_model_slot"]["model_id"],
-            "wbp-deepseek-v3",
+            "wbp-deepseek-chat",
         )
         self.assertTrue(created["session"]["selection_dry_run_proven"])
         self.assertFalse(created["session"]["live_selection_proven"])
@@ -31251,7 +31258,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             created_sessions.append(session)
             return session
 
-        payloads = live_payloads()
+        payloads = session_route_payloads()
         payloads[("status", "--json")] = status_packet(
             claim_gate={"status": "ok"},
             pool_summary={"selected_backend_ids": ["acct-active"]},
@@ -31284,7 +31291,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                         f"{base}/api/codex/custom/sessions",
                         {
                             "primary_model_id": "gpt-5.5",
-                            "coding_agent_model_id": "wbp-deepseek-v3",
+                            "coding_agent_model_id": "wbp-deepseek-chat",
                         },
                     )
                 )
@@ -31334,7 +31341,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
         self.assertEqual(api_lane["requested_slot_id"], "coding_agent_model_slot")
         self.assertTrue(api_lane["requested_slot_explicit"])
         self.assertEqual(api_lane["current_execution_path_source"], "session_bound_slot_runtime")
-        self.assertEqual(api_lane["model_id"], "wbp-deepseek-v3")
+        self.assertEqual(api_lane["model_id"], "wbp-deepseek-chat")
         self.assertEqual(api_lane["selected_source_class"], "route_backed")
         self.assertEqual(api_lane["selected_source_provenance"], "route_proven")
         self.assertEqual(api_lane["configured_provider"], "external_route")
@@ -31360,7 +31367,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                 },
                 {
                     "prompt": "Reply with exactly API_LANE_OK.",
-                    "model_id": "wbp-deepseek-v3",
+                    "model_id": "wbp-deepseek-chat",
                     "slot_id": "coding_agent_model_slot",
                 },
             ],
@@ -31542,7 +31549,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             created_sessions.append(session)
             return session
 
-        payloads = live_payloads()
+        payloads = session_route_payloads()
         payloads[("status", "--json")] = status_packet(
             claim_gate={"status": "ok"},
             pool_summary={"selected_backend_ids": ["acct-active"]},
@@ -31554,7 +31561,11 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
         payloads[("accounts", "list", "--json")] = accounts_packet(
             accounts=[account("acct-active", "active", "healthy", auth_ref="/tmp/wbp-auth.json")]
         )
+        root = Path(self._codex_custom_session_tempdir.name)
+        manager = REAL_CODEX_CUSTOM_SESSION_MANAGER(root)
         with tempfile.TemporaryDirectory() as raw_project, mock.patch.object(
+            live_server, "CodexCustomSessionManager", return_value=manager
+        ), mock.patch.object(
             live_server, "OperatorSurfaceSession", side_effect=factory
         ), mock.patch(
             "wild_boar_proxy.api_agent_direct_reply.request_live_result",
@@ -31573,16 +31584,30 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             thread.start()
             base = f"http://127.0.0.1:{server.server_port}"
             try:
+                rejected = json.loads(post_json(
+                    f"{base}/api/codex/custom/sessions",
+                    {"primary_model_id": "gpt-5.5", "coding_agent_model_id": "wbp-deepseek-v3"},
+                ))
+                self.assertEqual(rejected["machine_error_code"], "STALE_ROUTE_REJECTED")
+                self.assertFalse(rejected["session_created"])
                 created = json.loads(
                     post_json(
                         f"{base}/api/codex/custom/sessions",
                         {
                             "primary_model_id": "gpt-5.5",
-                            "coding_agent_model_id": "wbp-deepseek-v3",
+                            "coding_agent_model_id": "wbp-deepseek-chat",
                         },
                     )
                 )
                 session_id = created["session"]["session_id"]
+                # Reopen an existing stale secondary slot to exercise the prompt guard too.
+                path = root / session_id / "session.json"
+                saved = json.loads(path.read_bytes())
+                saved["session"]["role_slots"]["coding_agent_model_slot"]["model_id"] = "wbp-deepseek-v3"
+                path.write_text(json.dumps(saved))
+                manager._load_existing_sessions()
+                loaded = manager.get_packet(session_id)["session"]["role_slots"]
+                self.assertEqual(loaded["coding_agent_model_slot"]["model_id"], "wbp-deepseek-v3")
                 packet = json.loads(
                     post_json(
                         f"{base}/api/codex/custom/sessions/{session_id}/prompt",
@@ -31613,7 +31638,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             created_sessions.append(session)
             return session
 
-        payloads = live_payloads()
+        payloads = session_route_payloads()
         payloads[("status", "--json")] = status_packet(
             claim_gate={"status": "ok"},
             pool_summary={"selected_backend_ids": ["acct-active"]},
@@ -31646,7 +31671,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                         f"{base}/api/codex/custom/sessions",
                         {
                             "primary_model_id": "gpt-5.5",
-                            "coding_agent_model_id": "wbp-deepseek-v3",
+                            "coding_agent_model_id": "wbp-deepseek-chat",
                         },
                     )
                 )
@@ -31677,7 +31702,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
         self.assertTrue(packet["primary_dispatch_proven"])
         self.assertTrue(packet["coding_dispatch_proven"])
         self.assertEqual(packet["primary_model_id"], "gpt-5.5")
-        self.assertEqual(packet["coding_agent_model_id"], "wbp-deepseek-v3")
+        self.assertEqual(packet["coding_agent_model_id"], "wbp-deepseek-chat")
         self.assertEqual(packet["primary_runner_payload_slot_id"], "primary_model_slot")
         self.assertEqual(packet["coding_runner_payload_slot_id"], "coding_agent_model_slot")
         self.assertEqual(packet["primary_configured_provider"], "cliproxy")
@@ -31722,7 +31747,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                 },
                 {
                     "prompt": "Ответь одной строкой: WBP_MIXED_DEEPSEEK_CODER_OK",
-                    "model_id": "wbp-deepseek-v3",
+                    "model_id": "wbp-deepseek-chat",
                     "slot_id": "coding_agent_model_slot",
                 },
             ],
@@ -31736,7 +31761,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             created_sessions.append(session)
             return session
 
-        payloads = live_payloads()
+        payloads = session_route_payloads()
         payloads[("status", "--json")] = status_packet(
             claim_gate={"status": "ok"},
             pool_summary={"selected_backend_ids": ["acct-active"]},
@@ -31765,7 +31790,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                         f"{base}/api/codex/custom/sessions",
                         {
                             "primary_model_id": "gpt-5.5",
-                            "coding_agent_model_id": "wbp-deepseek-v3",
+                            "coding_agent_model_id": "wbp-deepseek-chat",
                         },
                     )
                 )
@@ -31848,7 +31873,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                 },
                 {
                     "prompt": "Ответь одной строкой: WBP_ALIAS_RUNTIME_ACTIVATION_OK",
-                    "model_id": "wbp-deepseek-v3",
+                    "model_id": "wbp-deepseek-chat",
                     "slot_id": "coding_agent_model_slot",
                 },
             ],
@@ -31862,7 +31887,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             created_sessions.append(session)
             return session
 
-        payloads = live_payloads()
+        payloads = session_route_payloads()
         payloads[("status", "--json")] = status_packet(
             claim_gate={"status": "ok"},
             pool_summary={"selected_backend_ids": ["acct-active"]},
@@ -31888,7 +31913,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                         f"{base}/api/codex/custom/sessions",
                         {
                             "primary_model_id": "gpt-5.5",
-                            "coding_agent_model_id": "wbp-deepseek-v3",
+                            "coding_agent_model_id": "wbp-deepseek-chat",
                         },
                     )
                 )
@@ -31922,7 +31947,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             created_sessions.append(session)
             return session
 
-        payloads = live_payloads()
+        payloads = session_route_payloads()
         payloads[("status", "--json")] = status_packet(
             claim_gate={"status": "ok"},
             pool_summary={"selected_backend_ids": ["acct-active"]},
@@ -31951,7 +31976,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                         f"{base}/api/codex/custom/sessions",
                         {
                             "primary_model_id": "gpt-5.5",
-                            "coding_agent_model_id": "wbp-deepseek-v3",
+                            "coding_agent_model_id": "wbp-deepseek-chat",
                         },
                     )
                 )
@@ -31987,7 +32012,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             created_sessions.append(session)
             return session
 
-        payloads = live_payloads()
+        payloads = session_route_payloads()
         payloads[("status", "--json")] = status_packet(
             claim_gate={"status": "ok"},
             pool_summary={"selected_backend_ids": ["acct-active"]},
@@ -32018,7 +32043,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                 launched = json.loads(
                     post_json(
                         f"{base}/api/codex/custom/launch",
-                        {"model_id": "wbp-deepseek-v3"},
+                        {"model_id": "wbp-deepseek-chat"},
                     )
                 )
                 session_id = launched["session"]["session_id"]
@@ -32062,7 +32087,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
         self.assertFalse(proof["requested_slot_explicit"])
         self.assertTrue(proof["requested_slot_defaulted_to_primary"])
         self.assertEqual(proof["wbp_runner_payload_slot_id"], "primary_model_slot")
-        self.assertEqual(proof["wbp_runner_payload_model_id"], "wbp-deepseek-v3")
+        self.assertEqual(proof["wbp_runner_payload_model_id"], "wbp-deepseek-chat")
         self.assertTrue(proof["wbp_runner_payload_slot_matches_requested"])
         self.assertTrue(proof["wbp_runner_payload_model_matches_slot"])
         self.assertTrue(proof["wbp_session_manager_slot_dispatch_proven"])
@@ -32076,7 +32101,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             [
                 {
                     "prompt": "Reply with exactly WBP_CUSTOM_EXTERNAL_API_OK.",
-                    "model_id": "wbp-deepseek-v3",
+                    "model_id": "wbp-deepseek-chat",
                     "slot_id": "primary_model_slot",
                     "slot_id_explicit": False,
                 }
@@ -32111,7 +32136,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                 trace_packet["request_count"] = 2
                 result.update(
                     {
-                        "runtime_model": "wbp-deepseek-v3",
+                        "runtime_model": "wbp-deepseek-chat",
                         "final_message": "WBP_DEEPSEEK_TEMP_WRITE_OK",
                         "trace_observer_packet": trace_packet,
                         "additional_writable_dir_admitted": True,
@@ -32126,7 +32151,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             created_sessions.append(session)
             return session
 
-        payloads = live_payloads()
+        payloads = session_route_payloads()
         payloads[("status", "--json")] = status_packet(
             claim_gate={"status": "ok"},
             pool_summary={"selected_backend_ids": ["acct-active"]},
@@ -32153,14 +32178,14 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                 launched = json.loads(
                     post_json(
                         f"{base}/api/codex/custom/launch",
-                        {"model_id": "wbp-deepseek-v3"},
+                        {"model_id": "wbp-deepseek-chat"},
                     )
                 )
                 session_id = launched["session"]["session_id"]
                 proof = json.loads(
                     post_json(
                         f"{base}/api/codex/custom/sessions/{session_id}/temp-write-probe",
-                        {"api_model_id": "wbp-deepseek-v3"},
+                        {"api_model_id": "wbp-deepseek-chat"},
                     )
                 )
             finally:
@@ -32174,7 +32199,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             "API_ONLY_DEEPSEEK_TEMP_WRITE_PROVEN_WITH_LIMITS",
         )
         self.assertEqual(proof["execution_mode"], "api_only")
-        self.assertEqual(proof["model_id"], "wbp-deepseek-v3")
+        self.assertEqual(proof["model_id"], "wbp-deepseek-chat")
         self.assertTrue(proof["tool_loop_proven"])
         self.assertTrue(proof["file_existed_after_tool"])
         self.assertTrue(proof["file_content_matches"])
@@ -32191,7 +32216,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             [
                 {
                     "prompt": created_sessions[0].run_payloads[0]["prompt"],
-                    "model_id": "wbp-deepseek-v3",
+                    "model_id": "wbp-deepseek-chat",
                     "slot_id": "primary_model_slot",
                     "slot_id_explicit": False,
                 }
@@ -32226,7 +32251,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                 trace_packet["request_count"] = 2
                 result.update(
                     {
-                        "runtime_model": "wbp-deepseek-v3",
+                        "runtime_model": "wbp-deepseek-chat",
                         "final_message": "WBP_DEEPSEEK_SAFE_WORKTREE_EDIT_OK",
                         "trace_observer_packet": trace_packet,
                         "additional_writable_dir_admitted": True,
@@ -32241,7 +32266,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             created_sessions.append(session)
             return session
 
-        payloads = live_payloads()
+        payloads = session_route_payloads()
         payloads[("status", "--json")] = status_packet(
             claim_gate={"status": "ok"},
             pool_summary={"selected_backend_ids": ["acct-active"]},
@@ -32271,14 +32296,14 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                     launched = json.loads(
                         post_json(
                             f"{base}/api/codex/custom/launch",
-                            {"model_id": "wbp-deepseek-v3"},
+                            {"model_id": "wbp-deepseek-chat"},
                         )
                     )
                     session_id = launched["session"]["session_id"]
                     proof = json.loads(
                         post_json(
                             f"{base}/api/codex/custom/sessions/{session_id}/safe-worktree-edit-probe",
-                            {"api_model_id": "wbp-deepseek-v3"},
+                            {"api_model_id": "wbp-deepseek-chat"},
                         )
                     )
                 finally:
@@ -32292,7 +32317,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             "API_ONLY_DEEPSEEK_SAFE_WORKTREE_EDIT_PROVEN_WITH_LIMITS",
         )
         self.assertEqual(proof["execution_mode"], "api_only")
-        self.assertEqual(proof["model_id"], "wbp-deepseek-v3")
+        self.assertEqual(proof["model_id"], "wbp-deepseek-chat")
         self.assertTrue(proof["safe_worktree_used"])
         self.assertTrue(proof["tool_loop_proven"])
         self.assertEqual(proof["write_surface"], "safe_worktree_only")
@@ -32314,7 +32339,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             [
                 {
                     "prompt": created_sessions[0].run_payloads[0]["prompt"],
-                    "model_id": "wbp-deepseek-v3",
+                    "model_id": "wbp-deepseek-chat",
                     "slot_id": "primary_model_slot",
                     "slot_id_explicit": False,
                 }
@@ -32349,7 +32374,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                 trace_packet["request_count"] = 2
                 result.update(
                     {
-                        "runtime_model": "wbp-deepseek-v3",
+                        "runtime_model": "wbp-deepseek-chat",
                         "final_message": "WBP_DEEPSEEK_SAFE_WORKTREE_EDIT_OK",
                         "trace_observer_packet": trace_packet,
                         "additional_writable_dir_admitted": True,
@@ -32364,7 +32389,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             created_sessions.append(session)
             return session
 
-        payloads = live_payloads()
+        payloads = session_route_payloads()
         payloads[("status", "--json")] = status_packet(
             claim_gate={"status": "ok"},
             pool_summary={"selected_backend_ids": ["acct-active"]},
@@ -32393,7 +32418,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                             f"{base}/api/codex/custom/quick-start/deepseek-safe-worktree-check",
                             {
                                 "execution_mode": "api_only",
-                                "api_model_id": "wbp-deepseek-v3",
+                                "api_model_id": "wbp-deepseek-chat",
                             },
                         )
                     )
@@ -32402,7 +32427,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                             f"{base}/api/codex/custom/quick-start/deepseek-safe-worktree-check",
                             {
                                 "execution_mode": "api_only",
-                                "api_model_id": "wbp-deepseek-v3",
+                                "api_model_id": "wbp-deepseek-chat",
                                 "base_url": "https://example.invalid/v1",
                             },
                         )
@@ -32423,12 +32448,12 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
         )
         self.assertTrue(packet["deepseek_live_executor_packet_proven_with_limits"])
         self.assertEqual(packet["execution_mode"], "api_only")
-        self.assertEqual(packet["api_model_id"], "wbp-deepseek-v3")
+        self.assertEqual(packet["api_model_id"], "wbp-deepseek-chat")
         self.assertEqual(packet["api_reasoning_option_id"], "")
         self.assertFalse(packet["api_reasoning_option_runtime_mutation_claimed"])
         self.assertFalse(packet["api_reasoning_intelligence_measured"])
         self.assertFalse(packet["api_reasoning_codex_parity_claimed"])
-        self.assertEqual(packet["selected_model"], "wbp-deepseek-v3")
+        self.assertEqual(packet["selected_model"], "wbp-deepseek-chat")
         self.assertTrue(packet["server_issued_catalog_used"])
         self.assertFalse(packet["chatgpt_line_used_as_executor"])
         self.assertTrue(packet["api_line_used_as_executor"])
@@ -32460,7 +32485,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             [
                 {
                     "prompt": created_sessions[0].run_payloads[0]["prompt"],
-                    "model_id": "wbp-deepseek-v3",
+                    "model_id": "wbp-deepseek-chat",
                     "slot_id": "primary_model_slot",
                     "slot_id_explicit": False,
                 }
@@ -32498,7 +32523,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                 trace_packet["request_count"] = 2
                 result.update(
                     {
-                        "runtime_model": "wbp-deepseek-v3",
+                        "runtime_model": "wbp-deepseek-chat",
                         "final_message": "WBP_API_ONLY_DEEPSEEK_EDIT_OK",
                         "trace_observer_packet": trace_packet,
                         "additional_writable_dir_admitted": True,
@@ -32514,7 +32539,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             created_sessions.append(session)
             return session
 
-        payloads = live_payloads()
+        payloads = session_route_payloads()
         payloads[("status", "--json")] = status_packet(
             claim_gate={"status": "ok"},
             pool_summary={"selected_backend_ids": ["acct-active"]},
@@ -32543,20 +32568,20 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                     launched = json.loads(
                         post_json(
                             f"{base}/api/codex/custom/launch",
-                            {"model_id": "wbp-deepseek-v3"},
+                            {"model_id": "wbp-deepseek-chat"},
                         )
                     )
                     session_id = launched["session"]["session_id"]
                     packet = json.loads(
                         post_json(
                             f"{base}/api/codex/custom/sessions/{session_id}/repo-tmp-edit-probe",
-                            {"api_model_id": "wbp-deepseek-v3"},
+                            {"api_model_id": "wbp-deepseek-chat"},
                         )
                     )
                     rejected = json.loads(
                         post_json(
                             f"{base}/api/codex/custom/sessions/{session_id}/repo-tmp-edit-probe",
-                            {"api_model_id": "wbp-deepseek-v3", "path": ".tmp/owned"},
+                            {"api_model_id": "wbp-deepseek-chat", "path": ".tmp/owned"},
                         )
                     )
                     written_content = (repo / ".tmp/deepseek_api_only_live_edit_probe.txt").read_text(
@@ -32573,7 +32598,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             "API_ONLY_DEEPSEEK_CODEX_TOOL_EDIT_PROVEN_WITH_LIMITS",
         )
         self.assertEqual(packet["execution_mode"], "api_only")
-        self.assertEqual(packet["model_id"], "wbp-deepseek-v3")
+        self.assertEqual(packet["model_id"], "wbp-deepseek-chat")
         self.assertEqual(packet["provider_id"], "deepseek")
         self.assertTrue(packet["main_tree_mutation_admitted"])
         self.assertEqual(packet["write_surface"], ".tmp_only")
@@ -32594,7 +32619,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             [
                 {
                     "prompt": created_sessions[0].run_payloads[0]["prompt"],
-                    "model_id": "wbp-deepseek-v3",
+                    "model_id": "wbp-deepseek-chat",
                     "slot_id": "primary_model_slot",
                     "slot_id_explicit": False,
                     "declared_write_surface": ".tmp_only",
@@ -32636,7 +32661,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                 trace_packet["request_count"] = 2
                 result.update(
                     {
-                        "runtime_model": "wbp-deepseek-v3",
+                        "runtime_model": "wbp-deepseek-chat",
                         "final_message": "changed README.md",
                         "trace_observer_packet": trace_packet,
                         "working_dir_override_admitted": True,
@@ -32653,7 +32678,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             created_sessions.append(session)
             return session
 
-        payloads = live_payloads()
+        payloads = session_route_payloads()
         payloads[("status", "--json")] = status_packet(
             claim_gate={"status": "ok"},
             pool_summary={"selected_backend_ids": ["acct-active"]},
@@ -32683,7 +32708,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                     launched = json.loads(
                         post_json(
                             f"{base}/api/codex/custom/launch",
-                            {"model_id": "wbp-deepseek-v3"},
+                            {"model_id": "wbp-deepseek-chat"},
                         )
                     )
                     session_id = launched["session"]["session_id"]
@@ -32691,7 +32716,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
                         post_json(
                             f"{base}/api/codex/custom/sessions/{session_id}/safe-worktree-coder",
                             {
-                                "api_model_id": "wbp-deepseek-v3",
+                                "api_model_id": "wbp-deepseek-chat",
                                 "task": "Append a short sentence to README.md.",
                             },
                         )
@@ -32713,7 +32738,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             "API_ONLY_DEEPSEEK_PRODUCT_SAFE_WORKTREE_CODER_READY_WITH_LIMITS",
         )
         self.assertEqual(packet["execution_mode"], "api_only")
-        self.assertEqual(packet["model_id"], "wbp-deepseek-v3")
+        self.assertEqual(packet["model_id"], "wbp-deepseek-chat")
         self.assertTrue(packet["diff_present"])
         self.assertEqual(packet["changed_files"], ["README.md"])
         self.assertTrue(packet["cleanup_required"])
@@ -32736,7 +32761,7 @@ class WebDesignCodexCustomSessionEndpointTests(unittest.TestCase):
             [
                 {
                     "prompt": created_sessions[0].run_payloads[0]["prompt"],
-                    "model_id": "wbp-deepseek-v3",
+                    "model_id": "wbp-deepseek-chat",
                     "slot_id": "primary_model_slot",
                     "slot_id_explicit": False,
                 }

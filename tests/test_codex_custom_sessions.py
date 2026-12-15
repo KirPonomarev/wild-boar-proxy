@@ -303,6 +303,58 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
             self.assertFalse(packet["provider_called"])
             self.assertEqual(packet["token_burn"], 0)
 
+    def test_legacy_selection_digests_survive_revalidation_and_account_rotation(self) -> None:
+        route = "wbp-web-primary-openrouter"
+        for model, source, lane in (
+            ("gpt-5.5", "gpt_account", "codex_native"),
+            (route, "route_backed", "wbp_api"),
+        ):
+            with self.subTest(model=model), tempfile.TemporaryDirectory() as temp_dir:
+                root = Path(temp_dir)
+                sid = "ccs-legacyroute"
+                folder = root / sid
+                folder.mkdir()
+                path = folder / "session.json"
+                api = source == "route_backed"
+                digest = hashlib.sha256((route if api else "acct-a").encode()).hexdigest()
+                entry = {
+                    "session_id": sid, "model_id": model, "status": "ready",
+                    "model_server_issued": True, "selected_source_class": source,
+                    "selected_backend_digest": "" if api else digest,
+                    "selected_backend_server_issued": not api,
+                    "selected_route_digest": digest if api else "",
+                    "selected_route_server_issued": api,
+                    "route_provenance_required": api, "selection_proven": True,
+                }
+                for bad in ({"selected_backend_digest": []}, {"selected_route_ref": "untrusted"},
+                            {"selected_backend_ref": "untrusted"}):
+                    path.write_text(json.dumps({"session": entry | bad, "ledger": []}))
+                    before = path.read_bytes()
+                    self.assertNotEqual(CodexCustomSessionManager(root).get_packet(sid)["status"], "ok")
+                    self.assertEqual(path.read_bytes(), before)
+                path.write_text(json.dumps({"session": entry, "ledger": []}))
+                migrated = CodexCustomSessionManager(root).get_packet(sid)["session"]
+                self.assertFalse(migrated["slot_catalog_revalidated"])
+                slot = migrated["role_slots"]["primary_model_slot"]
+                self.assertEqual(slot["lane_kind"], lane)
+                self.assertEqual(slot["selected_backend_ref"], entry["selected_backend_digest"])
+                self.assertEqual(slot["selected_route_ref"], entry["selected_route_digest"])
+                restored = CodexCustomSessionManager(root)
+                verified = restored.revalidate_packet(sid, commands(), operator_status(), api_snapshot=api_snapshot())
+                self.assertEqual(verified["status"], "ok", verified["machine_error_code"])
+                if api:
+                    self.assertTrue(verified["role_slot_rows"][0]["route_digest_matches_saved"])
+                    continue
+                self.assertTrue(verified["same_provider_account_selection_proven"])
+                changed = commands()
+                changed["status"]["packet"]["pool_summary"]["selected_backend_ids"] = ["acct-b"]
+                changed["accounts_list"]["packet"]["accounts"] = [account("acct-b")]
+                rotated = restored.revalidate_packet(sid, changed, operator_status())
+                self.assertFalse(rotated["same_provider_account_selection_proven"])
+                self.assertFalse(rotated["role_slot_rows"][0]["backend_digest_matches_saved"])
+                again = CodexCustomSessionManager(root).get_packet(sid)["session"]
+                self.assertEqual(again["role_slots"]["primary_model_slot"]["selected_backend_ref"], digest)
+
     def test_manager_loads_legacy_single_model_session_and_migrates_to_role_slots(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -379,6 +431,136 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
                 "primary_model_slot",
             )
             self.assertFalse(session["slot_catalog_revalidated"])
+
+    def test_restart_keeps_verified_reference_and_rejects_damaged_sessions(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            created = CodexCustomSessionManager(root).create_packet(
+                {"primary_model_id": "gpt-5.5", "actor_registry_slot_id": "agent_1",
+                 "actor_registry_binding_revision": 5}, commands(), operator_status(),
+            )
+            sid = created["session"]["session_id"]
+            state = root / sid / "session.json"
+            original = state.read_bytes()
+            before = json.loads(original)
+            entry = before["session"]
+            ref = created["actor_registry_reference"]
+            packet = CodexCustomSessionManager(root).get_packet(sid)
+            self.assertEqual(packet["session"]["actor_registry_reference"], ref)
+            self.assertFalse(packet["session"]["slot_catalog_revalidated"])
+            self.assertEqual(original, state.read_bytes())
+            wrong = json.loads(original)["session"]["role_slots"]
+            wrong["primary_model_slot"]["model_id"] = "wbp-deepseek-v3"
+            for change in ({"session_schema_version": 4}, {"session_schema_version": True},
+                           {"role_slots": []}, {"role_slots": {}}, {"role_slots": wrong},
+                           {"actor_registry_reference": dict(ref, binding_revision=False)},
+                           {"actor_registry_reference": dict(ref, unknown="value")},
+                           {"session_id": "ccs-other"}):
+                with self.subTest(field=next(iter(change))):
+                    state.write_text(json.dumps({**before, "session": {**entry, **change}}))
+                    altered = state.read_bytes()
+                    self.assertNotEqual(CodexCustomSessionManager(root).get_packet(sid)["status"], "ok")
+                    self.assertEqual(state.read_bytes(), altered)
+
+    def test_retired_secondary_route_stays_readable_but_cannot_be_reactivated(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            retired = "wbp-deepseek-v3"
+            manager = CodexCustomSessionManager(root)
+            denied = manager.create_packet(
+                {"primary_model_id": "gpt-5.5", "coding_agent_model_id": retired,
+                 "actor_registry_slot_id": "agent_1", "actor_registry_binding_revision": 5},
+                commands(), operator_status(), api_snapshot=api_snapshot(retired),
+            )
+            self.assertEqual(denied["machine_error_code"], "STALE_ROUTE_REJECTED")
+            for field in ("primary_model_id", "coding_agent_model_id", "reviewer_model_id",
+                          "cheap_scanner_model_id", "deep_reasoning_model_id"):
+                bad = manager.create_packet(
+                    {"primary_model_id": "gpt-5.5", field: retired},
+                    commands(), operator_status(), api_snapshot=api_snapshot(retired),
+                )
+                self.assertEqual(bad["machine_error_code"], "STALE_ROUTE_REJECTED")
+                self.assertFalse(bad["session_created"])
+            self.assertEqual(list(root.iterdir()), [])
+            original = manager.create_packet(
+                {"primary_model_id": "gpt-5.5", "coding_agent_model_id": "wbp-deepseek-chat"},
+                commands(), operator_status(), api_snapshot=api_snapshot("wbp-deepseek-chat"),
+            )
+            sid = original["session"]["session_id"]
+            self.assertTrue(manager.get_packet(sid)["session"]["slot_catalog_revalidated"])
+            failed = manager.revalidate_packet(sid, commands(), operator_status(), api_snapshot=api_snapshot(retired))
+            self.assertFalse(failed["session"]["slot_catalog_revalidated"])
+            self.assertFalse(manager.get_packet(sid)["session"]["slot_catalog_revalidated"])
+            calls = []
+            blocked = manager.prompt_packet(sid, {"slot_id": "coding_agent_model_slot", "prompt": "synthetic"},
+                                            calls.append, owner_authorized=True)
+            self.assertNotEqual(blocked["status"], "ok")
+            self.assertFalse(calls)
+            # A pre-existing session can reference a model retired since creation.
+            path = root / sid / "session.json"
+            saved = json.loads(path.read_bytes())
+            saved["session"]["role_slots"]["coding_agent_model_slot"]["model_id"] = retired
+            path.write_text(json.dumps(saved))
+            restored = CodexCustomSessionManager(root)
+            self.assertEqual(restored.get_packet(sid)["status"], "ok")
+            packet = restored.revalidate_packet(sid, commands(), operator_status(), api_snapshot=api_snapshot(retired))
+            self.assertNotEqual(packet["status"], "ok")
+            self.assertFalse(packet["slot_catalog_revalidated"])
+
+    def test_hyphenated_agent_names_roundtrip_without_becoming_key_fragments(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            manager = CodexCustomSessionManager(root)
+            created = manager.create_packet({"primary_model_id": "gpt-5.5"}, commands(), operator_status())
+            sid = created["session"]["session_id"]
+            for name in ("Desk-Assistant", "Task-Manager1"):
+                manager.agent_alias_binding_packet(sid, {"primary_alias": name})
+                current = CodexCustomSessionManager(root).get_packet(sid)
+                self.assertEqual(current["agent_alias_binding_packet"]["labels"]["primary_alias"], name)
+
+    def test_legacy_rejection_and_failed_switch_preserve_all_three_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            sid = "ccs-legacy8888"
+            folder = root / sid
+            folder.mkdir()
+            entry = {"session_id": sid, "model_id": "gpt-5.5", "model_server_issued": True, "status": "ready"}
+            data = {"session":entry, "ledger":[{"event":"session_created", "session_id":sid}]}
+            target = folder / "session.json"
+            for file in ("ledger.jsonl", "transcript.jsonl"):
+                (folder / file).write_text(json.dumps(data["ledger"][0]) + "\n")
+
+            def images():
+                return {f.name: f.read_bytes() for f in folder.iterdir()}
+
+            for change in ({"session_schema_version": 4}, {"ledger":{}},
+                           {"session":dict(entry, prompt_admission_count=-1)},
+                           {"session":dict(entry, prompt_admission_count=float("inf"))},
+                           {"session":dict(entry, status={})},
+                           {"session":dict(entry, ledger_entry_count=4)},
+                           {"session":dict(entry, agent_alias_binding={"labels":[]})},
+                           {"ledger":[{"event":"old", "nested":[["Bearer synthetic-only"]]}]},
+                           {"ledger":[{"event":"old", "nested":["sk-" + "synthetic-only"]}]},
+                           {"ledger":[{"event":"old", "nested":{"token":"synthetic-only"}}]},
+                           {"session":dict(entry, model_id="wbp-deepseek-v3")}):
+                target.write_text(json.dumps({**data, **change}))
+                old = images()
+                manager = CodexCustomSessionManager(root)
+                self.assertNotEqual(manager.get_packet(sid)["status"], "ok")
+                self.assertNotIn("synthetic-only", str(manager.transcript_packet(sid)))
+                self.assertEqual(images(), old)
+            target.write_text(json.dumps(data))
+            old = images()
+            with mock.patch("os.replace", side_effect=OSError("interrupted")):
+                self.assertNotEqual(CodexCustomSessionManager(root).get_packet(sid)["status"], "ok")
+            self.assertEqual(images(), old)
+            packet = CodexCustomSessionManager(root).get_packet(sid)
+            self.assertEqual(packet["status"], "ok", packet)
+            after = images()
+            self.assertEqual([name for name in old if old[name] != after[name]], ["session.json"])
+            second = CodexCustomSessionManager(root).get_packet(sid)
+            self.assertTrue(second["session"]["legacy_single_model_migrated"])
+            self.assertEqual(images(), after)
 
     def test_create_session_rejects_free_form_model_and_browser_backend_fields(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1021,7 +1203,7 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
         def runner(payload: dict[str, object]) -> dict[str, object]:
             calls.append(dict(payload))
             model_id = str(payload.get("model_id") or "")
-            route_backed = model_id == "wbp-deepseek-v3"
+            route_backed = model_id == "wbp-deepseek-chat"
             return {
                 "status": "ok",
                 "machine_error_code": "OK",
@@ -1059,11 +1241,11 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
             created = manager.create_packet(
                 {
                     "primary_model_id": "gpt-5.5",
-                    "coding_agent_model_id": "wbp-deepseek-v3",
+                    "coding_agent_model_id": "wbp-deepseek-chat",
                 },
                 commands(),
                 operator_status(),
-                api_snapshot=api_snapshot("wbp-deepseek-v3"),
+                api_snapshot=api_snapshot("wbp-deepseek-chat"),
             )
             packet = manager.mixed_slot_dispatch_probe_packet(
                 created["session"]["session_id"],
@@ -1084,11 +1266,11 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
         self.assertTrue(packet["primary_dispatch_proven"])
         self.assertTrue(packet["coding_dispatch_proven"])
         self.assertEqual(packet["primary_model_id"], "gpt-5.5")
-        self.assertEqual(packet["coding_agent_model_id"], "wbp-deepseek-v3")
+        self.assertEqual(packet["coding_agent_model_id"], "wbp-deepseek-chat")
         self.assertEqual(packet["primary_executed_slot_id"], "primary_model_slot")
         self.assertEqual(packet["coding_executed_slot_id"], "coding_agent_model_slot")
         self.assertEqual(packet["primary_runtime_model"], "gpt-5.5")
-        self.assertEqual(packet["coding_runtime_model"], "wbp-deepseek-v3")
+        self.assertEqual(packet["coding_runtime_model"], "wbp-deepseek-chat")
         self.assertEqual(packet["primary_configured_provider"], "cliproxy")
         self.assertEqual(packet["coding_configured_provider"], "external_route")
         self.assertEqual(packet["primary_selected_source_provenance"], "backend_proven")
@@ -1150,7 +1332,7 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
                 },
                 {
                     "prompt": "Ответь одной строкой: WBP_MIXED_DEEPSEEK_CODER_OK",
-                    "model_id": "wbp-deepseek-v3",
+                    "model_id": "wbp-deepseek-chat",
                     "slot_id": "coding_agent_model_slot",
                 },
             ],
@@ -1162,7 +1344,7 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
         def runner(payload: dict[str, object]) -> dict[str, object]:
             calls.append(dict(payload))
             model_id = str(payload.get("model_id") or "")
-            route_backed = model_id == "wbp-deepseek-v3"
+            route_backed = model_id == "wbp-deepseek-chat"
             return {
                 "status": "ok",
                 "machine_error_code": "OK",
@@ -1200,11 +1382,11 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
             created = manager.create_packet(
                 {
                     "primary_model_id": "gpt-5.5",
-                    "coding_agent_model_id": "wbp-deepseek-v3",
+                    "coding_agent_model_id": "wbp-deepseek-chat",
                 },
                 commands(),
                 operator_status(),
-                api_snapshot=api_snapshot("wbp-deepseek-v3"),
+                api_snapshot=api_snapshot("wbp-deepseek-chat"),
             )
             session_id = created["session"]["session_id"]
             binding = manager.agent_alias_binding_packet(
@@ -1265,7 +1447,7 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
         self.assertTrue(packet["exact_token_matched"])
         self.assertEqual(packet["response_match_basis"], "response_digest_exact")
         self.assertEqual(packet["primary_model_id"], "gpt-5.5")
-        self.assertEqual(packet["coding_agent_model_id"], "wbp-deepseek-v3")
+        self.assertEqual(packet["coding_agent_model_id"], "wbp-deepseek-chat")
         self.assertFalse(packet["fallback_used"])
         self.assertFalse(packet["local_imitation_used"])
         self.assertFalse(packet["native_free_text_activation_proven"])
@@ -1292,7 +1474,7 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
                 },
                 {
                     "prompt": "Ответь одной строкой: WBP_ALIAS_RUNTIME_ACTIVATION_OK",
-                    "model_id": "wbp-deepseek-v3",
+                    "model_id": "wbp-deepseek-chat",
                     "slot_id": "coding_agent_model_slot",
                 },
             ],
@@ -1304,7 +1486,7 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
         def runner(payload: dict[str, object]) -> dict[str, object]:
             calls.append(dict(payload))
             model_id = str(payload.get("model_id") or "")
-            route_backed = model_id == "wbp-deepseek-v3"
+            route_backed = model_id == "wbp-deepseek-chat"
             return {
                 "status": "ok",
                 "machine_error_code": "OK",
@@ -1340,11 +1522,11 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
             created = manager.create_packet(
                 {
                     "primary_model_id": "gpt-5.5",
-                    "coding_agent_model_id": "wbp-deepseek-v3",
+                    "coding_agent_model_id": "wbp-deepseek-chat",
                 },
                 commands(),
                 operator_status(),
-                api_snapshot=api_snapshot("wbp-deepseek-v3"),
+                api_snapshot=api_snapshot("wbp-deepseek-chat"),
             )
             session_id = created["session"]["session_id"]
             manager.agent_alias_binding_packet(
@@ -1388,7 +1570,7 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
                 },
                 {
                     "prompt": "Ответь одной строкой: WBP_RANDOM_ALIAS_OK",
-                    "model_id": "wbp-deepseek-v3",
+                    "model_id": "wbp-deepseek-chat",
                     "slot_id": "coding_agent_model_slot",
                 },
             ],
@@ -1400,11 +1582,11 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
             created = manager.create_packet(
                 {
                     "primary_model_id": "gpt-5.5",
-                    "coding_agent_model_id": "wbp-deepseek-v3",
+                    "coding_agent_model_id": "wbp-deepseek-chat",
                 },
                 commands(),
                 operator_status(),
-                api_snapshot=api_snapshot("wbp-deepseek-v3"),
+                api_snapshot=api_snapshot("wbp-deepseek-chat"),
             )
             session_id = created["session"]["session_id"]
             manager.agent_alias_binding_packet(
@@ -1435,7 +1617,7 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
     def test_agent_alias_dispatch_proof_blocks_non_exact_coding_response(self) -> None:
         def runner(payload: dict[str, object]) -> dict[str, object]:
             model_id = str(payload.get("model_id") or "")
-            route_backed = model_id == "wbp-deepseek-v3"
+            route_backed = model_id == "wbp-deepseek-chat"
             return {
                 "status": "ok",
                 "machine_error_code": "OK",
@@ -1473,11 +1655,11 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
             created = manager.create_packet(
                 {
                     "primary_model_id": "gpt-5.5",
-                    "coding_agent_model_id": "wbp-deepseek-v3",
+                    "coding_agent_model_id": "wbp-deepseek-chat",
                 },
                 commands(),
                 operator_status(),
-                api_snapshot=api_snapshot("wbp-deepseek-v3"),
+                api_snapshot=api_snapshot("wbp-deepseek-chat"),
             )
             session_id = created["session"]["session_id"]
             manager.agent_alias_binding_packet(
@@ -1512,11 +1694,11 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
             created = manager.create_packet(
                 {
                     "primary_model_id": "gpt-5.5",
-                    "coding_agent_model_id": "wbp-deepseek-v3",
+                    "coding_agent_model_id": "wbp-deepseek-chat",
                 },
                 commands(),
                 operator_status(),
-                api_snapshot=api_snapshot("wbp-deepseek-v3"),
+                api_snapshot=api_snapshot("wbp-deepseek-chat"),
             )
             packet = manager.agent_alias_binding_packet(
                 created["session"]["session_id"],
@@ -1568,11 +1750,11 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
             created = manager.create_packet(
                 {
                     "primary_model_id": "gpt-5.5",
-                    "coding_agent_model_id": "wbp-deepseek-v3",
+                    "coding_agent_model_id": "wbp-deepseek-chat",
                 },
                 commands(),
                 operator_status(),
-                api_snapshot=api_snapshot("wbp-deepseek-v3"),
+                api_snapshot=api_snapshot("wbp-deepseek-chat"),
             )
             packet = manager.mixed_slot_dispatch_probe_packet(
                 created["session"]["session_id"],
@@ -1598,7 +1780,7 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
     def test_mixed_slot_dispatch_probe_blocks_runtime_model_mismatch(self) -> None:
         def runner(payload: dict[str, object]) -> dict[str, object]:
             model_id = str(payload.get("model_id") or "")
-            route_backed = model_id == "wbp-deepseek-v3"
+            route_backed = model_id == "wbp-deepseek-chat"
             runtime_model = "gpt-5.5" if route_backed else model_id
             return {
                 "status": "ok",
@@ -1635,11 +1817,11 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
             created = manager.create_packet(
                 {
                     "primary_model_id": "gpt-5.5",
-                    "coding_agent_model_id": "wbp-deepseek-v3",
+                    "coding_agent_model_id": "wbp-deepseek-chat",
                 },
                 commands(),
                 operator_status(),
-                api_snapshot=api_snapshot("wbp-deepseek-v3"),
+                api_snapshot=api_snapshot("wbp-deepseek-chat"),
             )
             packet = manager.mixed_slot_dispatch_probe_packet(
                 created["session"]["session_id"],
@@ -2982,8 +3164,8 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
             return {
                 "status": "ok",
                 "machine_error_code": "OK",
-                "selected_model": "wbp-deepseek-v3",
-                "runtime_model": "wbp-deepseek-v3",
+                "selected_model": "wbp-deepseek-chat",
+                "runtime_model": "wbp-deepseek-chat",
                 "final_message": "WBP_API_ONLY_DEEPSEEK_EDIT_OK",
                 "configured_provider": "external_route",
                 "configured_wire_api": "responses",
@@ -3005,15 +3187,15 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
             init_git_repo(repo)
             manager = CodexCustomSessionManager(Path(temp_dir))
             created = manager.create_packet(
-                {"primary_model_id": "wbp-deepseek-v3"},
+                {"primary_model_id": "wbp-deepseek-chat"},
                 commands(),
                 operator_status(),
-                api_snapshot=api_snapshot("wbp-deepseek-v3"),
+                api_snapshot=api_snapshot("wbp-deepseek-chat"),
             )
 
             packet = manager.repo_tmp_edit_probe_packet(
                 created["session"]["session_id"],
-                {"api_model_id": "wbp-deepseek-v3"},
+                {"api_model_id": "wbp-deepseek-chat"},
                 runner,
                 owner_authorized=True,
                 repo_root=repo,
@@ -3024,7 +3206,7 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
                 packet["final_status"],
                 "API_ONLY_DEEPSEEK_CODEX_TOOL_EDIT_PROVEN_WITH_LIMITS",
             )
-            self.assertEqual(observed_payload["model_id"], "wbp-deepseek-v3")
+            self.assertEqual(observed_payload["model_id"], "wbp-deepseek-chat")
             self.assertEqual(observed_payload["slot_id"], "primary_model_slot")
             self.assertEqual(observed_payload["declared_write_surface"], ".tmp_only")
             self.assertEqual(
@@ -3092,15 +3274,15 @@ class CodexCustomSessionManagerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             manager = CodexCustomSessionManager(Path(temp_dir))
             created = manager.create_packet(
-                {"primary_model_id": "wbp-deepseek-v3"},
+                {"primary_model_id": "wbp-deepseek-chat"},
                 commands(),
                 operator_status(),
-                api_snapshot=api_snapshot("wbp-deepseek-v3"),
+                api_snapshot=api_snapshot("wbp-deepseek-chat"),
             )
 
             packet = manager.repo_tmp_edit_probe_packet(
                 created["session"]["session_id"],
-                {"api_model_id": "wbp-deepseek-v3", "path": ".tmp/owned"},
+                {"api_model_id": "wbp-deepseek-chat", "path": ".tmp/owned"},
                 lambda _payload, _writable_dir: self.fail("runner must not be called"),
                 owner_authorized=True,
             )
