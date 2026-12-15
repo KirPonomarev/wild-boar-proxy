@@ -15,7 +15,7 @@ from wild_boar_proxy import custom_providers as providers
 from wild_boar_proxy import native_launcher as panel
 from wild_boar_proxy import settings_transfer as transfer
 from wild_boar_proxy import web_workflow_control as control
-from wild_boar_proxy.workflow_companion import CompanionError
+from wild_boar_proxy.workflow_companion import CompanionError, WorkflowCompanion
 
 
 def slot(name="Шерлок", provider="deepseek", **changes):
@@ -73,6 +73,69 @@ class SettingsTransferTests(unittest.TestCase):
         reply = self.ask("preview", contents=contents)
         self.assertEqual(reply["status"], "ok", reply)
         return reply["confirm"]
+
+    def named(self, row, operation, value=""):
+        if self.providers.keys is None:
+            local = WorkflowCompanion(self.providers.root / "window", "Sandbox", "1" * 64, {})
+            local.custom = True
+            self.providers.use_keychain(local, Mock())
+            self.enterContext(patch.object(self.providers.keys, "_scope", return_value="b" * 64))
+        keys = self.providers.keys
+        current = self.providers.snapshot()[2]
+        keys.change(dict(row["service"], operation=operation, region=row["region"], workspace="",
+                         provider=row["provider"], revision=keys.summary(current)["keyRevision"]), value, current)
+
+    def test_confirm_local_destination_before_importing_compatible_or_second_key(self):
+        extra = slot("Лес", "kimi")
+        extra["service"] = {"name":"Рабочий", "base":providers._base("kimi", extra["region"], "")}
+        other = dict(slot(nicknames=["Sher"]), provider="compatible", region="Global", model="chat-1",
+                     service={"name":"Второй", "base":"https://service.example.org/text/v1"})
+        for row in (other, extra):
+            self.named(row, "register")
+            self.named(row, "add", "synthetic-source")
+        self.providers.save([other, extra], 1)
+        self.refresh()
+        original = self.providers.path.read_bytes()
+        reply = self.ask("export", roles={"Codex":"orchestrator", "Шерлок":"free", "Лес":"reviewer"}, graph=31)
+        self.assertEqual(reply["status"], "ok", reply)
+        raw = reply["contents"]
+        self.assertEqual(json.loads(raw)["schema"], 2)
+        for private in ("https:", "example.org", "synthetic-source", "item", "generation", "workspace"):
+            self.assertNotIn(private, raw)
+        self.providers.keys.store.read.assert_not_called()
+        target = SettingsTransferTests()
+        try:
+            target.setUp()
+            self.assertEqual(target.ask("preview", contents=raw)["machine_error_code"], "WBP_TRANSFER_CONNECTION")
+            target.named(other, "register")
+            target.named(other, "add", "synthetic-target")
+            target.named(extra, "register")
+            self.assertEqual(target.ask("preview", contents=raw)["status"], "blocked")
+            target.named(extra, "add", "synthetic-target-two")
+            for change in ({"base_sha256":"a" * 64}, {"name":"New"}, {"base":"https://extra.example.org"}):
+                bad = json.loads(raw)
+                bad["participants"][0]["connection"].update(change)
+                self.assertEqual(target.ask("preview", contents=json.dumps(bad))["status"], "blocked")
+            first = target.ask("preview", contents=raw)
+            self.assertIn(other["service"]["base"], first["summary"])
+            target.named(other, "replace", "synthetic-next")
+            self.assertEqual(target.ask("apply", confirm=first["confirm"])["status"], "blocked")
+            self.assertFalse(target.providers.path.exists())
+            target.named(other, "disable")
+            self.assertEqual(target.ask("preview", contents=raw)["status"], "blocked")
+            target.named(other, "enable")
+            for _ in range(2):
+                target.refresh()
+                accepted = target.ask("apply", confirm=target.review(raw))
+                self.assertEqual(accepted["status"], "ok", accepted)
+                self.assertEqual(accepted["importedRoles"]["Шерлок"], "free")
+                self.assertEqual([x.get("serviceName") for x in accepted["actors"][1:]], ["Второй", "Рабочий"])
+            self.assertEqual(len(target.providers.snapshot()[2]), 2)
+            target.providers.keys.store.read.assert_not_called()
+            self.assertEqual(self.providers.path.read_bytes(), original)
+            target.tearDown()
+        finally:
+            target.doCleanups()
 
     def test_round_trip_roles_names_graph_and_repeated_import_is_a_noop(self):
         raw = example(slot(nicknames=["Шер", "Sherlock"]))

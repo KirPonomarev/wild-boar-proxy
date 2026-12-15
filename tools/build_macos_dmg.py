@@ -28,6 +28,7 @@ GUIDE = "Установка.txt"
 CHANNELS = {"beta": "Тестовый", "stable": "Стабильный"}
 VERSION = r"(?:0|[1-9][0-9]{0,5})"
 MAX_DMG = 150 * 1024 * 1024
+MIN_MACOS = "14.0"
 
 
 def require(ok, message):
@@ -106,11 +107,21 @@ def validate(status):
         require(re.fullmatch("[0-9a-f]{64}", status[field]), "Invalid package digest")
 
 
+def verify_target(executable, src, env):
+    require(run(["/usr/bin/lipo", "-archs", str(executable)], src, env).strip() == "arm64", "Wrong chip")
+    commands = run(["/usr/bin/otool", "-l", str(executable)], src, env)
+    require(commands.count("cmd LC_BUILD_VERSION") == 1
+            and re.findall(r"^\s*platform\s+(\S+)", commands, re.M | re.I) in (["1"], ["MACOS"], ["macos"])
+            and re.findall(r"^\s*minos\s+(\S+)", commands, re.M) == [MIN_MACOS],
+            "Unexpected macOS deployment target")
+
+
 def verify_app(app, src, status, env):
     # These are files in our own fresh build, never code supplied as an update.
     launcher = app / "Contents/MacOS/WildBoarProxy"
     run(["/usr/bin/codesign", "--verify", "--strict", "--deep", str(app)], src, env)
-    require(run(["/usr/bin/lipo", "-archs", str(launcher)], src, env).strip() == "arm64", "Wrong chip")
+    verify_target(launcher, src, env)
+    verify_target(app / "Contents/Helpers/Codex Custom.app/Contents/MacOS/CodexCustom", src, env)
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     require(info["CFBundleShortVersionString"] == info["CFBundleVersion"] == status["version"]
             and info["CFBundleIdentifier"] == "com.kirponomarev.wildboarproxy.workflow",
@@ -138,7 +149,9 @@ def verify_app(app, src, status, env):
 def guide(version, channel, sha):
     return f"""Wild Boar Proxy {version} · Apple Silicon · {CHANNELS[channel]} канал
 
-1. Сверьте источник и SHA-256 образа с записью о версии в GitHub Releases.
+1. Цель сборки WBP — macOS {MIN_MACOS} и новее. Штатный клиент устанавливается
+   отдельно и может требовать более новую систему. Сверьте SHA-256 образа
+   с суммой от отправителя. Контрольная сумма не подтверждает издателя.
 2. Перед обновлением дождитесь завершения запросов, сохраните черновики,
    закройте отдельное окно Custom. Если в меню «Файл» есть пункт
    «Сохранить настройки команды…», проверьте содержимое копии перед записью.
@@ -149,9 +162,10 @@ def guide(version, channel, sha):
    доверенных загрузок. https://support.apple.com/ru-ru/102445
    При ошибке целостности или угрозе остановите установку.
    Оставьте защиту macOS включённой.
-4. Установите официальный клиент с поддержкой Codex отдельно.
-   В WBP войдите в отдельный профиль. Сверьте имя перед подтверждением.
-   Для начала достаточно режима «Только Codex». Вызовы внешних API платные.
+4. В WBP войдите в отдельный профиль. Сверьте имя перед подтверждением.
+   Начните с «Только Codex». Для подключения другой модели по желанию
+   возьмите ключ у её сервиса и откройте «Настройки → Провайдеры».
+   Вызовы внешних моделей могут быть платными.
 5. Если обновление не подходит, закройте WBP и Custom и верните прежнюю
    совместимую сборку. Сохраните локальные профили. Перед возвратом
    проверьте совместимость форматов в примечаниях к версии.
@@ -190,6 +204,7 @@ def index(image, status, channel, sha):
     receipt = {
         "schema": 1, "product": "WildBoarProxy", "version": status["version"],
         "platform": "macos", "arch": "arm64", "channel": channel, "source_commit": sha,
+        "macos_deployment_target": MIN_MACOS,
         "source_url": f"{SOURCE}/tree/{sha}", "file": image.name, "size": image.stat().st_size,
         "sha256": digest(image), "bundle_sha256": status["artifact_sha256_observed"],
         "python_archive_sha256": status["runtime_archive_sha256"], "signature": "ad-hoc",

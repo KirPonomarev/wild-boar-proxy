@@ -8,6 +8,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from .packaging import swift_target
+
 STRATEGY = "native_appkit_private_pipes"
 SURFACE = "native_wbp_launcher"
 ENTRYPOINT = "Contents/MacOS/WildBoarProxy"
@@ -45,6 +47,7 @@ def build(artifact: Path) -> None:
     try:
         _icon(source / "Graphite/Boar.png", artifact / ICON)
         subprocess.run(["/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-parse-as-library", "-O",
+                        "-target", swift_target(),
                         str(source / "CustomWidgets.swift"), str(source / "Graphite.swift"),
                         str(source / "MacLauncher/BoarPanel.swift"),
                         str(source / "MacLauncher/PersonalSetup.swift"),

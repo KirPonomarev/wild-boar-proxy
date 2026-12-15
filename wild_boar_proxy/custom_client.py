@@ -17,6 +17,7 @@ import tempfile
 from threading import Lock, Thread
 from typing import Any
 
+from .packaging import swift_target
 from .workflow_companion import CompanionError, WorkflowCompanion, _blocked
 
 HELPER = Path("Contents/Helpers/Codex Custom.app")
@@ -75,7 +76,7 @@ def build_helper(artifact: Path, version: str) -> None:
     )]
     try:
         subprocess.run(["/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-parse-as-library", "-O",
-                        *map(str, files), "-o", str(target)],
+                        "-target", swift_target(), *map(str, files), "-o", str(target)],
                        check=True, timeout=120)
         with tempfile.TemporaryDirectory() as tmp:
             grants = Path(tmp) / "grants.plist"

@@ -509,3 +509,11 @@ Active participants can retain the public name and base in their private
 roster after key removal. This is display information only. Sending requires
 a matching, enabled binding in the selected profile. Portable settings never
 silently convert a named binding to the provider default.
+
+Portable WBP.settings keeps schema 1 for standard endpoints. Schema 2 is
+required if any participant uses a named connection. Its public
+`connection` field has exactly `name` and `base_sha256` (lowercase SHA-256
+of the approved base URL encoded as UTF-8). No URL, profile identity,
+Keychain identifier or permission is imported from this field. The
+destination Mac resolves it against an explicitly enabled local service.
+The digest is only a comparison, never evidence of authority or ownership.

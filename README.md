@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.19**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.20**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,10 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.19 · Graphite Compact for macOS.** Keep an existing approved
+**0.9.20 · Graphite Compact for macOS.** The Apple Silicon DMG targets
+macOS 14.0 for both WBP interfaces. This is a compilation target.
+The separately installed official Codex client has its own requirements.
+Keep an existing approved
 deployment on its original separate profile. On a clean test Mac the new
 native setup flow can provision separate personal profiles. The official
 client supplies its interface, model selector, reasoning controls, project
@@ -806,8 +809,11 @@ Free-form instructions can contain personal details the checks cannot detect.
    or account switch starts during import.
 
 The format excludes profile data, permissions, history, diagnostics and
-credentials. Named services, CLI slots, Qwen workspace overrides and gateway pins require
-manual configuration. New API slots use the standard endpoint for the
+credentials. For named services, configure the same name, region and address
+on the second Mac first, with a locally authorized key. Check that destination
+in the import preview. Schema 2 stores a digest of the address, omitting
+the URL. Earlier versions cannot import schema 2. CLI slots, Qwen workspace
+overrides and gateway pins require manual configuration. Standard API slots use the preset for the
 specified region and start with thinking off. A previous 0.9.16 build
 can read the saved team. It has no import menu. Import merges participants.
 It cannot restore a previous login or remove later entries.

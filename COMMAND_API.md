@@ -2694,3 +2694,11 @@ manual catalogue lookup to that name, service, region, workspace, base
 and revision. A participant may select a registered service by name and
 base. Editing a participant cannot authorize a destination. Only the
 service settings pipe may register or change a binding.
+
+On the WBP launcher pipe, `settings_export` emits WBP.settings version 2
+only for teams with named services. `settings_preview` requires each named
+service to exist locally with its matching name, provider, region and
+address digest, and shows its local destination. `settings_apply` requires
+the same connection selection as the preview, including for services
+outside the current team. Cancellation, changed bindings and missing
+access never create a service, reveal a credential or dispatch a prompt.

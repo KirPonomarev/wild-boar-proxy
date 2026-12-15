@@ -4,10 +4,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import platform
 from typing import Any, Callable, Protocol
 
 
-WORKFLOW_DESKTOP_RELEASE_VERSION = "0.9.19"
+WORKFLOW_DESKTOP_RELEASE_VERSION = "0.9.20"
+MACOS_DEPLOYMENT_TARGET = "14.0"
+
+
+def swift_target() -> str:
+    # Pin both AppKit binaries independently of the SDK on the build Mac.
+    return f"{platform.machine()}-apple-macosx{MACOS_DEPLOYMENT_TARGET}"
 
 
 class PackagingPaths(Protocol):

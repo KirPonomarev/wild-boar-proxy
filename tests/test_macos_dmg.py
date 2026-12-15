@@ -53,12 +53,28 @@ class DiskImageTests(unittest.TestCase):
         self.assertEqual(len(list(self.folder.iterdir())), 3)
         self.assertEqual(info["sha256"], hashlib.sha256(image.read_bytes()).hexdigest())
         self.assertEqual(info["signature"], "ad-hoc")
+        self.assertEqual(info["macos_deployment_target"], "14.0")
         self.assertFalse(info["notarized"])
         self.assertEqual(info["source_url"], dmg.SOURCE + "/tree/" + COMMIT)
         self.assertEqual(image.with_suffix(".dmg.sha256").read_text(),
                          f"{info['sha256']}  {image.name}\n")
         self.assertNotIn("/Users/", json.dumps(info))
         self.assertNotIn("builder data", json.dumps(info))
+
+    def test_native_binaries_target_the_supported_os_instead_of_the_build_sdk(self):
+        self.assertEqual(packaging.MACOS_DEPLOYMENT_TARGET, dmg.MIN_MACOS)
+        with patch.object(packaging.platform, "machine", return_value="arm64"):
+            self.assertEqual(packaging.swift_target(), "arm64-apple-macosx14.0")
+        good = "    cmd LC_BUILD_VERSION\nplatform 1\n   minos 14.0\n   sdk 27.2\n"
+        with patch.object(dmg, "run", side_effect=["arm64", good]) as command:
+            dmg.verify_target(self.root / "example", self.root, {})
+        self.assertEqual(command.call_count, 2)
+        for arch, data in [("arm64 x86_64", good), ("arm64", ""), ("arm64", good * 2),
+                           ("arm64", good.replace("minos 14.0", "minos 27.2")),
+                           ("arm64", good.replace("platform 1", "platform 2"))]:
+            with self.subTest(arch=arch, data=data), patch.object(dmg, "run", side_effect=[arch, data]):
+                with self.assertRaises(ValueError):
+                    dmg.verify_target(self.root / "example", self.root, {})
 
     def test_stable_and_beta_are_distinct(self):
         image, info = self.files("stable")
@@ -150,6 +166,8 @@ class DiskImageTests(unittest.TestCase):
             self.assertIn(title, body)
             self.assertIn("LICENSE", body)
             self.assertIn("SHA-256", body)
+            self.assertIn(dmg.MIN_MACOS, body)
+            self.assertNotIn("GitHub Releases", body)
         workflow = (dmg.ROOT / ".github/workflows/macos-dmg.yml").read_text()
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn("contents: read", workflow)
