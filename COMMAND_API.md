@@ -2778,6 +2778,10 @@ the send when the private record cannot be verified or updated, another
 writer holds the lock or the retention limit is reached. All three are
 local refusals. A timeout after reservation still consumes that attempt.
 Local information commands remain available without this record.
+In 0.9.29 both local information commands and sends verify the current
+profile and roster first. If verification fails, the direct bridge reports
+`WBP_DESKTOP_CHANGED` locally and sends a bounded instruction over HTTP.
+It consumes no turn ID and records no external attempt in that case.
 
 ### Provider errors in the desktop chat
 

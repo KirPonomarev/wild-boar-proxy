@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.28**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.29**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.28 · Graphite Compact for macOS.** The Apple Silicon DMG targets
+**0.9.29 · Graphite Compact for macOS.** The Apple Silicon DMG targets
 macOS 14.0 for both WBP interfaces. This is a compilation target.
 The separately installed official Codex client has its own requirements.
 Keep an existing approved
@@ -288,7 +288,11 @@ You can also choose **Участники → Подключить API**. Save or
 service key, select its model and add your agent in **Участники**.
 If you disable a key shared by several agents, you can still remove
 those agents one at a time. Reconnect any remaining unavailable agents
-before using their API modes. To disconnect the
+before using their API modes. If the team changes while Custom is open,
+save your draft, close the dedicated window, refresh WBP and check the
+roster before reopening it. WBP checks common key shapes in names,
+instructions and workspace IDs. Put keys only in the dedicated field.
+To disconnect the
 last participant, clear **Подключить** and choose **Отключить участника**.
 Saved provider keys remain available. Before reverting to a build that
 requires an external participant, restore or add one in the newer build.
