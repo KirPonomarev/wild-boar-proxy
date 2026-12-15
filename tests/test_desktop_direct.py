@@ -3,6 +3,7 @@
 """Only isolated WBP profiles, ephemeral loopback and fake upstream transports."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 import hashlib
 import json
@@ -76,6 +77,88 @@ class DirectTests(unittest.TestCase):
                          [{"role": "user", "content": question}])
         self.assertNotIn("service_tier", self.fx.network.call_args.kwargs["payload"])
         self.fx.network.assert_called_once()
+
+    def test_restart_blocks_replay_and_unknown_continuation_until_explicit_quote(self):
+        first = responses.DirectTurns(self.team)
+        first.send(self.body, self.meta, self.sid)
+        journal = self.fx.providers.path.with_name("direct-turns.json")
+        self.assertEqual(journal.stat().st_mode & 0o777, 0o600)
+        for value in (self.sid, self.meta["turn_id"], "DIP", "reviewer", "сколько"):
+            self.assertNotIn(value, journal.read_text())
+        fresh = responses.DirectTurns(self.fx.make("api_only", {"DIP": "free"}))
+        with self.assertRaisesRegex(CompanionError, "Повторный"):
+            fresh.send(self.body, self.meta, self.sid)
+        history = [*self.body["input"], message("323", "assistant")]
+        for task in ("Дип, продолжи", "Продолжи прошлый расчёт", "Continue.", "/free @DIP продолжи",
+                     "Дип, продолжи с того места, где остановились.", "Continue where you left off.",
+                     "Продолжи, пожалуйста, предыдущий расчёт.", "Дополни свой ответ.", "Дальше."):
+            with self.subTest(task=task), self.assertRaisesRegex(CompanionError, "цитат"):
+                fresh.send(dict(self.body, input=[*history, message(task)]),
+                           dict(self.meta, turn_id=str(uuid.uuid4())), self.sid)
+        self.assertEqual(self.fx.network.call_count, 1)
+        corrected = dict(self.meta, turn_id=str(uuid.uuid4()))
+        with self.assertRaisesRegex(CompanionError, "цитат"):
+            fresh.send(dict(self.body, input=[message("Продолжи")]), corrected, self.sid)
+        quoted = "Продолжи расчёт по цитате «323». Прибавь три."
+        fresh.send(dict(self.body, input=[*history, message(quoted)]),
+                   corrected, self.sid)
+        self.assertEqual(self.fx.network.call_count, 2)
+
+    def test_unavailable_private_receipt_does_not_dispatch_or_break_local_info(self):
+        journal = self.fx.providers.path.with_name("direct-turns.json")
+        journal.write_text('{"truncated"')
+        journal.chmod(0o600)
+        with self.assertRaisesRegex(CompanionError, "журнал"):
+            responses.DirectTurns(self.team).send(self.body, self.meta, self.sid)
+        info = responses.DirectTurns(self.team).send(dict(self.body, input=[message("/team")]), self.meta, self.sid)
+        self.assertIn("DIP", info)
+        self.assertEqual(journal.read_text(), '{"truncated"')
+        journal.unlink()
+        with patch.object(responses, "write_record", side_effect=OSError("disk")):
+            with self.assertRaisesRegex(CompanionError, "журнал"):
+                responses.DirectTurns(self.team).send(self.body, self.meta, self.sid)
+        self.fx.network.assert_not_called()
+
+    def test_duplicate_after_timeout_and_concurrent_claims(self):
+        self.fx.network.side_effect = TimeoutError()
+        with self.assertRaises(CompanionError):
+            responses.DirectTurns(self.team).send(self.body, self.meta, self.sid)
+        with self.assertRaisesRegex(CompanionError, "Повторный"):
+            responses.DirectTurns(self.team).send(self.body, self.meta, self.sid)
+        self.fx.network.assert_called_once()
+        journal = self.fx.providers.path.with_name("direct-turns.json")
+        turn = str(uuid.uuid4())
+
+        def reserve(_):
+            try:
+                responses._claim_turn(journal, self.sid, turn)
+            except CompanionError:
+                return False
+            return True
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            self.assertEqual(sum(pool.map(reserve, range(16))), 1)
+        self.assertEqual(len(json.loads(journal.read_text())["turns"]), 2)
+
+    def test_private_receipts_prune_expired_only_and_fail_closed_when_full(self):
+        journal = self.fx.providers.path.with_name("direct-turns.json")
+        version = {"version": 1, "turns": {f"{i:064x}": 1_000_000 for i in range(10_000)}}
+        responses.write_record(journal, version)
+        with patch.object(responses.time, "time", return_value=1_010_000):
+            with self.assertRaisesRegex(CompanionError, "журнал"):
+                responses._claim_turn(journal, self.sid, self.meta["turn_id"])
+            self.assertEqual(json.loads(journal.read_text()), version)
+            version["turns"]["0" * 64] = 1
+            responses.write_record(journal, version)
+            responses._claim_turn(journal, self.sid, self.meta["turn_id"])
+            active = json.loads(journal.read_text())["turns"]
+            self.assertEqual(len(active), 10_000)
+            self.assertNotIn("0" * 64, active)
+            with self.assertRaisesRegex(CompanionError, "Повторный"):
+                responses._claim_turn(journal, self.sid, self.meta["turn_id"])
+        journal.write_text('{"version":1,"turns":{},"turns":{}}')
+        with self.assertRaisesRegex(CompanionError, "журнал"):
+            responses._claim_turn(journal, self.sid, self.meta["turn_id"])
 
     def test_free_followups_are_native_messages_without_headings_or_injected_turns(self):
         team = self.fx.make("api_only", {"DIP": "free"})

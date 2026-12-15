@@ -9,20 +9,23 @@ the same verified WBP adapter as an explicit MCP ask.
 from __future__ import annotations
 
 from collections import Counter, OrderedDict
+import fcntl
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 import re
 import secrets
 from threading import Event, Thread
+import time
 import uuid
 
 from . import desktop_panel
-from .custom_local import check_text
+from .custom_local import check_text, write_record
 from .custom_providers import _valid_model
 from .desktop_mcp import decode, encode
 from .desktop_team import DesktopTeam, _NATIVE, _fold
-from .workflow_companion import CompanionError
+from .workflow_companion import CompanionError, _private_directory, _private_file
 
 WINDOW_ENV = "WBP_DIRECT_WINDOW"
 WINDOW_HEADER = "X-WBP-Window"
@@ -82,6 +85,7 @@ _OPENERS = frozenset({
     "привет", "здравствуй", "здравствуйте", "спасибо", "пожалуйста", "скажи",
     "подскажи", "ответь", "проверь", "объясни", "расскажи", "смотри", "слушай",
     "да", "нет", "хорошо", "ладно", "например", "модель", "вот", "ок",
+    "продолжи", "продолжай", "продолжите", "continue", "resume",
     "hi", "hello", "hey", "thanks", "please", "yes", "no", "ok", "okay",
 })
 
@@ -147,6 +151,58 @@ def _plain_output(body: dict) -> bool:
     return (isinstance(text, dict) and not text.keys() - {"verbosity", "format"}
             and text.get("verbosity") in (None, "low", "medium", "high")
             and text.get("format") in (None, {"type": "text"}))
+
+
+# Guard short, context-only requests. A self-contained question with a
+# supplied extract, expression or code block is still an ordinary task.
+_FOLLOWUP = re.compile(
+    r"(?:пожалуйста,? )?(?:дальше|дополни (?:свой|предыдущий) ответ"
+    r"|продолж(?:и|ай|айте|ите|ить)(?:, пожалуйста,)?"
+    r"(?: (?:с (?:того места,? где (?:мы )?остановились|последнего шага)"
+    r"|(?:(?:прошл\w*|предыдущ\w*|последн\w*|этот|эту|свой) )?"
+    r"(?:расч[её]т|диалог|ответ|задачу|обсуждение|разговор|анализ|текст|пример|код|решение)))?"
+    r"(?: без повторов| и покажи результат)?"
+    r"|(?:please )?(?:continue|go on|resume)(?: where (?:you|we) left off"
+    r"| (?:the )?(?:previous|last) (?:answer|task|calculation))?)"
+    r"(?:,? (?:пожалуйста|please))?[.!?…]*", re.I
+)
+
+
+def _claim_turn(path, thread, turn):
+    """Reserve before sending. A failed or interrupted delivery remains spent."""
+    digest = hashlib.sha256(f"{thread}:{turn}".encode("ascii")).hexdigest()
+    try:
+        if path.parent.resolve(strict=True) != path.parent or not _private_directory(path.parent):
+            raise ValueError
+        # Lock the stable directory inode, not the atomically replaced file.
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            now = int(time.time())
+            try:
+                record = decode(_private_file(path, 1_000_000) + b"\n", 1_000_001)
+            except FileNotFoundError:
+                record = {"version": 1, "turns": {}}
+            entries = record.get("turns")
+            if (set(record) != {"version", "turns"} or type(record["version"]) is not int
+                    or record["version"] != 1 or not isinstance(entries, dict) or len(entries) > 10000
+                    or any(not re.fullmatch("[0-9a-f]{64}", key) or type(ts) is not int or ts <= 0
+                           for key, ts in entries.items())):
+                raise ValueError
+            active = {key: ts for key, ts in entries.items() if ts > now - 7 * 86400}
+            if digest in active:
+                raise CompanionError("WBP_DIRECT_REPLAY", _DUPLICATE)
+            if len(active) >= 10000:
+                raise ValueError
+            active[digest] = now
+            write_record(path, {"version": 1, "turns": active})
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except CompanionError:
+        raise
+    except (OSError, ValueError, RecursionError):
+        raise CompanionError("WBP_DIRECT_JOURNAL", "Не удалось проверить журнал повторов WBP. Запрос не отправлен.") from None
 
 
 class DirectTurns:
@@ -300,6 +356,7 @@ class DirectTurns:
                 break
             pairs.append((question, answer))
         if not pairs:
+            self._require_context(key[1], current)
             return current, ()
         pairs.reverse()
         if self.team.roles[key[1]] == "free":
@@ -309,6 +366,13 @@ class DirectTurns:
             return "\n".join(dialogue), dialogue
         history = "".join(f"Пользователь: {q}\nОтвет: {a}\n" for q, a in pairs)
         return f"Предыдущие реплики с этим участником:\n{history}\nТекущее задание:\n{current}", ()
+
+    def _require_context(self, alias, text):
+        match = _ADDRESS.match(text.strip())
+        if match and self.team.targets.get(_fold(match[2]), {}).get("alias") == alias:
+            text = text.strip()[match.end():].lstrip(" \t\r\n:,.!?;—–…")
+        if _FOLLOWUP.fullmatch(" ".join(text.split())):
+            raise CompanionError("WBP_DIRECT_CONTEXT", "Контекст не подтверждён. Вставьте цитату или полное задание. Запрос не отправлен.")
 
     def send(self, body, meta, thread):
         # The active role determines how verified history is represented.
@@ -339,10 +403,15 @@ class DirectTurns:
             raise CompanionError("WBP_DIRECT_REPLAY", _DUPLICATE)
         if len(self.seen) >= 10000:
             raise ValueError
-        self.seen.add((thread, turn))
         if local:
+            self.seen.add((thread, turn))
             return self._local_info(alias, command)
         task, dialogue = (step, ()) if fields else self._context(key, inputs, current)
+        if fields:
+            self._require_context(alias, step)
+        self.team.verify()
+        _claim_turn(self.team.client.state.adapter.path.with_name("direct-turns.json"), thread, turn)
+        self.seen.add((thread, turn))
         result = request({"op": "ask", "recipient": alias, "task": task, **fields},
                          direct_dialogue=dialogue, direct_step=bool(fields))
         if result["status"] != "ok":
