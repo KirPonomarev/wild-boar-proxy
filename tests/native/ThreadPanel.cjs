@@ -9,6 +9,7 @@ const view=fs.readFileSync('wild_boar_proxy/desktop_panel.html','utf-8');
 const data=JSON.parse(fs.readFileSync(0,'utf-8'));
 assert.equal(data.participants.length, 2);
 assert.equal(data.roles.length, 10);
+assert.equal(data.customStep, true);
 let tests=0;
 function run(writes,group,theme) {
  const dom = new JSDOM(view,{runScripts:'outside-only'});
@@ -40,6 +41,7 @@ function run(writes,group,theme) {
  assert.equal(id('controls').hidden,false);
  assert.equal(id('modes').hidden,group===1);
  assert.equal(d.querySelectorAll('.person').length,group);
+ assert.equal(id('role').querySelector('option[value=custom]'), null);
  assert.equal(d.querySelectorAll('script').length,1);
  assert.equal(d.documentElement.dataset.theme,theme);
  function insert(){
@@ -73,6 +75,46 @@ function run(writes,group,theme) {
       insert();tests++;
     }
     if(index) {
+      function chooseCustom() {
+        id('role').value='custom';
+        id('role').dispatchEvent(new w.Event('change'));
+        assert.equal(id('oneStep').hidden,false);
+        assert.equal(id('instruction').value,'');
+        assert.equal(id('insert').disabled,true);
+        id('insert').click();
+        assert.equal(sent.length,0);
+      }
+      function enter(text) {
+        id('instruction').value=text;
+        id('instruction').dispatchEvent(new w.Event('input'));
+      }
+      const direction='Дай ответ "кратко".\nПроверь только расчёт.';
+      const name=roster.participants[index].name;
+      chooseCustom();
+      enter('  ');
+      assert.equal(id('draft').textContent,'');
+      enter('x'.repeat(4097));
+      assert.equal(id('insert').disabled,true);
+      enter(direction);
+      assert.equal(id('draft').textContent,'$wbp /custom @'+name+' '+JSON.stringify(direction)+' ');
+      insert();tests++;
+      id('delegate').click();
+      assert.equal(id('instruction').value,direction);
+      assert.ok(id('draft').textContent.includes('@'+name));
+      assert.ok(id('draft').textContent.includes(JSON.stringify(direction)));
+      insert();tests++;
+      id('chain').click();
+      assert.equal(id('instruction').value,'');
+      assert.equal(id('oneStep').hidden,true);
+      assert.ok(!id('draft').textContent.includes('расчёт'));
+      id('direct').click();
+      chooseCustom(); enter(direction);
+      d.querySelectorAll('.person')[index-1].click();
+      assert.equal(id('instruction').value,'');
+      assert.equal(id('oneStep').hidden,true);
+      assert.ok(!id('draft').textContent.includes('расчёт'));
+      d.querySelectorAll('.person')[index].click();
+      id('role').value='free';id('role').dispatchEvent(new w.Event('change'));
       id('delegate').click();
       assert.equal(d.querySelectorAll('.person').length,group-1);
       assert.ok(id('draft').textContent.startsWith('Codex,'));
@@ -89,8 +131,31 @@ function run(writes,group,theme) {
     }
  }
  assert.equal(sent.length,0);
+ if(group>1) {
+    id('direct').click();d.querySelectorAll('.person')[1].click();
+    id('role').value='custom';id('role').dispatchEvent(new w.Event('change'));
+    id('instruction').value='Исчезни';id('instruction').dispatchEvent(new w.Event('input'));
+    assert.ok(id('draft').textContent.includes('Исчезни'));
+    if(writes) {
+      id('insert').click();
+      const stale=sent.shift().frame;
+      assert.equal(stale.params._meta['openai/message'].send,false);
+      assert.equal(id('instruction').disabled,true);
+      send(frame);send({id:stale.id,result:{}});
+    } else send(frame);
+    assert.equal(id('instruction').value,'');
+    assert.equal(id('instruction').disabled,false);
+    assert.ok(!id('draft').textContent.includes('Исчезни'));
+    assert.ok(!id('status').textContent.includes('Черновик в чате'));
+    const old=structuredClone(frame);
+    delete old.params.structuredContent.customStep;
+    send(old);d.querySelectorAll('.person')[1].click();
+    assert.equal(id('role').querySelector('option[value=custom]'),null);
+ }
  send({method:'ui/notifications/tool-result',params:{isError:true}});
  assert.equal(id('controls').hidden,true);
+ assert.equal(id('draft').textContent,'');
+ id('insert').click();assert.equal(sent.length,0);
  w.close();
 }
 for(const group of [1,2,3,4]) for(const writes of [true,false]) for(const theme of ['dark','light'])run(writes,group,theme);

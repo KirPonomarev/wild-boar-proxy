@@ -406,6 +406,89 @@ class TeamTests(unittest.TestCase):
         self.assertEqual(self.team.request(ask())["value"]["role"], "Разработчик")
         self.assertEqual(self.network.call_count, len(API_ROLES) + 1)
 
+    def test_custom_step_keeps_both_named_participants_and_the_free_default(self):
+        from tests.test_custom_providers import slot
+        self.providers.save([slot(alias="Шерлок", nicknames=["Sherlock", "Шерлоку"]),
+                             slot(alias="Сова")], 1)
+        choices = {"Codex": "orchestrator", "Шерлок": "free", "Сова": "free"}
+        team = self.make(choices=choices.copy())
+        server = desktop_mcp.Stdio(team.request)
+        for frame in start():
+            server.reply(frame)
+        schema = next(x["inputSchema"] for x in team.catalogue() if x["name"] == "ask")
+        self.assertIs(team.request({"op": "participants"})["value"]["customStep"], True)
+        self.assertIn("custom", schema["properties"]["role"]["enum"])
+        self.assertEqual(schema["properties"]["instruction"]["maxLength"], 4096)
+        self.assertEqual(set(schema["required"]), {"recipient", "task"})
+        self.network.assert_not_called()
+        instruction = "Рассмотри как редактор.\nОставь одну строку."
+        task = "Проверь 17 × 19"
+        args = dict(recipient="@Шерлоку", task=task, role="custom", instruction=instruction)
+        request = packet("tools/call", 41, name="ask", arguments=args)
+        result = server.reply(request)["result"]
+        self.assertFalse(result["isError"])
+        value = json.loads(result["content"][0]["text"])
+        self.assertEqual((value["recipient"], value["role"], value["reply"]),
+                         ("Шерлок", "Своя инструкция", "323"))
+        message = self.network.call_args.kwargs["payload"]["messages"]
+        self.assertEqual(sum(m["content"].count(instruction) for m in message), 1)
+        self.assertEqual(sum(m["content"].count(task) for m in message), 1)
+        self.assertEqual(team.roles, choices)
+        for public in (result, team.deliveries, team.catalogue(), team.request({"op": "participants"}),
+                       team.request({"op": "team"}), team.request({"op": "resources"})):
+            self.assertNotIn("Рассмотри как редактор", json.dumps(public, ensure_ascii=False))
+        replay = team.request(dict(ask("Sherlock", task), role="reviewer"))
+        self.assertEqual(replay["machine_error_code"], "WBP_DESKTOP_DUPLICATE")
+        self.network.assert_called_once()
+        for name in ("Сова", "Шерлок"):
+            result = team.request(ask(name, "Проверь ещё раз"))["value"]
+            self.assertEqual((result["recipient"], result["role"]), (name, "Свободная"))
+            self.assertEqual(self.network.call_args.kwargs["payload"]["messages"],
+                             [{"role": "user", "content": "Проверь ещё раз"}])
+        self.assertEqual(self.network.call_count, 3)
+
+    def test_custom_step_needs_a_complete_explicit_pair_at_both_boundaries(self):
+        server = desktop_mcp.Stdio(self.team.request)
+        for frame in start():
+            server.reply(frame)
+        invalid = [{"role": "custom"}, {"instruction": "Кратко"},
+                   {"role": "custom", "instruction": "Кратко", "extra": True}]
+        invalid.extend({"role": role or "plain", "instruction": "Кратко"} for role in API_ROLES)
+        for index, fields in enumerate(invalid):
+            with self.subTest(index=index):
+                args = dict(recipient="DIP", task="Проверь", **fields)
+                reply = server.reply(packet("tools/call", 50 + index, name="ask", arguments=args))
+                self.assertEqual(reply["error"]["code"], -32602)
+                self.assertEqual(self.team.request(dict(args, op="ask"))["machine_error_code"], "WBP_DESKTOP_INPUT")
+        for value in ("", " ", "а" * 4097, None, False, [], {"x": 1}, "строка\0строка",
+                      "файл /Users/example/notes", '{"cookie":"demo"}', "\ud800"):
+            r = self.team.request(dict(ask(), role="custom", instruction=value))
+            self.assertEqual(r["machine_error_code"], "WBP_DESKTOP_PRIVATE")
+        for name in ("Codex", "Неизвестный"):
+            result = self.team.request(dict(ask(name), role="custom", instruction="Проверь числа"))
+            self.assertEqual(result["machine_error_code"], "WBP_DESKTOP_UNKNOWN")
+        direct = self.make("api_only", {"DIP": "free"})
+        api = next(x["inputSchema"] for x in direct.catalogue() if x["name"] == "ask")
+        self.assertNotIn("custom", api["properties"]["role"]["enum"])
+        self.assertNotIn("instruction", api["properties"])
+        self.assertNotIn("customStep", direct.request({"op": "participants"})["value"])
+        self.assertEqual(direct.request(dict(ask(), role="custom", instruction="В одну строку"))["status"], "blocked")
+        self.network.assert_not_called()
+        self.assertEqual(self.team.request(dict(ask(), role="custom", instruction="я" * 4096))["status"], "ok")
+        self.network.assert_called_once()
+
+    def test_custom_step_delivery_failure_never_changes_the_saved_role(self):
+        self.network.return_value.payload["choices"][0]["message"]["content"] = ""
+        fields = dict(ask(), role="custom", instruction="Пропусти вводную часть")
+        response = self.team.request(fields)
+        self.assertEqual(response["status"], "blocked")
+        self.assertNotIn(fields["instruction"], str(response))
+        self.assertEqual(self.team.request(ask("@Дип"))["machine_error_code"], "WBP_DESKTOP_DUPLICATE")
+        self.network.assert_called_once()
+        self.network.return_value.payload["choices"][0]["message"]["content"] = "323"
+        self.assertEqual(self.team.request(ask(task="Следующая задача"))["value"]["role"], "Разработчик")
+        self.assertNotIn(fields["instruction"], str(self.network.call_args.kwargs["payload"]))
+
     def test_private_instructions_absent_from_panel(self):
         team = self.make(choices={"Codex": {"custom": "User-defined guidance"}, "DIP": "scanner"})
         for item in ({"op": "participants"}, {"op": "mentions", "query": ""}, {"op": "resources"}):

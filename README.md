@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.14**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.15**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.14 · Graphite Compact for macOS.** Keep an existing approved
+**0.9.15 · Graphite Compact for macOS.** Keep an existing approved
 deployment on its original separate profile. On a clean test Mac the new
 native setup flow can provision separate personal profiles. The official
 client supplies its interface, model selector, reasoning controls, project
@@ -351,6 +351,27 @@ Use `$wbp /free Дип, сравни эти варианты` for one step. The 
 uses the launch choice again. A free role keeps the existing routing,
 context limits, payment checks and permissions. In **Только API** the
 same participant can still see the verified prior turns described below.
+
+#### One instruction for a single task
+
+In **Codex + API**, an explicit `$wbp /custom @Шерлок "Ответь одной строкой" Проверь расчёт 17 × 19`
+asks the named API participant to follow the quoted instruction for this
+task. Substitute a name from your team. The WBP tool accepts `role=custom`
+with a separate `instruction` of up to 4,096 characters. Both the instruction
+and task go to the chosen provider in one paid request. The next request
+uses the role selected in WBP again. The tool rejects an incomplete pair
+and keeps its duplicate check across role changes.
+
+If **Команда WBP** is available in the thread, choose the API participant,
+select **Своя инструкция** under **Роль на этот шаг**, and enter the text.
+Use **Вставить в чат** or copy the preview. Add your task in Codex and
+check the draft before sending it. Switching participants clears that text.
+
+The bundled guide explains this shorthand to the current Codex model.
+The model interprets the text. An isolated tool test can verify the route
+and the outgoing fields, but cannot prove what a particular model will
+interpret in the official client. In **Только API** use the launcher's
+role picker. Returning to 0.9.14 removes the one-step instruction field.
 
 #### Direct API in Codex
 

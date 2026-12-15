@@ -23,7 +23,7 @@ small,.hint,#status{font-size:12px;color:var(--sub)}
 header small{margin-left:auto}
 button,select{font:inherit;cursor:pointer;color:inherit}
 button{border:0;background:none;min-height:36px;font-weight:500;justify-content:center;gap:8px;line-height:1.2}
-button:focus-visible,select:focus-visible,#draft:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+button:focus-visible,select:focus-visible,textarea:focus-visible,#draft:focus-visible{outline:2px solid var(--green);outline-offset:2px}
 button:disabled{opacity:.55;cursor:default}
 .mode{padding:3px;gap:3px;border-radius:10px;background:var(--dim)}
 .mode button{flex:1;padding:6px;min-height:32px;font-size:13px;border-radius:7px}
@@ -39,7 +39,8 @@ button:disabled{opacity:.55;cursor:default}
 .name small{font-weight:400}
 .tick{flex:0 0 16px;width:16px;height:16px;border:1px solid var(--line);border-radius:100%}
 [aria-pressed=true] .tick{border:5px solid var(--green)}
-select{width:100%;max-width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--paper);min-height:37px;text-overflow:ellipsis}
+select,textarea{width:100%;max-width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--paper);min-height:37px;text-overflow:ellipsis}
+textarea{display:block;color:inherit;font:inherit;resize:vertical;min-height:64px}
 label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 0 6px}
 #people{margin-top:12px}
 #names{font-size:12px;margin:8px 2px 0;overflow-wrap:anywhere;color:var(--sub)}
@@ -70,6 +71,11 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
 <div id="step">
 <label for="role">Роль на этот шаг</label>
 <select id="role"></select>
+<div id="oneStep" hidden>
+<label for="instruction">Инструкция на один шаг</label>
+<textarea id="instruction" rows="2" maxlength="4096" autocomplete="off" spellcheck="false"
+          placeholder="Например, проверь только расчёты"></textarea>
+</div>
 </div>
 <div id="plan" hidden>
 <label for="scenario">Сценарий</label>
@@ -108,6 +114,12 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
     const label = roleTitle(role);
     const instruction = label ? 'Роль на этот шаг — «' + label + '» (' + role + '). ' : '';
     const name = target.name;
+    const custom = mode !== 'chain' && !target.native && roster.customStep === true && role === 'custom';
+    const field = el('instruction');
+    el('oneStep').hidden = !custom;
+    if (!custom) field.value = '';
+    const text = field.value.trim();
+    const missing = custom && (!text || field.value.length > field.maxLength);
     let draft;
     if (mode === 'chain') {
       // The workflow sets the task. Keep a free participant's role intact.
@@ -118,6 +130,9 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
         handoff: 'Codex, поручи @' + name + ' исследование' + preset('researcher') + ', проверь факты и дай итог. '
       };
       draft = flow[el('scenario').value];
+    } else if (custom) {
+      const start = mode === 'delegate' ? 'Codex, подготовь задание для @' + name + ' и проверь ответ. Инструкция ' : '@' + name + ' ';
+      draft = missing ? '' : '$wbp /custom ' + start + JSON.stringify(text) + ' ';
     } else if (mode === 'delegate') {
       draft = 'Codex, подготовь задание для @' + name + ' и проверь ответ. ' +
         (label ? 'Роль исполнителя — «' + label + '» (' + role + '). ' : '');
@@ -126,13 +141,15 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
     }
     el('draft').textContent = draft;
     el('cost').textContent = target.native ? 'Модель выбирается в Codex. Допиши задачу в чате.' :
+      custom ? 'Допиши задачу в чате. При отправке участник получит и инструкцию, и задачу. Вызов API платный.' :
       'Допиши задачу в чате. Внешний API платный. Вставка текста не вызывает API.';
     if (!sending) {
-      el('insert').disabled = !writable;
-      message(writable ? '' : 'Скопируй начало сообщения в чат. Эта версия не поддерживает вставку черновиков.');
+      el('insert').disabled = !writable || missing;
+      if (missing) message('Добавь инструкцию на один шаг. Задачу допишешь в чате.');
+      else message(writable ? '' : 'Скопируй начало сообщения в чат. Эта версия не поддерживает вставку черновиков.');
     }
   }
-  function paint() {
+  function paint(previousRole) {
     const actor = roster.participants[selected];
     modes.forEach(key => el(key).setAttribute('aria-pressed',String(mode === key)));
     el('step').hidden = mode === 'chain';
@@ -172,12 +189,21 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
       if (actor.native && entry.value === 'free') continue;
       el('role').add(new Option(entry.title + '  ' + entry.command, entry.value));
     }
+    if (!actor.native && roster.customStep === true) el('role').add(new Option('Своя инструкция  /custom','custom'));
+    if (previousRole && mode !== 'chain') el('role').value = previousRole;
     preview();
   }
   function theme(value) {
     if (['light','dark'].includes(value)) document.documentElement.dataset.theme = value;
   }
+  function resetDraft() {
+    sending = null; roster = null;
+    el('instruction').value = el('draft').textContent = '';
+    el('oneStep').hidden = el('insert').disabled = true;
+    el('instruction').disabled = el('role').disabled = el('scenario').disabled = false;
+  }
   function receive(data) {
+    resetDraft();
     if (data.isError || !Array.isArray(data.structuredContent?.participants) ||
         !Array.isArray(data.structuredContent?.roles) || !data.structuredContent.participants[0]?.native) {
       message('Команда недоступна. Проверь статус в WBP.', true);
@@ -191,19 +217,18 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
   }
   modes.forEach(key => el(key).addEventListener('click', () => {
     if (sending || !roster || mode === key || (key !== 'direct' && roster.participants.length < 2)) return;
+    const previous = selected;
     mode = key;
     if (key !== 'direct' && roster.participants[selected].native) selected = 1;
-    const before = el('role').value;
-    const same = el('people').querySelector('[aria-pressed=true] strong')?.textContent === roster.participants[selected].name;
-    paint();
-    if (same) { el('role').value = before; preview(); }
+    paint(previous === selected ? el('role').value : undefined);
   }));
   el('role').onchange = el('scenario').onchange = preview;
+  el('instruction').oninput = () => { if (roster && !sending) preview(); };
   el('insert').onclick = () => {
-    if (!ready || !writable || sending || !roster) return;
+    if (!ready || !writable || sending || !roster || !el('draft').textContent) return;
     const id = ++sequence;
     sending = id;
-    el('insert').disabled = el('role').disabled = el('scenario').disabled = true;
+    el('instruction').disabled = el('insert').disabled = el('role').disabled = el('scenario').disabled = true;
     message('Вставляю черновик…');
     emit({id,method:'ui/message',params:{role:'user',content:[{type:'text',text:el('draft').textContent}],
           _meta:{'openai/message':{target:'active',send:false}}}});
@@ -212,7 +237,7 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
     },8000);
   };
   function complete(text,error) {
-    el('role').disabled = el('scenario').disabled = false;
+    el('instruction').disabled = el('role').disabled = el('scenario').disabled = false;
     el('insert').disabled = !writable;
     message(text,error);
   }
@@ -234,7 +259,7 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
     else if (data.method === 'ui/notifications/host-context-changed') theme(data.params?.theme);
     else if (data.method === 'ping') emit({id:data.id,result:{}});
     else if (data.method === 'ui/resource-teardown') {
-      sending = null; writable = false; roster = null;
+      resetDraft(); writable = false;
       el('controls').hidden = true;
       emit({id:data.id,result:{}});
     } else if (sending && data.id === sending) {

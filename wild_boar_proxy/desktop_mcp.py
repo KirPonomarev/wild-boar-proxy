@@ -18,7 +18,7 @@ from typing import BinaryIO, Callable
 FRAME = 128 * 1024
 RESPONSE = 512 * 1024
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 FAILURE = "WBP недоступен. Доставка не подтверждена. Не повторяйте запрос автоматически."
 
 
@@ -138,9 +138,11 @@ class Stdio:
             return error(-32601, "Method not found")
         name, args = params.get("name"), params.get("arguments", {})
         fields = {"team": (set(),), "participants": (set(),), "mentions": ({"query"},),
-                  "ask": ({"recipient", "task"}, {"recipient", "task", "role"})}
+                  "ask": ({"recipient", "task"}, {"recipient", "task", "role"},
+                          {"recipient", "task", "role", "instruction"})}
         if (not isinstance(name, str) or name not in fields or not isinstance(args, dict)
-                or set(params) - {"name", "arguments", "_meta"} or set(args) not in fields[name]):
+                or set(params) - {"name", "arguments", "_meta"} or set(args) not in fields[name]
+                or (name == "ask" and ("instruction" in args) != (args.get("role") == "custom"))):
             return error(-32602, "Invalid tool or arguments")
         if len(self.used) >= 4096 or ident in self.used:
             return error(-32600, "Duplicate or exhausted request id")

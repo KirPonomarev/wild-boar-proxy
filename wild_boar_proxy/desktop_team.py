@@ -169,6 +169,13 @@ class DesktopTeam:
                 "type": "string", "enum": [key or "plain" for key in API_ROLES],
                 "description": "Только при явном выборе роли на этот шаг. free передаёт задание без инструкций WBP.",
             }
+            if self.mode == "chatgpt_plus_api":
+                schema["properties"]["role"]["enum"].append("custom")
+                schema["properties"]["instruction"] = {
+                    "type": "string", "minLength": 1, "maxLength": 4096,
+                    "description": ("Только с role=custom. Передай выбранному участнику явную инструкцию "
+                                    "пользователя на один шаг. Без истории, путей и личных данных."),
+                }
             tools.append({
                 "name": "ask", "title": "Поручить задачу через WBP",
                 "description": (
@@ -214,7 +221,10 @@ class DesktopTeam:
             if data == {"op": "catalogue"}:
                 return _ok(self.catalogue())
             if data == {"op": "participants"}:
-                return _ok(desktop_panel.roster(self.descriptions))
+                roster = desktop_panel.roster(self.descriptions)
+                if self.mode == "chatgpt_plus_api" and self.targets:
+                    roster["customStep"] = True
+                return _ok(roster)
             if data == {"op": "resources"}:
                 return _ok(desktop_panel.resources(self.descriptions))
             if isinstance(data, dict) and data.get("op") == "resource" and set(data) == {"op", "uri"}:
@@ -229,9 +239,14 @@ class DesktopTeam:
                                "По явному поручению подготовь задание для указанного участника, "
                                "используй ask, затем проверь ответ и подведи итог в этом треде.")
                 return _ok({"participants": self.descriptions, "primary_instruction": instruction})
-            if (not isinstance(data, dict) or data.get("op") != "ask"
-                    or set(data) not in ({"op", "recipient", "task"}, {"op", "recipient", "task", "role"})
-                    or ("role" in data and data["role"] not in [key or "plain" for key in API_ROLES])):
+            if not isinstance(data, dict) or data.get("op") != "ask":
+                return _blocked("WBP_DESKTOP_INPUT", "Неверные поля задания.")
+            if data.get("role") == "custom":
+                if (self.mode != "chatgpt_plus_api"
+                        or set(data) != {"op", "recipient", "task", "role", "instruction"}):
+                    return _blocked("WBP_DESKTOP_INPUT", "Укажите инструкцию и задание на один шаг.")
+            elif (set(data) not in ({"op", "recipient", "task"}, {"op", "recipient", "task", "role"})
+                  or ("role" in data and data["role"] not in [key or "plain" for key in API_ROLES])):
                 return _blocked("WBP_DESKTOP_INPUT", "Неверные поля задания.")
             return self._ask(data, direct_dialogue)
         except (ValueError, KeyError, TypeError, CompanionError, OSError):
@@ -255,10 +270,18 @@ class DesktopTeam:
         self.last = {k: v for k, v in self.last.items() if now - v < 60}
         if digest in self.last:
             return _blocked("WBP_DESKTOP_DUPLICATE", "Такое задание уже передано. Повтор остановлен.")
-        selected = self.roles[alias] if "role" not in data else ("" if data["role"] == "plain" else data["role"])
-        role = _instruction(selected)
-        if _PRIVATE_PATH.search(role):
-            return _blocked("WBP_DESKTOP_PRIVATE", "В роли есть закрытые данные.")
+        selected = self.roles[alias]
+        if data.get("role") == "custom":
+            selected = {"custom": data["instruction"]}
+        elif "role" in data:
+            selected = "" if data["role"] == "plain" else data["role"]
+        try:
+            role = _instruction(selected)
+            if _PRIVATE_PATH.search(role) or (isinstance(selected, dict) and public_text(role) != role):
+                raise ValueError
+            role.encode("utf-8")
+        except (ValueError, CompanionError):
+            return _blocked("WBP_DESKTOP_PRIVATE", "Проверьте длину инструкции и уберите личные данные.")
         self.verify()
         try:
             with self.client.state.adapter.native_turn(
