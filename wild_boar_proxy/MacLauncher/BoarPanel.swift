@@ -183,6 +183,8 @@ final class BoarPanel: Surface {
     var adjustSize: () -> Void = {}
     var chooseStorage: (@escaping (Bool?) -> Void) -> Void = { $0(false) }
     var beginSetup: (@escaping (String?) -> Void) -> Void = { $0("Повторите проверку установки.") }
+    var addProfile: (String, @escaping (String?) -> Void) -> Void = { _, done in done("Повторите проверку установки.") }
+    private var profileMessage: String?
     private var offerFolder = false
     private(set) var rows = [RoleRow]()
     private(set) var snapshot = Packet()
@@ -409,6 +411,7 @@ final class BoarPanel: Surface {
         if !idle {
             info.stringValue = waiting == "folder" ? "Ожидаю подтверждения папки WBP…" :
                 waiting == "profile_setup" ? "Ожидаю подтверждения отдельного входа…" :
+                waiting == "profile_switch" || waiting == "profile_add" ? "Проверяю профили Codex…" :
                 waiting == "status" ? "Проверяю настройки…" :
                 waiting == "verify_update" ? "Сверяю подпись, профиль и доступные модели…" :
                 waiting == "restore_profile" ? "Проверяю временные настройки…" :
@@ -554,6 +557,49 @@ final class BoarPanel: Surface {
         }
         info.toolTip = info.stringValue
     }
+    private func chooseProfile() {
+        // AppKit still reports the closing consent sheet inside its completion.
+        // The next sheet is queued by beginSheetModal on that same parent.
+        guard let window, !opened, valid, waiting.isEmpty,
+              officialState == "ready" else { return }
+        let revision = snapshot.s("revision"), selection = snapshot.s("selection")
+        let current = snapshot.n("personalIndex"), names = snapshot.rows("personalChoices")
+        guard !selection.isEmpty, names.indices.contains(current) else { return }
+        let alert = NSAlert()
+        alert.messageText = "Профили Codex"
+        alert.informativeText = "Сейчас выбран \(profile.stringValue). Каждый профиль хранит свои чаты, команду и доступ к API. После смены проверьте роли и нажмите «Открыть Codex»."
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 310, height: 28))
+        picker.setAccessibilityLabel("Другой профиль Codex")
+        for (index, item) in names.enumerated() where index != current && !item.s("label").isEmpty {
+            picker.addItem(withTitle: "№\(index + 1)  \(item.s("label")) · \(item.s("plan").capitalized)")
+            picker.lastItem?.tag = index
+        }
+        var actions = [String]()
+        if picker.numberOfItems > 0 {
+            picker.selectItem(at: 0)
+            alert.accessoryView = picker
+            alert.addButton(withTitle: "Переключить")
+            actions.append("profile_switch")
+        }
+        if snapshot.b("canAddPersonal") {
+            alert.addButton(withTitle: "Добавить профиль")
+            actions.append("profile_add")
+        }
+        alert.addButton(withTitle: "Отмена")
+        alert.beginSheetModal(for: window) { [weak self] answer in
+            let index = answer.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            guard let self, actions.indices.contains(index), !self.opened, self.valid, self.waiting.isEmpty,
+                  self.snapshot.s("revision") == revision, self.snapshot.s("selection") == selection else { return }
+            let action = actions[index]
+            var packet: Packet = ["action":action, "revision":revision, "selection":selection]
+            if action == "profile_switch" {
+                guard let target = picker.selectedItem?.tag, names.indices.contains(target), target != current else { return }
+                packet["position"] = target
+            }
+            self.send(packet)
+        }
+    }
+
     func settings(profile: Bool = false) {
         guard preferences.isEnabled else { return }
         if let allowed = snapshot["externalConsent"] as? Bool, profile || !allowed {
@@ -563,13 +609,17 @@ final class BoarPanel: Surface {
             let locked = opened || !valid || officialState != "ready"
             sheet.informativeText = (allowed ? "Внешние API разрешены." : "Включён только Codex.") +
                 "\n\nЗадачи, отправленные участникам API, обрабатываются внешними сервисами и могут быть платными." +
-                (locked ? "\n\nЧтобы изменить доступ, закройте отдельное окно и проверьте статус." : "")
+                (locked ? "\n\nСохраните черновик, дождитесь ответа и закройте отдельное окно перед изменением профиля или доступа." : "")
             let revision = snapshot.s("revision")
+            let manage = !locked && !snapshot.s("selection").isEmpty
             if !locked { sheet.addButton(withTitle: allowed ? "Отключить API" : "Разрешить API") }
+            if manage { sheet.addButton(withTitle: "Профили…") }
             sheet.addButton(withTitle: locked ? "Готово" : "Отмена")
             sheet.beginSheetModal(for: window) { [weak self] answer in
-                guard let self, !locked, answer == .alertFirstButtonReturn, !self.opened,
+                guard let self, !locked, !self.opened,
                       revision == self.snapshot.s("revision") else { return }
+                if manage && answer == .alertSecondButtonReturn { self.chooseProfile(); return }
+                guard answer == .alertFirstButtonReturn else { return }
                 self.send(["action":"api_consent", "enabled": !allowed, "revision":revision])
             }
             return
@@ -711,6 +761,31 @@ final class BoarPanel: Surface {
     func receive(_ result: Packet) {
         let request = waiting
         waiting = ""
+        if request == "profile_switch" || request == "profile_add" {
+            let selection = snapshot.s("selection")
+            reset()
+            profile.stringValue = "Проверяю профиль…"
+            profile.toolTip = profile.stringValue
+            mode.selectedSegment = 1
+            plotChoice = nil
+            awaitingPreferences = true
+            guard result.s("status") == "ok", result.s("machine_error_code") == "OK",
+                  result.s("changeProfile") == request else {
+                profileMessage = "Смена профиля не подтверждена. Проверьте выбранное имя."
+                check()
+                return
+            }
+            if request == "profile_switch" { check(); return }
+            waiting = "profile_setup"
+            update()
+            addProfile(selection) { [weak self] message in
+                guard let self, self.waiting == "profile_setup" else { return }
+                self.waiting = ""
+                self.profileMessage = message
+                self.check()
+            }
+            return
+        }
         if request == "api_consent" && result.b("consentSaved") && result.s("status") == "ok" {
             check()
             return
@@ -844,6 +919,9 @@ final class BoarPanel: Surface {
         profile.stringValue = plan.isEmpty || name.lowercased().hasSuffix(" " + plan.lowercased())
             ? name : "\(name) · \(plan.capitalized)"
         if name.isEmpty { profile.stringValue = "Профиль не подтверждён" }
+        else if result.rows("personalChoices").count > 1 {
+            profile.stringValue = "№\(result.n("personalIndex") + 1)  " + profile.stringValue
+        }
         profile.toolTip = profile.stringValue
         let anyCLI = actors.contains { $0.s("transport") == "cli" }
         let solo = (actors.count == 1 && actors[0].b("primary")) || (result["externalConsent"] as? Bool == false)
@@ -853,7 +931,10 @@ final class BoarPanel: Surface {
             (solo ? "Добавьте участника в настройках, чтобы включить режимы с API." : nil)
         mode.setLabel(anyCLI && !result.b("official") ? "Codex + агенты" : "Codex + API", forSegment: 0)
         mode.setLabel(anyCLI ? "Только агенты" : "Только API", forSegment: 2)
-        if request == "verify_update" && result.s("desktopState") == "ready" && !changed && ready {
+        if let message = profileMessage {
+            profileMessage = nil
+            show(message, error: true)
+        } else if request == "verify_update" && result.s("desktopState") == "ready" && !changed && ready {
             show("Версия \(result.s("desktopVersion")) проверена · \(name). Можно открыть Codex.")
         } else {
             show(changed && ready && !opened ? "Профиль или команда изменились. Проверьте роли." : "")

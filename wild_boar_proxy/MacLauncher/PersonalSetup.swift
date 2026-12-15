@@ -26,7 +26,7 @@ final class PersonalSetup {
         try input.write(contentsOf: data)
     }
 
-    func begin(_ done: @escaping (String?) -> Void) {
+    func begin(addingTo revision: String? = nil, _ done: @escaping (String?) -> Void) {
         guard phase == .idle, parent.attachedSheet == nil else {
             done("Сначала закройте предыдущее окно входа.")
             return
@@ -34,11 +34,11 @@ final class PersonalSetup {
         completion = done
         phase = .label
         let sheet = NSAlert()
-        sheet.messageText = "Отдельный профиль Codex"
+        sheet.messageText = revision == nil ? "Отдельный профиль Codex" : "Добавить профиль Codex"
         sheet.informativeText = "Назовите профиль на этом Mac. Вход пройдёт на сайте OpenAI. Проверьте там аккаунт перед подтверждением."
         let label = NSTextField(frame: NSRect(x: 0, y: 0, width: 310, height: 26))
         label.placeholderString = "Имя профиля"
-        label.stringValue = "Codex Custom"
+        label.stringValue = revision == nil ? "Codex Custom" : ""
         label.setAccessibilityLabel("Имя профиля WBP")
         sheet.accessoryView = label
         sheet.addButton(withTitle: "Получить код")
@@ -52,11 +52,11 @@ final class PersonalSetup {
                 self.finish("Имя должно содержать от 1 до 40 символов.")
                 return
             }
-            self.start(label: name)
+            self.start(label: name, addingTo: revision)
         }
     }
 
-    private func start(label: String) {
+    private func start(label: String, addingTo revision: String?) {
         let task = Process(), requests = Pipe(), replies = Pipe()
         task.executableURL = executable
         task.currentDirectoryURL = URL(fileURLWithPath: "/")
@@ -71,7 +71,11 @@ final class PersonalSetup {
             try task.run()
             running = task
             input = requests.fileHandleForWriting
-            try send(["action": "begin", "label": label])
+            if let revision {
+                try send(["action": "add", "label": label, "selection": revision])
+            } else {
+                try send(["action": "begin", "label": label])
+            }
         } catch { finish("Не удалось начать отдельный вход."); return }
         showProgress("Получаю код входа…", "Проверяю установленное приложение и пустой профиль.")
         let reader = replies.fileHandleForReading
@@ -191,9 +195,21 @@ final class PersonalSetup {
         // EOF asks only our setup subprocess to discard the pending login.
         try? input?.close()
         input = nil
+        let retiringSetup = running
         running = nil
         let done = completion
         completion = nil
-        done?(message)
+        // Wait off the main queue until the one-shot child releases its installation lock.
+        if let child = retiringSetup, child.isRunning {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let limit = DispatchTime.now() + .seconds(5)
+                while child.isRunning && DispatchTime.now() < limit { Thread.sleep(forTimeInterval: 0.02) }
+                DispatchQueue.main.async {
+                    done?(child.isRunning ? "Вход завершается. Повторите проверку позже." : message)
+                }
+            }
+        } else {
+            done?(message)
+        }
     }
 }

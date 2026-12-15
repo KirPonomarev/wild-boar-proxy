@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.11**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.12**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,9 +112,9 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.11 · Graphite Compact for macOS.** Keep an existing approved
+**0.9.12 · Graphite Compact for macOS.** Keep an existing approved
 deployment on its original separate profile. On a clean test Mac the new
-native setup flow can provision one dedicated profile. The official
+native setup flow can provision separate personal profiles. The official
 client supplies its interface, model selector, reasoning controls, project
 tools, conversations and account limits. WBP owns the launcher, connection
 settings and team tools. The desktop and the primary app share one vendor
@@ -162,6 +162,16 @@ a prompt. Setting up a provider and using its models can incur charges.
 Local state lives under the current user's Application Support folder.
 Existing deployments keep their original authorization requirements.
 The web panel cannot create or activate a personal installation.
+
+On personal installations, finish any request, save the draft and close
+Custom before choosing the profile name → **Профили…**. Select **Добавить
+профиль** for another reviewed sign-in or **Переключить** to return to a
+saved profile. The local number distinguishes equal names. The launcher
+reloads the selected profile in a new controller and starts in **Только
+Codex**. Check the name, mode and roles before opening Custom. Approval
+of external API use, provider settings and statistics stay with each
+profile. The choice never launches a chat. Existing developer deployments
+keep their original profile binding and have no personal profile picker.
 
 This flow was tested with simulated login responses and an isolated
 AppKit window. Live first launch and restart still need independent
@@ -729,6 +739,13 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+Before rolling back 0.9.12, quit Custom and WBP. Version 0.9.11 can read
+a single personal profile until a second login is saved. After that,
+keep the profile directory intact and use 0.9.12 or a compatible later
+build. An earlier build will reject the multi-profile file. To roll back
+the application on an existing developer deployment restore its previous
+bundle without changing its local configuration.
 
 To roll back 0.9.11, quit the separate window and WBP. Restore the saved
 0.9.10 application. A deployment with an existing desktop configuration

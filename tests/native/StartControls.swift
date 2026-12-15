@@ -91,6 +91,18 @@ struct StartChecks {
         require(replies.map { $0.s("status") } == ["ok", "blocked"],
                 "two private pipe replies, got \(replies.map { $0.s("status") })")
         require(replies.first?.s("marker") == "local")
+        let switching = ControllerPipe(URL(fileURLWithPath: executable + ".switch"))
+        var changed = [Packet]()
+        for action in ["status", "profile_switch", "status"] {
+            switching.send(["action": action]) { packet in changed.append(packet) }
+        }
+        let switchedBy = Date().addingTimeInterval(6)
+        while changed.count < 3 && Date() < switchedBy {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        require(changed.count == 3 && changed[1].s("changeProfile") == "profile_switch")
+        require(changed[0].n("worker") > 1 && changed[2].n("worker") > 1 &&
+                changed[0].n("worker") != changed[2].n("worker"), "profile needs a new controller")
         let stalled = ControllerPipe(URL(fileURLWithPath: late), checkMilliseconds: 350)
         var refused = [String]()
         var reason = ""
@@ -438,6 +450,64 @@ struct StartChecks {
             fixture["revision"] = enable ? "opened" : "revoked"
             panel.receive(fixture)
         }
+        // The menu exposes only ordinal, local label and plan. A profile change
+        // closes the controller first, then refreshes without launching a chat.
+        fixture["selection"] = "first-selection"
+        fixture["personalIndex"] = 0
+        fixture["canAddPersonal"] = true
+        fixture["personalChoices"] = [["label":"Native Fixture", "plan":"plus"]]
+        panel.check()
+        require(sent.removeFirst().s("action") == "status")
+        panel.receive(fixture)
+        func profiles() {
+            panel.layoutSubtreeIfNeeded()
+            panel.profileButton.performClick(nil)
+            wait("profile management") { button("Профили…") != nil }
+            button("Профили…")?.performClick(nil)
+            wait("profiles sheet") { button("Добавить профиль") != nil }
+        }
+        profiles()
+        require(button("Переключить") == nil)
+        button("Отмена")?.performClick(nil)
+        wait("no selection") { window.attachedSheet == nil }
+        require(sent.isEmpty)
+        profiles()
+        button("Добавить профиль")?.performClick(nil)
+        wait("adding") { sent.count == 1 }
+        let add = sent.removeFirst()
+        require(add.s("action") == "profile_add" && add.s("selection") == "first-selection")
+        var asked = false
+        panel.addProfile = { selection, done in
+            require(selection == "first-selection" && panel.metricRequest == nil)
+            asked = true
+            done(nil)
+        }
+        panel.receive(["status":"ok","machine_error_code":"OK","changeProfile":"profile_add"])
+        require(asked && sent.removeFirst().s("action") == "status")
+        fixture["personalChoices"] = [["label":"Native Fixture", "plan":"plus"],
+                                       ["label":"Native Fixture", "plan":"free"]]
+        fixture["personalIndex"] = 1
+        fixture["selection"] = "next-selection"
+        fixture["revision"] = "other"
+        fixture["plan"] = "free"
+        panel.receive(fixture)
+        require(panel.profileButton.title.contains("№2"))
+        profiles()
+        let picker = elements().compactMap { $0 as? NSPopUpButton }.first
+        require(picker?.selectedItem?.tag == 0 && picker?.title.contains("№1") == true)
+        button("Переключить")?.performClick(nil)
+        wait("switch") { sent.count == 1 }
+        let change = sent.removeFirst()
+        require(change.s("action") == "profile_switch" && change["position"] as? Int == 0)
+        require(change.s("selection") == "next-selection" && change.s("revision") == "other")
+        panel.receive(["status":"ok","machine_error_code":"OK","changeProfile":"profile_switch"])
+        require(sent.removeFirst().s("action") == "status" && panel.metricRequest == nil)
+        fixture["personalIndex"] = 0
+        fixture["selection"] = "returned-selection"
+        fixture["revision"] = "returned"
+        fixture["plan"] = "plus"
+        panel.receive(fixture)
+        require(panel.profileButton.title.contains("№1") && panel.selectedMode == "chatgpt_only")
         require(sent.isEmpty && !window.isKeyWindow)
     }
 

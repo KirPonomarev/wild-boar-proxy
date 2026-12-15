@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Kirill Ponomarev
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""First Finder launch. One explicit device login, reviewed before activation."""
+"""Personal Finder installs. Each profile is reviewed before activation."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -14,7 +15,7 @@ import shutil
 import stat
 import tempfile
 import time
-from typing import BinaryIO
+from typing import BinaryIO, NamedTuple
 import uuid
 
 from . import custom_profiles as accounts, desktop_profile as desktop
@@ -82,13 +83,112 @@ def _read(root: Path, digest: str, external: bool) -> WorkflowCompanion:
                              entry["pin"], entry["plan"], True, personal=personal)
 
 
-def load(parent: Path) -> WorkflowCompanion:
+class Selection(NamedTuple):
+    entries: list[dict]
+    current: int
+    revision: str
+
+    def profile(self, parent: Path, position: int) -> WorkflowCompanion:
+        item = self.entries[position]
+        return _read(parent / item["id"], item["receipt"], item["external"])
+
+
+def _selection(parent: Path) -> Selection:
+    """Only listed and committed receipts count. Never discover logins by scanning."""
     _check_parent(parent)
-    selected = read_record(parent / SELECTOR, 512)
-    if (set(selected) != {"v", "id", "receipt", "external"} or type(selected["v"]) is not int or selected["v"] != 1
-            or not accounts._ACCOUNT.fullmatch(selected["id"]) or not _DIGEST.fullmatch(selected["receipt"])):
+    raw = _private_file(parent / SELECTOR, 8192)
+    record = json.loads(raw, object_pairs_hook=_unique)
+    if not isinstance(record, dict) or type(record.get("v")) is not int:
         raise ValueError("Invalid local selection")
-    return _read(parent / selected["id"], selected["receipt"], selected["external"])
+    version = record.pop("v")
+    if version == 1:
+        entries, active = [record], record.get("id")
+    elif (version == 2 and set(record) == {"profiles", "active", "revision"}
+          and isinstance(record["revision"], str) and _DIGEST.fullmatch(record["revision"])):
+        entries, active = record["profiles"], record["active"]
+    else:
+        raise ValueError("Invalid selection version")
+    if not isinstance(entries, list) or not 1 <= len(entries) <= _MAX_PROFILES:
+        raise ValueError("Invalid profiles")
+    ids = []
+    for row in entries:
+        if (not isinstance(row, dict) or set(row) != {"id", "receipt", "external"}
+                or not isinstance(row["id"], str) or not accounts._ACCOUNT.fullmatch(row["id"])
+                or not isinstance(row["receipt"], str) or not _DIGEST.fullmatch(row["receipt"])
+                or type(row["external"]) is not bool or row["id"] in ids):
+            raise ValueError("Invalid profile entry")
+        ids.append(row["id"])
+    return Selection(entries, ids.index(active), hashlib.sha256(raw).hexdigest())
+
+
+_MAX_PROFILES = 32  # Keep the entire private selector within its 8 KiB read limit.
+
+
+def load(parent: Path) -> WorkflowCompanion:
+    selected = _selection(parent)
+    return selected.profile(parent, selected.current)
+
+
+def options(base: WorkflowCompanion) -> dict:
+    """Only public labels and opaque selection revision cross the launcher pipe."""
+    parent = base.root.parent.parent
+    roster = _selection(parent)
+    check(base)
+    names = []
+    for index in range(len(roster.entries)):
+        try:
+            item = roster.profile(parent, index)
+            names.append({"label": item.label, "plan": item.plan})
+        except (ValueError, KeyError, TypeError, CompanionError, OSError):
+            if index == roster.current:
+                raise
+            names.append({})  # An offline inactive folder cannot lock out the active profile.
+    return {"personalChoices": names, "personalIndex": roster.current, "selection": roster.revision,
+            "canAddPersonal": len(names) < _MAX_PROFILES}
+
+
+def _save(parent: Path, old: Selection, entries: list[dict], index: int) -> None:
+    # Caller holds the installation lease. A concurrent change is never merged.
+    if _selection(parent) != old:
+        desktop.refuse()
+    if len(entries) == 1:
+        value = {"v": 1, **entries[0]}
+    else:
+        value = {"v": 2, "profiles": entries, "active": entries[index]["id"],
+                 "revision": secrets.token_hex(32)}
+    write_record(parent / SELECTOR, value)
+
+
+def _idle(base: WorkflowCompanion) -> None:
+    if not desktop.check_window(base.root) or desktop.inspection(base).changed:
+        desktop.refuse()
+
+
+def choose(base: WorkflowCompanion, revision: str, position: int | None) -> None:
+    """Validate a saved login, or release the idle controller for a new login."""
+    from .native_launcher import controller_lease
+    parent = base.root.parent.parent
+    old = _selection(parent)
+    if old.revision != revision:
+        desktop.refuse()
+    check(base)
+    _idle(base)
+    if position is None:
+        if len(old.entries) >= _MAX_PROFILES:
+            desktop.refuse()
+        return
+    if type(position) is not int or not 0 <= position < len(old.entries) or position == old.current:
+        desktop.refuse()
+    target = old.profile(parent, position)
+    with controller_lease(target.root.parent):
+        _idle(target)
+        desktop.confirm(target)
+        if not desktop.catalogue_check(target):
+            desktop.refuse()
+        _idle(target)
+        _idle(base)
+        check(base)
+        _save(parent, old, old.entries, position)
 
 
 def check(base: WorkflowCompanion) -> None:
@@ -102,11 +202,13 @@ def change_consent(client, enabled: bool) -> None:
     """Only on the native controller's serialized pipe, with no working window."""
     base = client.companion
     parent = base.root.parent.parent
+    old = _selection(parent)
     check(base)
     if type(enabled) is not bool or not desktop.check_window(base.root) or desktop.inspection(base).changed:
         desktop.refuse()
-    write_record(parent / SELECTOR, {"v": 1, "id": base.root.parent.name,
-                                     "receipt": base.personal.receipt, "external": enabled})
+    entries = old.entries.copy()
+    entries[old.current] = dict(entries[old.current], external=enabled)
+    _save(parent, old, entries, old.current)
     base.personal = load(parent).personal
     check(base)
     client.state.live_dispatch_authorized = enabled
@@ -148,7 +250,7 @@ def _publish(parent: Path, selected: dict) -> None:
             path.unlink(missing_ok=True)
 
 
-def _create(parent: Path, label: str, channel) -> None:
+def _create(parent: Path, label: str, channel, *, adding_to: str | None = None) -> None:
     from .native_launcher import controller_lease
     label = accounts._name(label)
     ancestor = parent.parent
@@ -157,9 +259,15 @@ def _create(parent: Path, label: str, channel) -> None:
             or info.st_uid != os.getuid() or info.st_mode & 0o022):
         raise ValueError("Invalid Application Support directory")
     parent.mkdir(mode=0o700, exist_ok=True)
-    _check_parent(parent, empty=True)
-    with controller_lease(parent):
-        _check_parent(parent, empty=True)
+    _check_parent(parent, empty=adding_to is None)
+    with controller_lease(parent), contextlib.ExitStack() as stack:
+        _check_parent(parent, empty=adding_to is None)
+        old = None
+        if adding_to is not None:
+            old = _selection(parent)
+            current = old.profile(parent, old.current)
+            stack.enter_context(controller_lease(current.root.parent))
+            choose(current, adding_to, None)
         digest, version, framework = desktop.signature()
         number = desktop.build_number()
         desktop._parts(version)
@@ -176,6 +284,12 @@ def _create(parent: Path, label: str, channel) -> None:
             if (not isinstance(workspace, str) or str(uuid.UUID(workspace)) != workspace
                     or uuid.UUID(workspace).int == 0 or candidate.plan not in _PLANS):
                 raise CompanionError("WBP_SETUP_ACCOUNT", "Не удалось подтвердить рабочую область или тариф Codex.")
+            if old:
+                for position in range(len(old.entries)):
+                    existing = old.profile(parent, position)
+                    if (existing.account_sha256 == candidate.account_sha256
+                            and existing.personal.workspace == _hash(workspace)):
+                        raise CompanionError("WBP_SETUP_DUPLICATE", "Профиль уже в списке.")
             directory(candidate.root, "home")
             directory(candidate.root, "electron-user-data")
             write_record(root / _RECEIPT, {
@@ -197,7 +311,7 @@ def _create(parent: Path, label: str, channel) -> None:
             if (set(answer) != {"action", "nonce", "external"} or answer["action"] != "confirm"
                     or answer["nonce"] != review["nonce"] or type(answer["external"]) is not bool):
                 raise CompanionError("WBP_CUSTOM_CANCELLED", "Вход отменён.")
-            _check_parent(parent, empty=True)
+            _check_parent(parent, empty=old is None)
             base = _read(root, receipt, answer["external"])
             if (desktop.identity(base)[0] != profile_key or desktop.confirm(base) != workspace
                     or desktop.signature() != (digest, version, framework) or desktop.build_number() != number):
@@ -208,11 +322,17 @@ def _create(parent: Path, label: str, channel) -> None:
             })
             if desktop.inspection(base).changed or not desktop.check_window(base.root) or channel.is_set():
                 desktop.refuse()
-            _publish(parent, {"v": 1, "id": root.name, "receipt": receipt, "external": answer["external"]})
+            item = {"id": root.name, "receipt": receipt, "external": answer["external"]}
+            if old is None:
+                _publish(parent, {"v": 1, **item})
+            else:
+                check(current)
+                _idle(current)
+                _save(parent, old, [*old.entries, item], len(old.entries))
             committed = True
         finally:
             # Remove only the never-selected tree created by this invocation.
-            if not committed and _absent(parent / SELECTOR):
+            if not committed and (_absent(parent / SELECTOR) if old is None else _selection(parent) == old):
                 _owned(parent)
                 if os.path.samestat(original, root.lstat()) and shutil.rmtree.avoids_symlink_attacks:
                     shutil.rmtree(root)
@@ -267,9 +387,13 @@ def setup(parent: Path, source: BinaryIO, sink: BinaryIO) -> int:
     code = "WBP_SETUP_UNVERIFIED"
     try:
         msg = channel.request(30)
-        if set(msg) != {"action", "label"} or msg["action"] != "begin":
+        if set(msg) == {"action", "label"} and msg["action"] == "begin":
+            _create(parent, msg["label"], channel)
+        elif (set(msg) == {"action", "label", "selection"} and msg["action"] == "add"
+              and isinstance(msg["selection"], str) and _DIGEST.fullmatch(msg["selection"])):
+            _create(parent, msg["label"], channel, adding_to=msg["selection"])
+        else:
             raise ValueError("Unexpected setup action")
-        _create(parent, msg["label"], channel)
     except CompanionError as error:
         code = error.code
     except TimeoutError:
@@ -288,6 +412,7 @@ def setup(parent: Path, source: BinaryIO, sink: BinaryIO) -> int:
         "WBP_CUSTOM_SIGN_IN": "Codex не подтвердил новый вход.",
         "WBP_CUSTOM_MODELS": "Список моделей недоступен. Проверьте доступ в Codex.",
         "WBP_SETUP_ACCOUNT": "Тариф или рабочая область не подтверждены.",
+        "WBP_SETUP_DUPLICATE": "Этот аккаунт с той же рабочей областью уже есть. Выберите его в списке профилей.",
         "WBP_SETUP_TIMEOUT": "Время подтверждения истекло. Начните вход заново.",
         "WBP_SETUP_BUSY": "Вход уже выполняется в другом окне WBP.",
     }

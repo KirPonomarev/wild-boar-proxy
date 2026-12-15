@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -221,7 +222,8 @@ def main(argv: list[str]) -> int:
         from .desktop_web_shell import FULL_ACTION_PHASE, run_desktop_web_shell
         from .native_launcher import controller_lease, run
 
-        with controller_lease(root):
+        # A profile change must not orphan a live controller on the old directory.
+        with (controller_lease(config.parent) if personal else nullcontext()), controller_lease(root):
             if native:
                 report("checking")
                 return run(root, companion, authorization, sys.stdin.buffer, sys.stdout.buffer)

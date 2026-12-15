@@ -203,6 +203,19 @@ final class ControllerPipe {
                         return packet
                     }
                     guard reply.isEmpty, stage == 0 || stage == stages.count else { return interrupted() }
+                    if let action = packet["changeProfile"] as? String {
+                        guard ["profile_add", "profile_switch"].contains(action), request.s("action") == action,
+                              packet.s("status") == "ok", packet.s("machine_error_code") == "OK",
+                              let retiringChild = worker else { return interrupted() }
+                        // The idle worker exits on this reply. Never reuse that process or its environment.
+                        disown()
+                        let deadline = DispatchTime.now() + .seconds(4)
+                        while retiringChild.isRunning && DispatchTime.now() < deadline {
+                            Thread.sleep(forTimeInterval: 0.02)
+                        }
+                        guard !retiringChild.isRunning, retiringChild.terminationReason == .exit,
+                              retiringChild.terminationStatus == 0 else { return failure }
+                    }
                     return packet
                 }
             }
@@ -354,6 +367,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         setup = PersonalSetup(executable, in: window)
         super.init()
         area.beginSetup = { [weak self] done in self?.setup.begin(done) }
+        area.addProfile = { [weak self] revision, done in self?.setup.begin(addingTo: revision, done) }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         let bar = NSMenu(), app = NSMenu(), actions = NSMenu(title: "Файл"), edit = NSMenu(title: "Правка")

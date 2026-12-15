@@ -245,8 +245,12 @@ class InstallTests(unittest.TestCase):
                 revision = status["revision"]
 
     def test_device_pipe_confirmation_or_cancel(self):
-        for stop in ("review", "wrong-nonce", "confirm"):
+        for stop in ("review", "wrong-nonce", "confirm", "cancel-add", "add"):
             with self.subTest(stop=stop):
+                adding = stop in ("cancel-add", "add")
+                if adding:
+                    old = setup.load(self.parent)
+                    self.current = dict(self.user, userId="fixture-second")
                 read, write = os.pipe()
                 response, out = os.pipe()
                 codes = []
@@ -264,20 +268,29 @@ class InstallTests(unittest.TestCase):
                                         b"fixture-login", str(self.parent).encode()):
                             self.assertNotIn(private, value)
                         return json.loads(value)
-                    writer.write(b'{"action":"begin","label":"Test"}\n')
+                    message = {"action": "begin", "label": "Test"}
+                    if adding:
+                        message.update(action="add", selection=setup.options(old)["selection"], label="Second")
+                    writer.write(json.dumps(message).encode() + b"\n")
                     self.assertEqual(packet(), {"event": "device", "url": accounts._DEVICE_URL, "code": "MOCK-1234"})
                     review = packet()
                     self.assertEqual(review["event"], "review")
-                    self.assertFalse((self.parent / setup.SELECTOR).exists())
-                    writer.write(json.dumps({"action": "cancel"} if stop == "review" else {
+                    if adding:
+                        setup.check(old)
+                    else:
+                        self.assertFalse((self.parent / setup.SELECTOR).exists())
+                    writer.write(json.dumps({"action": "cancel"} if stop in ("review", "cancel-add") else {
                         "action": "confirm", "external": False,
                         "nonce": "wrong" if stop == "wrong-nonce" else review["nonce"],
                     }).encode() + b"\n")
                     result = packet()
-                    self.assertEqual(result["status"], "ok" if stop == "confirm" else "blocked")
-                    self.assertEqual((self.parent / setup.SELECTOR).exists(), stop == "confirm")
+                    approved = stop in ("confirm", "add")
+                    self.assertEqual(result["status"], "ok" if approved else "blocked", result)
+                    self.assertEqual((self.parent / setup.SELECTOR).exists(), adding or approved)
+                    if adding:
+                        self.assertEqual(setup.load(self.parent).label, "Second" if approved else "Test")
                 thread.join(3)
-                self.assertEqual(codes, [0 if stop == "confirm" else 2])
+                self.assertEqual(codes, [0 if approved else 2])
 
     def test_no_web_setup_or_ambient_activation(self):
         with patch.object(setup, "_create") as create, patch.dict(os.environ, WBP_BOOT_EVENTS="0"), \
@@ -329,6 +342,125 @@ class InstallTests(unittest.TestCase):
         (self.parent / "desktop.json").touch(mode=0o600)
         with self.assertRaises(ValueError):
             setup.check(base)
+
+    def another(self, first, **kwargs):
+        self.current = dict(self.user, userId="fixture-other",
+                            account=dict(self.user["account"], planType="free"),
+                            workspaceRouting={"chatgptAccountId": "667846aa-baaa-4455-9f7a-f43b74a41f67"})
+        revision = setup.options(first)["selection"]
+        setup._create(self.parent, first.label, Session(**kwargs), adding_to=revision)
+        active = setup.load(self.parent)
+        active.custom = True
+        return active
+
+    def test_two_profiles_return_independently_and_reject_replayed_selection(self):
+        first = self.create(external=True)
+        initial = setup.options(first)
+        (first.root.parent / "managed" / "only-first").touch()
+        second = self.another(first)
+        self.assertNotEqual(first.root, second.root)
+        self.assertFalse((second.root.parent / "managed" / "only-first").exists())
+        self.assertFalse(second.personal.external)
+        with self.assertRaises(engine.CompanionError):
+            setup.check(first)
+        choices = setup.options(second)
+        self.assertEqual(choices["personalIndex"], 1)
+        self.assertEqual(choices["personalChoices"], [
+            {"label": first.label, "plan": "plus"}, {"label": first.label, "plan": "free"}])
+        for value in (str(first.root), first.root.parent.name, first.personal.workspace, self.user["userId"]):
+            self.assertNotIn(value, json.dumps(choices))
+        with self.assertRaises(engine.CompanionError):
+            setup.choose(second, initial["selection"], 0)
+        with self.assertRaises(engine.CompanionError):
+            setup.choose(second, choices["selection"], 0)  # Wrong user for the target.
+        self.assertEqual(setup.load(self.parent).root, second.root)
+        other = self.current
+        self.current = self.user
+        setup.choose(second, choices["selection"], 0)
+        self.assertEqual(setup.load(self.parent).root, first.root)
+        self.assertTrue(setup.load(self.parent).personal.external)
+        self.current = other
+        setup.choose(first, setup.options(first)["selection"], 1)
+        self.assertEqual(setup.load(self.parent).root, second.root)
+        self.assertFalse(setup.load(self.parent).personal.external)
+        with self.assertRaises(engine.CompanionError):
+            setup.choose(second, choices["selection"], 0)
+
+    def test_declined_second_login_duplicate_and_controller_lease_keep_first(self):
+        first = self.create()
+        original = (self.parent / setup.SELECTOR).read_bytes()
+        rev = setup.options(first)["selection"]
+        with launcher.controller_lease(self.parent), self.assertRaises(BlockingIOError):
+            setup._create(self.parent, "Повтор", Session(), adding_to=rev)
+        with launcher.controller_lease(first.root.parent), self.assertRaises(BlockingIOError):
+            setup._create(self.parent, "Повтор", Session(), adding_to=rev)
+        with self.assertRaises(engine.CompanionError) as caught:
+            setup._create(self.parent, "Повтор", Session(), adding_to=rev)
+        self.assertEqual(caught.exception.code, "WBP_SETUP_DUPLICATE")
+        with self.assertRaises(engine.CompanionError):
+            self.another(first, approve=False)
+        self.assertEqual((self.parent / setup.SELECTOR).read_bytes(), original)
+        self.assertEqual(set(self.parent.iterdir()), {self.parent / setup.SELECTOR, first.root.parent})
+
+    def test_switch_refuses_busy_stale_and_replaced_profiles_before_commit(self):
+        first = self.create()
+        second = self.another(first)
+        self.current = self.user
+        revision = setup.options(second)["selection"]
+        for position in (-1, 1, 2, True, 0.0, "0"):
+            with self.assertRaises(engine.CompanionError):
+                setup.choose(second, revision, position)
+        with launcher.controller_lease(first.root.parent), self.assertRaises(BlockingIOError):
+            setup.choose(second, revision, 0)
+        for busy in [first, second]:
+            with (patch.object(desktop, "check_window", side_effect=lambda path: path != busy.root),
+                  self.assertRaises(engine.CompanionError)):
+                setup.choose(second, revision, 0)
+        with patch.object(desktop, "catalogue_check", return_value=0), self.assertRaises(engine.CompanionError):
+            setup.choose(second, revision, 0)
+        with patch.object(setup, "write_record", side_effect=OSError), self.assertRaises(OSError):
+            setup.choose(second, revision, 0)
+        path = first.root.parent / "profile.json"
+        path.write_text("{}")
+        with self.assertRaises(ValueError):
+            setup.choose(second, revision, 0)
+        self.assertEqual(setup.options(second)["personalChoices"][0], {})
+        self.assertEqual(setup.load(self.parent).root, second.root)
+
+    def test_native_profile_selection_ends_controller_and_preserves_consent_per_profile(self):
+        import io
+        first = self.create()
+        second = self.another(first)
+        root = second.root.parent
+        with patch.dict(os.environ):
+            release.configure_process(root)
+            providers = launcher.DesktopProviders.for_native(root)
+            state = launcher.WorkflowControlState(registry_loader=providers.registry, adapter=providers,
+                                                    lease_root=root / "managed/workflow-leases")
+            client = launcher.NativeClient(second, state)
+            app = launcher.Launcher(client, OfficialDesktop(client))
+            status = app.handle({"action": "status"})
+            answer = app.handle({"action": "api_consent", "enabled": True, "revision": status["revision"]})
+            self.assertTrue(answer["consentSaved"])
+            status = app.handle({"action": "status"})
+            self.assertEqual(len(status["personalChoices"]), 2)
+            self.assertTrue(status["externalConsent"])
+            command = {"action": "profile_switch", "position": 0, "selection": status["selection"],
+                       "revision": status["revision"]}
+            self.assertEqual(app.handle(dict(command, position=None))["status"], "blocked")
+            client.process = object()
+            self.assertEqual(app.handle(command)["status"], "blocked")
+            client.process = None
+            self.assertEqual(setup.load(self.parent).root, second.root)
+            self.current = self.user
+            raw = (json.dumps(command) + '\n{"action":"status"}\n').encode()
+            sink = io.BytesIO()
+            launcher.serve(app, io.BytesIO(raw), sink)
+            self.assertEqual(json.loads(sink.getvalue())["changeProfile"], "profile_switch")
+            active = setup.load(self.parent)
+            self.assertEqual(active.root, first.root)
+            self.assertFalse(active.personal.external)
+            self.assertTrue(setup._selection(self.parent).entries[1]["external"])
 
     def test_native_finder_restart_without_owner_files(self):
         base = self.create()

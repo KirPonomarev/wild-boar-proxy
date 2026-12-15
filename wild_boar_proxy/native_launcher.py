@@ -67,9 +67,10 @@ class Launcher:
 
     def _snapshot(self, *, preview=False) -> dict:
         personal = getattr(self.client.companion, "personal", None)
+        choices = {}
         if personal is not None:
-            from .personal_install import check
-            check(self.client.companion)
+            from .personal_install import options
+            choices = options(self.client.companion)
         binding, registry, connections, revision = self.client._launch_snapshot()
         selected, engine = Profiles(self.client.companion).capture()
         if binding != selected:
@@ -109,7 +110,7 @@ class Launcher:
         roles = API_ROLES if self.official is not None and desktop_supported else ROLES
         public = {
             "actors": team,
-            **({"externalConsent": personal.external} if personal is not None else {}),
+            **({"externalConsent": personal.external, **choices} if personal is not None else {}),
             "opened": self.client.process is not None or bool(self.official and self.official.opened),
             "official": self.official is not None, "apiReady": api_ready,
             "desktopTeamSupported": desktop_supported,
@@ -176,16 +177,25 @@ class Launcher:
                 self.presented = snapshot.get("revision", "")
                 return snapshot
             if personal is not None and isinstance(request, dict):
-                from .personal_install import change_consent, check
+                from .personal_install import change_consent, check, choose
                 check(self.client.companion)
-                if request.get("action") == "api_consent":
-                    if (set(request) != {"action", "revision", "enabled"} or type(request["enabled"]) is not bool
+                action = request.get("action")
+                if action in ("api_consent", "profile_add", "profile_switch"):
+                    fields = {"api_consent": {"enabled"}, "profile_add": {"selection"},
+                              "profile_switch": {"selection", "position"}}[action]
+                    if (set(request) != {"action", "revision"} | fields
+                            or action == "api_consent" and type(request["enabled"]) is not bool
+                            or action == "profile_switch" and type(request["position"]) is not int
                             or not self.presented or request["revision"] != self.presented
                             or self.client._launch_snapshot()[3] != self.presented
                             or self.official is None or self.official.opened or self.official.problem
                             or self.client.process is not None):
                         return _blocked("WBP_CUSTOM_LAUNCH_CHANGED", _CHANGED)
                     self.presented = ""
+                    if action != "api_consent":
+                        choose(self.client.companion, request["selection"], request.get("position"))
+                        self.metric_scope = ""
+                        return {"status": "ok", "machine_error_code": "OK", "changeProfile": action}
                     change_consent(self.client, request["enabled"])
                     return {"status": "ok", "machine_error_code": "OK", "consentSaved": True}
                 if not personal.external and (request.get("action") in ("workspace", "settings")
@@ -302,6 +312,9 @@ def serve(launcher: Launcher, source: BinaryIO, sink: BinaryIO) -> None:
             response = _invalid()
         sink.write(json.dumps(response, ensure_ascii=False).encode() + b"\n")
         sink.flush()
+        if response.get("changeProfile") in ("profile_add", "profile_switch"):
+            # Only a new controller may own the selected directories, environment and statistics.
+            return
 
 
 def run(root: Path, companion, authorization: str | None, source: BinaryIO, sink: BinaryIO) -> int:

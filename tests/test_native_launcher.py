@@ -566,6 +566,18 @@ class NativeMacTests(unittest.TestCase):
                 "read -r line && printf '%s\\n' '{\"status\":\"blocked\"}'\n"
             )
             peer.chmod(0o700)
+            switching = Path(str(peer) + ".switch")
+            switching.write_text(
+                "#!/bin/sh\n"
+                "test \"$1\" = --native-launcher || exit 2\n"
+                "read -r line || exit 2\n"
+                "printf '{\"status\":\"ok\",\"worker\":%s}\\n' \"$$\"\n"
+                "read -r line || exit 0\n"
+                "printf '%s\\n' '{\"status\":\"ok\",\"machine_error_code\":\"OK\","
+                "\"changeProfile\":\"profile_switch\"}'\n"
+                "/bin/sleep 0.1\n"
+            )
+            switching.chmod(0o700)
             for name, packet in (
                 ("setup", {"status": "blocked", "machine_error_code": "WBP_SETUP_PROFILE_REQUIRED",
                            "human_message": "Нужен профиль."}),
