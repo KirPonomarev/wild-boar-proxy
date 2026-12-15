@@ -594,14 +594,23 @@ def chat_actors(document: Mapping[str, Any]) -> list[dict[str, Any]]:
 _CHAT_FAILURES = {
     wf.WF_OUTPUT_LIMIT: "Ответ слишком велик. Попросите разбить его на части.",
     "stream_incomplete": "Провайдер прервал ответ. Попросите дать более короткий результат.",
-    "invalid_credential": "Провайдер отклонил доступ. Проверьте ключ и регион в настройках.",
-    "model_not_available": "Модель недоступна. Обновите список в разделе «Провайдеры».",
-    "quota_exhausted": "Достигнут лимит запросов. Проверьте квоту и баланс провайдера.",
-    "timeout": "Нет ответа в отведённое время. Провайдер мог получить запрос.",
-    "network_failed": "Связь с провайдером прервалась. Проверьте сеть и доступность сервиса.",
+    "invalid_credential": "Доступ отклонён. Проверьте API-ключ, права и регион в настройках WBP.",
+    "model_not_available": "Модель не найдена. Проверьте ID модели и адрес сервиса.",
+    "quota_exhausted": "Запрос отклонён. Проверьте баланс и лимит запросов в кабинете сервиса.",
+    "timeout": "Вышло время ожидания. Проверьте состояние сервиса.",
+    "network_failed": "Сервис недоступен. Проверьте сеть и состояние сервиса.",
     "invalid_upstream_response": "Ответ провайдера не распознан. Проверьте модель и режим рассуждения.",
     "ambiguous_delivery": "Доставка не подтверждена. Провайдер мог получить запрос.",
 }
+
+
+def desktop_failure_hint(result: Mapping[str, Any], provider: str) -> str:
+    """Only the bound error branch of run_chat_turn identifies a provider."""
+    reason = result.get("machine_error_code")
+    if (result.get("status") != "blocked" or not provider or result.get("provider") != provider
+            or not isinstance(reason, str)):
+        return ""
+    return _CHAT_FAILURES.get(reason, "")
 
 
 def run_chat_turn(
@@ -635,23 +644,30 @@ def run_chat_turn(
     receipt = receipts[0] if isinstance(receipts, list) and len(receipts) == 1 and isinstance(receipts[0], dict) else {}
     ref = actor_registry.resolve_binding_reference(registry, alias=alias)
     provider = next((a["provider_id"] for a in registry["actors"] if a["actor_id"] == ref.get("actor_id")), None)
-    if (packet.get("status") != "ok" or packet.get("live_provider_proven") is not True
-            or packet.get("execution_mode") != DISPATCH_MODE_LIVE or packet.get("all_steps_delivered") is not True
-            or not provider or receipt.get("provider") != provider or not receipt.get("dispatch_id")
-            or packet.get("dispatched_steps") != 1 or receipt.get("status") != "ok"
+    bound = (packet.get("execution_mode") == DISPATCH_MODE_LIVE and packet.get("dispatched_steps") == 1
+             and provider and receipt.get("provider") == provider and receipt.get("dispatch_id")
+             and receipt.get("actor_substitution_used") is False and receipt.get("fallback_used") is False
+             and ref and receipt.get("binding_id") == ref["binding_id"])
+    if (not bound or packet.get("status") != "ok" or packet.get("live_provider_proven") is not True
+            or packet.get("all_steps_delivered") is not True or receipt.get("status") != "ok"
             or receipt.get("live_provider_proven") is not True or receipt.get("delivered") is not True
-            or receipt.get("actor_substitution_used") is not False or receipt.get("fallback_used") is not False
-            or not ref or receipt.get("binding_id") != ref["binding_id"]
             or not isinstance(receipt.get("output_text"), str) or not receipt["output_text"].strip()):
         code = packet.get("machine_error_code")
         # Never pass provider response bodies, request details or untrusted error strings to the window.
         reason = receipt.get("machine_error_code")
-        if (packet.get("status") != "ok" and receipt.get("status") != "ok"
-                and provider and receipt.get("provider") == provider and ref
-                and receipt.get("binding_id") == ref["binding_id"]
+        # A local output limit is applied after a provider reply has been proved.
+        oversized = reason == wf.WF_OUTPUT_LIMIT and code == wf.WF_OUTPUT_LIMIT
+        if (bound and packet.get("status") == "error" and packet.get("all_steps_delivered") is False
+                and packet.get("live_provider_proven") is False and receipt.get("live_provider_proven") is oversized
+                and receipt.get("controlled") is False and receipt.get("dispatch_attempted") is True
+                and receipt.get("live_provider_called") is True and receipt.get("delivered") is False
                 and isinstance(reason, str) and reason in _CHAT_FAILURES):
-            return {"status": "blocked", "machine_error_code": reason,
-                    "human_message": f"{alias}. {_CHAT_FAILURES[reason]} Автоповтора нет."}
+            failure = {"status": "blocked", "machine_error_code": reason,
+                       "human_message": f"{alias}. {_CHAT_FAILURES[reason]} Автоповтора нет."}
+            if receipt.get("status") == "error" and receipt.get("response_observed") is True:
+                return {**failure, "provider": provider}
+            if receipt.get("status") == "ambiguous" and reason == "ambiguous_delivery":
+                return failure
         return {"status": "blocked", "machine_error_code": code if code and code != "OK" else "WBP_CHAT_UNPROVEN",
                 "human_message": "Нет подтверждённого ответа API. Проверьте маршрут и ключ в API-подключениях."}
     if isinstance(state.adapter, DesktopProviders):

@@ -674,6 +674,7 @@ class LiveDispatchGatingTests(unittest.TestCase):
     def test_http_error_statuses_never_false_green(self) -> None:
         expected = {
             401: ERR_INVALID_CREDENTIAL,
+            402: ERR_QUOTA_EXHAUSTED,
             403: ERR_INVALID_CREDENTIAL,
             404: ERR_MODEL_NOT_AVAILABLE,
             408: ERR_TIMEOUT,

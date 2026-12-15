@@ -157,6 +157,16 @@ def _chat_model(provider: str, row: dict) -> bool:
     return True
 
 
+def _catalogue_hint(status: int, *, authenticated: bool) -> str:
+    if status in {401, 403} and authenticated:
+        return "Проверьте API-ключ, права и регион."
+    if status in {402, 429} and authenticated:
+        return "Проверьте баланс и лимит запросов в кабинете сервиса."
+    if status == 408 or status >= 500:
+        return "Проверьте сеть и состояние сервиса."
+    return "Проверьте адрес сервиса или введите ID модели вручную."
+
+
 def _catalogue_page(url: str, headers: dict, deadline: float, limit: int, *, public_only=False) -> dict:
     try:
         remaining = deadline - monotonic()
@@ -172,10 +182,11 @@ def _catalogue_page(url: str, headers: dict, deadline: float, limit: int, *, pub
     if type(status) is not int or not 100 <= status <= 599:
         raise CompanionError("WBP_CUSTOM_CATALOG", "Некорректный ответ каталога провайдера.")
     if status != 200:
-        raise CompanionError("WBP_CUSTOM_CATALOG", f"Каталог недоступен (HTTP {status}). Проверьте ключ и регион.")
+        hint = _catalogue_hint(status, authenticated="Authorization" in headers)
+        raise CompanionError("WBP_CUSTOM_CATALOG", f"Каталог недоступен (HTTP {status}). {hint}")
     data = response.payload
     if not isinstance(data, dict) or data.get("success", True) is not True or data.get("error"):
-        raise CompanionError("WBP_CUSTOM_CATALOG", "Не удалось получить каталог. Проверьте ключ и регион.")
+        raise CompanionError("WBP_CUSTOM_CATALOG", "Каталог не распознан. Введите ID модели вручную.")
     return data
 
 

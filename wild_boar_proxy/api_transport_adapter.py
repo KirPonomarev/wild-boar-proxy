@@ -799,7 +799,7 @@ class ApiTransportAdapter:
             return ERR_MODEL_NOT_AVAILABLE
         if status_code == 408:
             return ERR_TIMEOUT
-        if status_code == 429:
+        if status_code in {402, 429}:
             return ERR_QUOTA_EXHAUSTED
         if status_code >= 500:
             return ERR_NETWORK_FAILED

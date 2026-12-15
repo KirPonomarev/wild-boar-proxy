@@ -335,8 +335,9 @@ API adapter truth rules:
   `retry_permitted=false`
 - a returned non-2xx HTTP response is an observed typed error, never successful
   actor output; 401/403 map to `invalid_credential`, 404 to
-  `model_not_available`, 408 to `timeout`, 429 to `quota_exhausted`, and 5xx to
-  `network_failed`
+  `model_not_available`, 408 to `timeout`, 402/429 to `quota_exhausted`, and
+  5xx to `network_failed`. A billing or rate refusal cannot establish a
+  balance, a charge amount or when to retry.
 - result classification gives an error code precedence over
   `response_observed`; observation alone can never turn an error into `ok`
 - `LIVE_PROVEN` requires a 2xx response and a non-empty normalized provider

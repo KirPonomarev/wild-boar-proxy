@@ -2718,3 +2718,19 @@ A missing name returns WBP_DIRECT_UNKNOWN and a different participant
 returns WBP_DIRECT_DIFFERENT. The local HTTP response is 400 and the
 adapter receives no request. The user can correct the name or selection
 and send one task. Preserve the accepted message exactly in free mode.
+
+### Provider errors in the desktop chat
+
+The desktop `ask` tool and direct Responses bridge keep
+`WBP_DESKTOP_UNPROVEN` for failed deliveries. Only a single matching live
+dispatch with an observed error, no substitution, no fallback and no
+delivery can supply a provider-specific hint. Build the hint from local
+messages using the normalized error class. Ignore upstream bodies. A
+credential refusal suggests checking the key, permissions and region.
+Check the model ID and destination for a missing model, or billing and
+limits for HTTP 402/429. On timeout, transport failure, unrecognized
+output or insufficient evidence the outcome remains uncertain.
+
+Neither path resends the task, adds a successful delivery or asserts
+that a failed request was free. A model listing failure is a separate
+GET. It never tests generation or requests a key for a public catalogue.

@@ -17,7 +17,7 @@ from .custom_local import check_text, public_text
 from .custom_profiles import Profiles
 from . import desktop_panel
 from .custom_workspace import _instruction
-from .web_workflow_control import chat_actors, run_chat_turn
+from .web_workflow_control import chat_actors, desktop_failure_hint, run_chat_turn
 from .workflow_companion import CompanionError, _blocked
 
 _PROVIDER = {
@@ -31,8 +31,8 @@ _PRIVATE_PATH = re.compile(
     r"|(?:file://|/Users/|/Volumes/|/private/var/|BEGIN (?:OPENSSH|RSA)|\bBearer\s+\S+)"
 )
 _CHANGED = "Команда или профиль изменились. Закройте отдельное окно и обновите статус в WBP."
-_NO_REPLY = ("Итог неизвестен. Провайдер мог принять запрос. Повтор может привести к двойному списанию. "
-             "Не повторяйте без подтверждения.")
+_NO_RETRY = "Автоповтора нет. Перед повтором проверьте списания у сервиса."
+_NO_REPLY = "Итог неизвестен. Повтор может привести к двойному списанию. " + _NO_RETRY
 
 
 def _fold(value: str) -> str:
@@ -292,7 +292,11 @@ class DesktopTeam:
                 self.verify()
                 if (result.get("status") != "ok" or result.get("provider") != actor["provider"]
                         or result.get("live_provider_proven") is not True or not result.get("dispatch_id")):
-                    return _blocked("WBP_DESKTOP_UNPROVEN", _NO_REPLY)
+                    hint = desktop_failure_hint(result, actor["provider"])
+                    uncertain = result.get("machine_error_code") in (
+                        "timeout", "network_failed", "invalid_upstream_response", "ambiguous_delivery")
+                    warning = _NO_REPLY if uncertain or not hint else _NO_RETRY
+                    return _blocked("WBP_DESKTOP_UNPROVEN", f"{hint} {warning}".strip())
                 answer = check_text(result["output_text"], 65_536)
                 if ("[redacted]" in answer.lower() or _PRIVATE_PATH.search(answer)
                         or public_text(answer) != answer):

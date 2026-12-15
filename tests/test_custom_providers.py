@@ -588,6 +588,28 @@ class ProviderTests(TestCase):
                 self.assertEqual(get.call_count, len(replies))
         self.network.assert_not_called()
 
+    def test_catalogue_status_gives_safe_action_without_replaying_or_testing_a_key(self):
+        self.allow("mistral")
+        for status, hint in ((401, "ключ"), (403, "регион"), (402, "баланс"), (404, "ID модели"),
+                             (429, "лимит"), (503, "сеть"), (200, "ID модели")):
+            reply = SimpleNamespace(status_code=status, payload={"error": "private-body"})
+            with self.subTest(status=status), mock.patch.object(providers, "request_json", return_value=reply) as get:
+                with self.assertRaises(CompanionError) as failure:
+                    self.providers.discover("mistral", "Global", "")
+                self.assertIn(hint, str(failure.exception))
+                self.assertNotIn("private-body", str(failure.exception))
+                self.assertEqual(get.call_count, 1)
+                self.assertEqual(get.call_args.kwargs["method"], "GET")
+
+        reply = SimpleNamespace(status_code=403, payload={"error": "private-body"})
+        with mock.patch.object(providers, "request_json", return_value=reply) as get:
+            with self.assertRaises(CompanionError) as denied:
+                self.providers.discover("vercel", "Global", "")
+            self.assertNotIn("ключ", str(denied.exception))
+            self.assertNotIn("Authorization", get.call_args.kwargs["headers"])
+            get.assert_called_once()
+        self.network.assert_not_called()
+
     def test_discovery_has_one_deadline_for_all_pages(self):
         self.allow("qwen")
         now = [0.0]

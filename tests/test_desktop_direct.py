@@ -16,6 +16,7 @@ import uuid
 
 from tests import test_desktop_team as fixture
 from tests.test_custom_providers import slot
+from wild_boar_proxy import desktop_mcp, web_workflow_control
 from wild_boar_proxy.custom_client import API_ROLES
 from wild_boar_proxy import desktop_direct as direct
 from wild_boar_proxy import desktop_responses as responses
@@ -376,6 +377,77 @@ class DirectTests(unittest.TestCase):
             self.assertNotIn("private-details", data)
             self.assertNotIn("response.completed", data)
         self.fx.network.assert_called_once()
+        self.assertFalse(self.team.deliveries)
+
+    def test_provider_errors_explain_next_action_once_in_both_modes(self):
+        joint = self.fx.make()
+        for status, hint in ((401, "ключ"), (403, "регион"), (402, "баланс"), (404, "ID модели"),
+                             (408, "время"), (429, "лимит"), (503, "сеть"), (200, "не распознан")):
+            with self.subTest(status=status):
+                self.fx.network.reset_mock()
+                self.fx.network.return_value = SimpleNamespace(
+                    status_code=status, payload={"error": {"message": "private-payload"}})
+                task = fixture.ask(task=f"Проверка через команду {status}")
+                refused = joint.request(task)
+                self.assertEqual(refused["machine_error_code"], "WBP_DESKTOP_UNPROVEN")
+                tool = desktop_mcp.tool_result(refused)
+                self.assertTrue(tool["isError"])
+                self.assertEqual(joint.request(task)["machine_error_code"], "WBP_DESKTOP_DUPLICATE")
+                self.fx.network.assert_called_once()
+
+                self.body["input"] = [message(f"Дип, прямая проверка {status}")]
+                headers = {"x-codex-turn-metadata": json.dumps(dict(self.meta, turn_id=str(uuid.uuid4())))}
+                code, raw = self.post(extra=headers)
+                self.assertEqual(code, 400)
+                text = json.loads(raw)["error"]["message"]
+                self.assertEqual(tool["content"][0]["text"], text)
+                self.assertNotIn("private-payload", text)
+                self.assertIn(hint, text)
+                self.assertIn("списани", text)
+                self.assertIn("Автоповтора нет", text)
+                if status in (408, 503, 200):
+                    self.assertIn("Итог неизвестен", text)
+                self.assertEqual(self.post(extra=headers)[0], 400)
+                self.assertEqual(self.fx.network.call_count, 2)
+        self.assertFalse(self.bridge.turns.history)
+        self.assertEqual((self.team.answer_count, joint.answer_count), (0, 0))
+
+    def test_oversized_reply_is_not_a_credential_failure_or_a_partial_delivery(self):
+        self.fx.network.return_value.payload["choices"][0]["message"]["content"] = "private-fragment" + "中" * 32769
+        code, raw = self.post()
+        self.assertEqual(code, 400)
+        text = json.loads(raw)["error"]["message"]
+        self.assertIn("слишком велик", text)
+        self.assertIn("списани", text)
+        self.assertNotIn("private-fragment", raw)
+        self.assertFalse(self.bridge.turns.history)
+        self.assertFalse(self.team.deliveries)
+        self.fx.network.assert_called_once()
+
+    def test_unbound_failure_cannot_diagnose_a_service_or_echo_the_packet(self):
+        original = web_workflow_control._run_packet
+        self.fx.network.return_value = SimpleNamespace(status_code=401, payload={})
+
+        def altered_packet(*args, **kwargs):
+            packet = original(*args, **kwargs)
+            packet.update(machine_error_code="invalid_credential", human_message="private-diagnosis")
+            packet["receipts"][0].update(change)
+            return packet
+
+        with patch.object(web_workflow_control, "_run_packet", side_effect=altered_packet):
+            for i, change in enumerate(({"provider": "kimi"}, {"binding_id": "other"}, {"fallback_used": True},
+                                        {"actor_substitution_used": True}, {"delivered": True}, {"dispatch_id": ""},
+                                        {"live_provider_proven": True}, {"controlled": True},
+                                        {"machine_error_code": "private-diagnosis"}, {"response_observed": False})):
+                with self.subTest(change=change):
+                    self.body["input"] = [message(f"Дип, проверка {i}")]
+                    headers = {"x-codex-turn-metadata": json.dumps(dict(self.meta, turn_id=str(uuid.uuid4())))}
+                    code, raw = self.post(extra=headers)
+                    self.assertEqual(code, 400)
+                    self.assertIn("Итог неизвестен", json.loads(raw)["error"]["message"])
+                    self.assertNotIn("ключ", raw)
+                    self.assertNotIn("private-diagnosis", raw)
+                    self.assertEqual(self.fx.network.call_count, i + 1)
         self.assertFalse(self.team.deliveries)
 
     def test_timeout_and_lost_window_warn_without_repeating_the_payment(self):

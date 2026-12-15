@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.21**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.22**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.21 · Graphite Compact for macOS.** The Apple Silicon DMG targets
+**0.9.22 · Graphite Compact for macOS.** The Apple Silicon DMG targets
 macOS 14.0 for both WBP interfaces. This is a compilation target.
 The separately installed official Codex client has its own requirements.
 Keep an existing approved
@@ -424,7 +424,7 @@ separate WBP workspace.
 
 #### Selecting an external chat model
 
-In the native app open **Настройки → Провайдеры → Подключить сервис по ключу**.
+In the native app open **Настройки → Провайдеры → Подключить сервис по API-ключу**.
 Use a key issued by the model service or gateway. You can paste it into the
 secure field or select the service first. Local suggestions use
 public examples from [Vercel Labs](https://github.com/vercel-labs/deepsec/blob/main/docs/vercel-setup.md),
@@ -436,6 +436,7 @@ before saving. Participants using that connection share a key. Other
 regions and Qwen workspaces need their own confirmation and key. Changing
 panes clears the draft. **Сохранить ключ** uses the personal macOS Keychain.
 **Действия** checks local access, disables, enables or removes a binding.
+
 After a local build update macOS may ask for access again. Cancelling leaves
 the previous item untouched. Earlier provider files stay in place for
 rollback and are never imported or used as fallback by this native build.
@@ -447,6 +448,12 @@ requests the selected catalogue. Choose an ID, assign it to a slot
 and save the participants. A catalogue lookup makes no chat request.
 Only a completed reply confirms access. WBP keeps saved choices and
 supports manual ID entry when a catalogue is unavailable.
+
+For a refused chat request, check the key, permissions and region, the
+model ID or the service's billing limits as indicated. Both desktop API
+modes use the same local hints. If the result is uncertain, check usage
+in the provider's dashboard before sending again. WBP does not retry
+automatically.
 
 **Another service or a second key.** In **Провайдеры → Добавить** choose
 **Другой совместимый API…**. Enter a connection name and the service's public
