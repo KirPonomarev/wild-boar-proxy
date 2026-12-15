@@ -17,7 +17,9 @@ from .workflow_companion import _Channel, _private_directory, _private_file, ver
 
 _PROVIDER = "wbp_direct"
 _SAVED = "# WBP saved native choice | "
-_CHOICE = re.compile(r'''(?m)^[ \t]*(?:"(model|model_reasoning_effort)"|'(model|model_reasoning_effort)'|(model|model_reasoning_effort))[ \t]*=[^\n]*''')
+_NATIVE_CHOICES = ("model", "model_reasoning_effort", "service_tier")
+_CHOICE = re.compile(r'''(?m)^[ \t]*(?P<quote>["']?)(?P<key>''' + "|".join(_NATIVE_CHOICES)
+                     + r''')(?P=quote)[ \t]*=[^\n]*''')
 _ACTIVE_MODEL = re.compile(r'(?m)^model = "([a-zA-Z0-9._/+:-]+)"$')
 
 
@@ -52,9 +54,11 @@ class _DirectLayout(profile.Overlay):
         if _SAVED in text:
             profile.refuse()
         choices = tomllib.loads(text)
-        self.saved = tuple(match.group() for match in _CHOICE.finditer(text))
-        if len(self.saved) != len(choices.keys() & {"model", "model_reasoning_effort"}):
+        matches = list(_CHOICE.finditer(text))
+        keys = choices.keys() & set(_NATIVE_CHOICES)
+        if len(matches) != len(keys) or {match["key"] for match in matches} != keys:
             profile.refuse()
+        self.saved = tuple(match.group() for match in matches)
         return super().compose(_CHOICE.sub(lambda m: _SAVED + m.group(), text))
 
     def plain(self, text):
@@ -64,13 +68,15 @@ class _DirectLayout(profile.Overlay):
             profile.refuse()
         canonical = _ACTIVE_MODEL.sub(lambda _: f'model = {json.dumps(self.default)}', text)
         body = super().plain(canonical)
+        if "service_tier" in tomllib.loads(body):
+            profile.refuse()
         saved = tuple(line[len(_SAVED):] for line in body.split("\n") if line.startswith(_SAVED))
         if saved != self.saved or body.count(_SAVED) != len(saved):
             profile.refuse()
         return body.replace(_SAVED, "")
 
 class DirectOverlay(_DirectLayout):
-    """Keep the caller's exact model/effort lines, including any comments."""
+    """Keep exact native model, effort and service-tier lines with comments."""
 
     def __init__(self, base, workspace, bridge):
         self._tmp = tempfile.TemporaryDirectory(dir=base.root / "runtime", prefix="wbp-direct-")
@@ -120,6 +126,7 @@ class DirectOverlay(_DirectLayout):
         self.verify()
         row = config["model_providers"][_PROVIDER]
         if (config["model_provider"] != _PROVIDER or config["model"] != self.default
+                or config.get("service_tier") is not None
                 or config.get("model_catalog_json") != str(self.file)
                 or row.get("requires_openai_auth") is not False or row.get("supports_websockets") is not False
                 or row.get("base_url") != self.url or row.get("wire_api") != "responses"

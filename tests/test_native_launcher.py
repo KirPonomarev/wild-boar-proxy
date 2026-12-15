@@ -128,6 +128,17 @@ class NativeStartTests(unittest.TestCase):
         self.assertEqual(self.panel.handle(dict(self.request, mode="chatgpt_only",
                                                 roles={"Codex": ""}, revision=self.revision))["status"], "ok")
 
+    def test_unavailable_speed_preference_explained_without_echo_or_fallback(self):
+        self.assertEqual(self.panel.handle({"action": "status"})["status"], "ok")
+        self.engine._verify_profile.side_effect = CompanionError("WBP_COMPANION_SPEED_UNSUPPORTED", "never-emit")
+        packet = self.panel.handle({"action": "status"})
+        self.assertEqual(packet["machine_error_code"], "WBP_LAUNCHER_PROFILE")
+        self.assertIn("скорости", packet["human_message"])
+        self.assertNotIn("never-emit", json.dumps(packet))
+        self.assertFalse(self.panel.presented)
+        self.assertEqual(self.panel.handle(self.request)["status"], "blocked")
+        self.client.launch.assert_not_called()
+
     def test_profile_unavailable_and_bad_team(self):
         self.engine._verify_profile.side_effect = CompanionError("WBP_COMPANION_PROFILE_UNAVAILABLE", "never-emit")
         problem = self.panel.handle({"action": "status"})

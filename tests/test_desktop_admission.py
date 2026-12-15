@@ -513,6 +513,45 @@ class AdmissionTests(unittest.TestCase):
                 self.cfg.write_text(invalid + "\n" + baseline)
                 self.base._verify_profile()
 
+    def test_native_speed_survives_both_native_modes_and_can_be_cleared(self):
+        baseline = self.cfg.read_bytes()
+        fast = b'service_tier = "fast" # native choice\n'
+        model = b'model = "gpt-6-example"\nmodel_reasoning_effort = "low"\n'
+        for bridge_path in (None, self.root / "runtime/bridge.sock"):
+            for before, after in ((b"", fast), (fast, fast), (fast, b"")):
+                with self.subTest(mixed=bool(bridge_path), before=before, after=after):
+                    self.cfg.write_bytes(before + model + baseline)
+                    self.base._verify_profile()
+                    layer = profile.Overlay(self.base, WORKSPACE, bridge_path)
+                    layer.install()
+                    self.assertEqual(tomllib.loads(self.cfg.read_text()).get("service_tier"),
+                                     "fast" if before else None)
+                    content = self.cfg.read_bytes()
+                    self.cfg.write_bytes(after + content.replace(before, b"", 1))
+                    self.base._verify_profile()
+                    layer.restore()
+                    self.assertEqual(self.cfg.read_bytes(), after + model + baseline)
+                    self.base._verify_profile()
+
+    def test_new_speed_values_and_alternate_sources_remain_blocked(self):
+        baseline = self.cfg.read_text()
+        for invalid in ('service_tier = "private-example"', 'service_tier = ""',
+                        'service_tier = ["fast"]', 'service_tier = true',
+                        'features.fast_mode = true', 'features.fast_mode = false'):
+            with self.subTest(field=invalid):
+                self.cfg.write_text(invalid + "\n" + baseline)
+                with self.assertRaises(CompanionError) as issue:
+                    self.base._verify_profile()
+                self.assertEqual(issue.exception.code, "WBP_COMPANION_SPEED_UNSUPPORTED")
+                self.assertNotIn("private-example", str(issue.exception))
+                self.assertEqual(self.cfg.read_text(), invalid + "\n" + baseline)
+        for invalid in ('features.other = true', 'mcp_servers.other.command = "elsewhere"',
+                        'model_provider = "other"', 'service_tier = "fast"',
+                        'models.new_thread.service_tier = "fast"'):
+            with self.subTest(field=invalid), self.assertRaises(CompanionError):
+                self.cfg.write_text('service_tier = "fast"\n' + invalid + "\n" + baseline)
+                self.base._verify_profile()
+
     def test_temporary_skill_only_in_dedicated_home_and_preserves_neighbor(self):
         lease = SkillLease(self.base)
         lease.install()

@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.9**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.10**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,13 +112,22 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.9 · Graphite Compact for macOS.** Use this candidate only
+**0.9.10 · Graphite Compact for macOS.** Use this candidate only
 with the already approved separate desktop login on this Mac. The official
 client supplies its interface, model selector, reasoning controls, project
 tools, conversations and account limits. WBP owns the launcher, connection
 settings and team tools. The desktop and the primary app share one vendor
 installation. The profile separation runs under the same macOS user and
 provides no OS-level isolation from other files or applications.
+
+The separate desktop profile can keep a native
+[service tier preference](https://learn.chatgpt.com/docs/config-file/config-reference)
+of `service_tier = "fast"`. WBP never requests this setting on its own. The
+official client and account determine availability. API-only windows set
+the native choice aside and restore the original lines on normal close.
+Unsupported speed settings stop launch without rewriting the profile.
+The profile checks use local fixtures. Fast and dictation still need
+verification in a live window on an eligible account.
 
 The launch readiness, selected profile and roster come from the local controller.
 The 1180 × 620 launcher and settings window support 976 × 560. When the
@@ -678,6 +687,10 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+Before rolling back 0.9.10, return to the default speed in the separate
+client if Fast was selected. Quit that Custom window and WBP before restoring
+0.9.9. Earlier builds reject a saved service tier.
 
 Before rolling back 0.9.9, disconnect all Vercel participants in **Участники**
 and save the team. Quit WBP and restore the saved 0.9.8 application.

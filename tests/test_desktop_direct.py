@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 import tempfile
+import tomllib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -67,11 +68,12 @@ class DirectTests(unittest.TestCase):
         team = self.fx.make("api_only", {"DIP": "free"})
         turns = responses.DirectTurns(team)
         question = "Сколько будет 17 × 19?"
-        body = dict(self.body, input=[message("hidden", "developer"), message(question)])
+        body = dict(self.body, service_tier="priority", input=[message("hidden", "developer"), message(question)])
         self.assertEqual(turns.send(body, self.meta, self.sid), "323")
         self.assertEqual(team.deliveries[-1]["role"], "Свободная")
         self.assertEqual(self.fx.network.call_args.kwargs["payload"]["messages"],
                          [{"role": "user", "content": question}])
+        self.assertNotIn("service_tier", self.fx.network.call_args.kwargs["payload"])
         self.fx.network.assert_called_once()
 
     def test_free_followups_are_native_messages_without_headings_or_injected_turns(self):
@@ -394,13 +396,13 @@ class DirectTests(unittest.TestCase):
                         expected = "Своя инструкция" if isinstance(role, dict) else API_ROLES[role][0]
                         self.assertEqual(team.deliveries[-1]["role"], expected)
 
-    def overlay(self):
+    def overlay(self, preferences=b""):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         for part in ("runtime", "codex-home"):
             (root / part).mkdir(mode=0o700)
         self.path = root / "codex-home/config.toml"
         self.path.touch(mode=0o600)
-        self.raw = b'model = "gpt-5.4" # keep\nmodel_reasoning_effort = "high"\n[mcp_servers.node_repl]\ncommand="fixture"\n'
+        self.raw = preferences + b'model = "gpt-5.4" # keep\nmodel_reasoning_effort = "high"\n[mcp_servers.node_repl]\ncommand="fixture"\n'
         self.path.write_bytes(self.raw)
         base = SimpleNamespace(root=root, _desktop_config=None, _verify_profile=lambda: None)
         self.workspace = str(uuid.uuid4())
@@ -408,6 +410,23 @@ class DirectTests(unittest.TestCase):
         self.addCleanup(overlay.restore)
         overlay.install()
         return overlay
+
+    def test_fast_never_becomes_an_external_model_preference(self):
+        for spelling in ('service_tier', '"service_tier"', "'service_tier'"):
+            with self.subTest(key=spelling):
+                overlay = self.overlay(f"  {spelling} = 'fast' # native\n".encode())
+                original = self.path.read_text()
+                config = tomllib.loads(original)
+                self.assertNotIn("service_tier", config)
+                self.assertNotIn("model_reasoning_effort", config)
+                with self.assertRaises(CompanionError):
+                    overlay.plain('service_tier = "fast"\n' + original)
+                with self.assertRaises(CompanionError):
+                    overlay.plain(original.replace("'fast'", "'slow'"))
+                with self.assertRaises(CompanionError):
+                    overlay.confirm(None, dict(config, service_tier="fast"))
+                overlay.restore()
+                self.assertEqual(self.path.read_bytes(), self.raw)
 
     def test_interrupted_direct_recovery_is_exact_and_never_approves_an_update(self):
         overlay = self.overlay()

@@ -92,6 +92,11 @@ _SANDBOX = """
 """
 
 
+SPEED_UNSUPPORTED = "WBP_COMPANION_SPEED_UNSUPPORTED"
+SPEED_MESSAGE = ("Не удалось проверить настройку скорости отдельного профиля. "
+                 "Запуск остановлен. Выбор скорости сохранён.")
+
+
 class CompanionError(Exception):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -318,8 +323,13 @@ class WorkflowCompanion:
             if self.plan != "free":
                 raise error
             config = tomllib.loads(config_text)
+            # Preserve a documented choice made by the native client. Its
+            # presence does not confer eligibility or select a service tier.
+            if (("service_tier" in config and config["service_tier"] != "fast")
+                    or (isinstance(config.get("features"), dict) and set(config["features"]) == {"fast_mode"})):
+                raise CompanionError(SPEED_UNSUPPORTED, SPEED_MESSAGE)
             if set(config) - {"plugins", "marketplaces", "mcp_servers", "notify",
-                              "model", "model_reasoning_effort", "projects", "desktop"} or (
+                              "model", "model_reasoning_effort", "service_tier", "projects", "desktop"} or (
                 set(config.get("mcp_servers", {})) != {"node_repl"}
             ):
                 raise error

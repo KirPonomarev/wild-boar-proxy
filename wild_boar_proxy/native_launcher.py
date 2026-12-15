@@ -16,7 +16,7 @@ from .custom_profiles import Profiles
 from .custom_providers import DesktopProviders
 from .web_design_live_server import build_workflow_health_snapshot, owner_authorization_phrase_present
 from .web_workflow_control import WorkflowControlState, chat_actors
-from .workflow_companion import CompanionError, _blocked
+from .workflow_companion import CompanionError, SPEED_MESSAGE, SPEED_UNSUPPORTED, _blocked
 
 # Four instructions of up to 4096 characters plus JSON escaping and metadata.
 MAX_FRAME = 128 * 1024
@@ -260,6 +260,8 @@ class Launcher:
             if request == {"action": "status"}:
                 self.metric_scope = self.client.bind_metrics(None)
             self.presented = ""
+            if isinstance(error, CompanionError) and error.code == SPEED_UNSUPPORTED:
+                return _blocked("WBP_LAUNCHER_PROFILE", SPEED_MESSAGE)
             if isinstance(error, CompanionError) and error.code == "WBP_COMPANION_PROFILE_UNAVAILABLE":
                 return _blocked("WBP_LAUNCHER_PROFILE",
                                 "Отдельный профиль изменился или недоступен. Запуск остановлен.\n"
