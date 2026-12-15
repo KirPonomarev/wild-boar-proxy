@@ -157,6 +157,7 @@ def main(argv: list[str]) -> int:
     owner_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
     config = owner_home / DEPLOYMENT_CONFIG
     events = native and os.environ.pop("WBP_BOOT_EVENTS", "") == "1"
+    draft_window = os.environ.pop("WBP_DRAFT_WINDOW", "") if native else ""
     if argv == ["--native-setup"]:
         if not events:
             return 2
@@ -240,7 +241,8 @@ def main(argv: list[str]) -> int:
         with (controller_lease(config.parent) if personal else nullcontext()), controller_lease(root):
             if native:
                 report("checking")
-                return run(root, companion, authorization, sys.stdin.buffer, sys.stdout.buffer)
+                return run(root, companion, authorization, sys.stdin.buffer, sys.stdout.buffer,
+                           draft_window=draft_window if events else "")
             return run_desktop_web_shell(
                 port=port,
                 open_browser=not argv,

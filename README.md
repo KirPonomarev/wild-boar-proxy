@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.13**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.14**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.13 · Graphite Compact for macOS.** Keep an existing approved
+**0.9.14 · Graphite Compact for macOS.** Keep an existing approved
 deployment on its original separate profile. On a clean test Mac the new
 native setup flow can provision separate personal profiles. The official
 client supplies its interface, model selector, reasoning controls, project
@@ -186,6 +186,14 @@ Select **Войти снова** to confirm the same user and workspace with a n
 device login. Review the current plan and model count. API permission
 starts unchecked again. A different user needs **Добавить профиль**.
 No chat is opened by any account-management action.
+
+When the local controller disconnects before launch, WBP hides the roles
+and disables launch. Click **Обновить**. The open panel can restore your
+unsent role instructions after it verifies the same profile, team and
+permissions. DeepSeek keeps separate choices for **Codex + API** and
+**Только API**. Reconnecting never resends a launch request. The draft
+exists only in that panel's memory. Switching profiles, changing the team
+or closing WBP discards it. This applies only to the role fields in WBP.
 
 To erase a signed-out profile, click its name and choose **Удалить локальный
 профиль…**. Check the number and confirm only after saving any work you need
@@ -761,6 +769,10 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+Before returning to 0.9.13, save your role text outside the panel if you
+need it. That version clears the role fields on a controller disconnect.
+The profile format is unchanged.
 
 Before rolling back 0.9.13, quit Custom and WBP. A suspended login, an
 interrupted local erase or a list without a current selection requires

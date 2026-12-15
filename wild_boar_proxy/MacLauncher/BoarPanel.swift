@@ -74,6 +74,35 @@ final class RoleRow: Surface, NSTextFieldDelegate {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    struct Draft {
+        let alias: String
+        let ids: [String]
+        let direct: Bool
+        let index: Int
+        let text: String
+        let other: (index: Int, text: String)?
+    }
+
+    func draft() -> Draft {
+        let text = (instruction.currentEditor() as? NSTextView)?.string ?? instruction.stringValue
+        return Draft(alias: alias, ids: ids, direct: direct, index: roleMenu.indexOfSelectedItem,
+                     text: custom ? text : "", other: otherMode)
+    }
+
+    func restore(_ choice: Draft) {
+        direct = choice.direct
+        otherMode = choice.other
+        roleMenu.selectItem(at: choice.index)
+        instruction.stringValue = choice.text
+        instruction.isHidden = !custom
+        needsLayout = true
+    }
+
+    func clearDraft() {
+        otherMode = nil
+        instruction.stringValue = ""
+    }
+
     // Keep an explicit choice (and any unsent instruction) with its mode.
     // Rebuilding the row for a different launch revision forgets both.
     func useDirectRole(_ enabled: Bool) {
@@ -191,6 +220,7 @@ final class BoarPanel: Surface {
     private var profileMessage: String?
     private var offerFolder = false
     private(set) var rows = [RoleRow]()
+    private var suspendedRoles: (scope: String, mode: Int, choices: [RoleRow.Draft])?
     private(set) var snapshot = Packet()
     private(set) var waiting = ""
     private(set) var opened = false
@@ -515,6 +545,7 @@ final class BoarPanel: Surface {
     private var bootPhase = ""
     private func confirmStorage() {
         guard storage.isEnabled, !storage.isHidden, waiting.isEmpty, !opened, !valid else { return }
+        suspendedRoles = nil
         waiting = "folder"
         update()
         chooseStorage { [weak self] accepted in
@@ -781,11 +812,23 @@ final class BoarPanel: Surface {
         }
         send(["action": action, "mode": selectedMode, "roles": values, "revision": snapshot.s("revision")])
     }
+    // Store values only, never views or the packet that allowed a previous
+    // launch. The new controller still has to issue a fresh revision.
+    private func draftScope(_ packet: Packet) -> String? {
+        let scope = packet.s("draftScope")
+        guard packet.s("status") == "ok", packet.s("machine_error_code") == "OK",
+              packet.b("official"), packet.s("desktopState") == "ready", !packet.b("opened"),
+              !packet.s("revision").isEmpty, scope.utf8.count == 64,
+              scope.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        return scope
+    }
+
     private func reset(keepHistory: Bool = false, loadingGraph: Bool = false) {
+        if !keepHistory { suspendedRoles = nil }
         setupCode = ""
         window?.makeFirstResponder(nil)
         for row in rows {
-            row.instruction.stringValue = ""
+            row.clearDraft()
             row.removeFromSuperview()
         }
         rows = []
@@ -861,6 +904,9 @@ final class BoarPanel: Surface {
                 // Keep drafts only until a fresh status checks the revision.
                 valid = false
                 profile.stringValue = "Обновите статус"
+            }
+            if code == "WBP_LAUNCHER_OFFLINE", !opened, valid, let scope = draftScope(snapshot) {
+                suspendedRoles = (scope, mode.selectedSegment, rows.map { $0.draft() })
             }
             if code == "WBP_LAUNCHER_OFFLINE" || code == "WBP_CONTROLLER_BUSY" { opened = false }
             if request == "status" || request == "restore_profile" || code == "WBP_CUSTOM_LAUNCH_CHANGED" || code == "WBP_LAUNCHER_PROFILE"
@@ -962,6 +1008,7 @@ final class BoarPanel: Surface {
                 || !NSArray(array: snapshot.rows("actors")).isEqual(to: actors)
                 || !NSArray(array: snapshot.rows("roles")).isEqual(to: roles))))
         if changed || rows.isEmpty {
+            let draft = suspendedRoles
             reset(loadingGraph: !restricted)
             for (i, actor) in actors.enumerated() {
                 let row = RoleRow(actor, roles, i)
@@ -971,6 +1018,15 @@ final class BoarPanel: Surface {
                 }
                 roster.addSubview(row)
                 rows.append(row)
+            }
+            if let draft, !restricted, request == "status", draftScope(result) == draft.scope,
+               modes.indices.contains(draft.mode), draft.choices.count == rows.count,
+               zip(rows, draft.choices).allSatisfy({ row, saved in
+                   row.alias == saved.alias && row.ids == saved.ids &&
+                       (0...row.ids.count).contains(saved.index)
+               }) {
+                mode.selectedSegment = draft.mode
+                for (row, saved) in zip(rows, draft.choices) { row.restore(saved) }
             }
         }
         opened = result.b("opened")

@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import hmac
 import json
 import os
 from pathlib import Path
 import subprocess
 from typing import BinaryIO
+import uuid
 
 from .custom_client import API_ROLES, NativeClient, ROLES, _options
 from .custom_profiles import Profiles
@@ -43,9 +45,17 @@ def _invalid() -> dict:
 
 
 class Launcher:
-    def __init__(self, client: NativeClient, official=None):
+    def __init__(self, client: NativeClient, official=None, *, draft_window: str = ""):
         self.client = client
         self.official = official
+        self._draft_key = None
+        if draft_window:
+            try:
+                marker = uuid.UUID(draft_window)
+                if marker.version == 4 and str(marker) == draft_window:
+                    self._draft_key = marker.bytes
+            except (TypeError, ValueError, AttributeError):
+                pass
         self.presented = ""
         self.recovery = None
         self.metric_scope = ""
@@ -141,6 +151,24 @@ class Launcher:
         desktop = {}
         if self.official is not None and (self.client.process is None or self.official.opened):
             desktop = self.official.status()
+        if self._draft_key and desktop.get("desktopState") == "ready" and not public["opened"]:
+            # A local equality hint for restoring text on this panel only.
+            # No serialized binding crosses the pipe. Launches still require
+            # the controller's independently keyed and freshly issued revision.
+            roster = registry
+            if not external and not connections:
+                # The unsaved Codex-only team is reconstructed on every
+                # controller start. Its creation time is not a team change.
+                roster = {k: v for k, v in registry.items() if k != "updated_at_utc"}
+                roster["slot_bindings"] = [
+                    {k: v for k, v in row.items() if k not in ("created_at", "updated_at")}
+                    for row in registry.get("slot_bindings", [])
+                ]
+            identity = [str(engine.root), binding, roster, connections,
+                        [personal.receipt, personal.workspace] if personal else None,
+                        {k: v for k, v in public.items() if k != "graph"}, desktop.get("desktopVersion")]
+            data = json.dumps(identity, sort_keys=True, allow_nan=False).encode()
+            public["draftScope"] = hmac.digest(self._draft_key, data, "sha256").hex()
         self.client.codex_only = desktop.get("liveMode") == "chatgpt_only"
         self.metric_scope = self.client.bind_metrics(binding)
         return {"status": "ok", "machine_error_code": "OK", "revision": revision,
@@ -346,7 +374,8 @@ def serve(launcher: Launcher, source: BinaryIO, sink: BinaryIO) -> None:
             return
 
 
-def run(root: Path, companion, authorization: str | None, source: BinaryIO, sink: BinaryIO) -> int:
+def run(root: Path, companion, authorization: str | None, source: BinaryIO, sink: BinaryIO,
+        *, draft_window: str = "") -> int:
     from .workflow_desktop_release import _pipes
     if (companion is None or companion.custom is not True or companion.root.parent != root
             or not _pipes(source, sink)):
@@ -369,7 +398,7 @@ def run(root: Path, companion, authorization: str | None, source: BinaryIO, sink
     from .official_desktop import OfficialDesktop
     desktop = OfficialDesktop(client)
     try:
-        serve(Launcher(client, desktop), source, sink)
+        serve(Launcher(client, desktop, draft_window=draft_window), source, sink)
     finally:
         # A launcher crash must neither kill a draft nor allow a second controller
         # to take over an existing workspace. Retain the lease until Custom exits.

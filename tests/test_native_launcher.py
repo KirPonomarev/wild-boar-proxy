@@ -91,6 +91,32 @@ class NativeStartTests(unittest.TestCase):
         desktop.change_roles.assert_called_once_with(change["mode"], change["roles"], self.revision)
         desktop.launch.assert_not_called()
 
+    def test_draft_binding_changes_on_rename_new_model_or_unavailable_client(self):
+        from wild_boar_proxy.custom_profiles import ProfileBinding
+
+        self.binding = ProfileBinding("example", "Local", "free", "a" * 64, ())
+        self.capture.return_value = self.binding, self.engine
+        desktop = Mock(opened=False)
+        desktop.status.return_value = {"desktopState": "ready", "desktopVersion": "1.2.3"}
+        app = panel.Launcher(self.client, desktop, draft_window="fe21c8e3-d369-4260-8d35-dc52338a9572")
+
+        def tag():
+            return app.handle({"action": "status"}).get("draftScope")
+
+        original = tag()
+        self.assertTrue(original)
+        self.assertEqual(tag(), original)
+        self.connections[0]["model"] = "changed"
+        model = tag()
+        self.registry["nickname"] = "Sherlock"
+        renamed = tag()
+        self.assertEqual(len({original, model, renamed}), 3)
+        desktop.status.return_value = {"desktopState": "update"}
+        self.assertIsNone(tag())
+        desktop.status.return_value = {"desktopState": "ready"}
+        desktop.opened = True
+        self.assertIsNone(tag())
+
     def test_idle_status_and_all_roles(self):
         self.assertEqual(self.panel.handle(self.request)["status"], "blocked")
         result = self.panel.handle({"action": "status"})
@@ -585,7 +611,7 @@ class NativeMacTests(unittest.TestCase):
                 "#!/bin/sh\n"
                 "test \"$1\" = --native-launcher || exit 2\n"
                 "read -r line || exit 2\n"
-                "printf '{\"status\":\"ok\",\"worker\":%s}\\n' \"$$\"\n"
+                "printf '{\"status\":\"ok\",\"worker\":%s,\"window\":\"%s\"}\\n' \"$$\" \"$WBP_DRAFT_WINDOW\"\n"
                 "read -r line || exit 0\n"
                 "printf '%s\\n' '{\"status\":\"ok\",\"machine_error_code\":\"OK\","
                 "\"changeProfile\":\"profile_switch\"}'\n"

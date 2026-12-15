@@ -474,6 +474,56 @@ class InstallTests(unittest.TestCase):
             self.assertFalse(active.personal.external)
             self.assertTrue(setup._selection(self.parent).entries[1]["external"])
 
+    def test_role_drafts_follow_one_window_and_one_roster_but_never_authorize_launch(self):
+        import uuid
+
+        base = self.create()
+        window = str(uuid.uuid4())
+
+        def reconnect(active, nonce=window):
+            root = active.root.parent
+            release.configure_process(root)
+            providers = launcher.DesktopProviders.for_native(root)
+            state = launcher.WorkflowControlState(registry_loader=providers.registry, adapter=providers,
+                                                    live_dispatch_authorized=active.personal.external,
+                                                    lease_root=root / "managed/workflow-leases")
+            client = launcher.NativeClient(active, state)
+            app = launcher.Launcher(client, OfficialDesktop(client), draft_window=nonce)
+            status = app.handle({"action": "status"})
+            self.assertEqual(status["desktopState"], "ready")
+            self.assertNotIn(str(root), json.dumps(status))
+            self.assertNotIn(window, json.dumps(status))
+            return app, status
+
+        with patch.dict(os.environ):
+            _, first = reconnect(base)
+            app, returned = reconnect(base)
+            hint = first["draftScope"]
+            self.assertRegex(hint, "^[0-9a-f]{64}$")
+            self.assertEqual(hint, returned["draftScope"])
+            self.assertNotEqual(first["revision"], returned["revision"])
+            self.assertNotEqual(hint, reconnect(base, str(uuid.uuid4()))[1]["draftScope"])
+            for value in ("", "unexpected", "0" * 32):
+                self.assertNotIn("draftScope", reconnect(base, value)[1])
+            self.assertEqual(app.handle({"action": "status", "draftScope": hint})["status"], "blocked")
+            with patch.object(app.official, "launch", side_effect=AssertionError):
+                for bad in (hint, first["revision"]):
+                    app.handle({"action": "status"})
+                    result = app.handle({"action": "open", "mode": "chatgpt_only", "roles": {"Codex": "developer"},
+                                         "revision": bad})
+                    self.assertEqual(result["status"], "blocked")
+            current = app.handle({"action": "status"})
+            self.assertTrue(app.handle({"action": "api_consent", "enabled": True,
+                                        "revision": current["revision"]})["consentSaved"])
+            active = setup.load(self.parent)
+            active.custom = True
+            _, changed = reconnect(active)
+            self.assertNotEqual(changed["draftScope"], hint)
+            other = self.another(active, external=True)
+            _, new = reconnect(other)
+            self.assertEqual(new["profile"], changed["profile"])
+            self.assertNotEqual(new["draftScope"], changed["draftScope"])
+
     def test_native_finder_restart_without_owner_files(self):
         base = self.create()
         incoming, send = os.pipe()
@@ -488,7 +538,9 @@ class InstallTests(unittest.TestCase):
               patch.object(sys, "stdout", SimpleNamespace(buffer=target))):
             with os.fdopen(send, "wb") as sender:
                 sender.write(b'{"action":"status"}\n')
+            os.environ["WBP_DRAFT_WINDOW"] = "635e734a-8bd1-4291-bdd0-c79ff1c72140"
             code = release.main(["--native-launcher"])
+            self.assertNotIn("WBP_DRAFT_WINDOW", os.environ)
             target.close()
             raw = response.read().decode()
             self.assertNotIn(str(self.parent), raw)
@@ -497,6 +549,7 @@ class InstallTests(unittest.TestCase):
             packets = [json.loads(row) for row in raw.splitlines()]
             self.assertEqual([x["boot"] for x in packets[:-1]], ["settings", "storage", "profile", "controller", "checking"])
             self.assertEqual(packets[-1]["desktopState"], "ready")
+            self.assertRegex(packets[-1]["draftScope"], "^[0-9a-f]{64}$")
             self.assertEqual(packets[-1]["profile"], base.label)
             self.assertFalse(packets[-1]["opened"])
             self.assertFalse(packets[-1]["externalConsent"])

@@ -103,6 +103,7 @@ struct StartChecks {
         require(changed.count == 3 && changed[1].s("changeProfile") == "profile_switch")
         require(changed[0].n("worker") > 1 && changed[2].n("worker") > 1 &&
                 changed[0].n("worker") != changed[2].n("worker"), "profile needs a new controller")
+        require(UUID(uuidString: changed[0].s("window")) != nil && changed[0].s("window") == changed[2].s("window"))
         let stalled = ControllerPipe(URL(fileURLWithPath: late), checkMilliseconds: 350)
         var refused = [String]()
         var reason = ""
@@ -425,9 +426,11 @@ struct StartChecks {
                 settled("verified login") {
                     panel.snapshot.s("desktopState") == "ready" && panel.snapshot.b("externalConsent") == external
                 }
+                require(panel.snapshot.s("draftScope").count == 64, "verified profile needs a per-window draft scope")
             }
             func offline() {
                 settled("signed out") { panel.snapshot.s("accountState") == "out" }
+                require(panel.snapshot["draftScope"] == nil && panel.snapshot["roles"] == nil)
                 require(!panel.mode.isEnabled && !panel.preferences.isEnabled && panel.profileButton.isEnabled)
                 require(panel.rows.isEmpty && panel.metricRequest == nil)
             }
@@ -806,6 +809,53 @@ struct StartChecks {
         settings["desktopState"] = "ready"
         settings["revision"] = "free-role"
         settings["roles"] = config.rows("roles") + [["id": "free", "title": "Свободная"]]
+        var saved = settings
+        saved["machine_error_code"] = "OK"
+        saved["draftScope"] = String(repeating: "a", count: 64)
+        saved["revision"] = "initial-worker"
+        refresh(saved)
+        select(0)
+        let draftRow = view.rows[1]
+        choose(draftRow.roleMenu, draftRow.ids.count)
+        typeDraft(draftRow, "Задание от Codex")
+        select(2)
+        choose(draftRow.roleMenu, draftRow.ids.count)
+        typeDraft(draftRow, "Мой прямой запрос")
+        refresh(unavailable)
+        require(view.rows.isEmpty && !view.start.isEnabled && draftRow.instruction.stringValue.isEmpty)
+        refresh(unavailable)
+        saved["revision"] = "new-worker"
+        refresh(saved)
+        require(view.directAPI && view.rows[1].custom && view.rows[1].instruction.stringValue == "Мой прямой запрос")
+        select(0)
+        require(view.rows[1].custom && view.rows[1].instruction.stringValue == "Задание от Codex")
+        select(2)
+        require(view.rows[1].instruction.stringValue == "Мой прямой запрос" && packets.isEmpty)
+        for reason in ["different", "missing", "malformed", "different-name", "busy", "unverified"] {
+            refresh(saved)
+            let row = view.rows[1]
+            choose(row.roleMenu, row.ids.count)
+            typeDraft(row, "Личный текст")
+            refresh(unavailable)
+            var other = saved
+            other["revision"] = "replacement"
+            switch reason {
+            case "different": other["draftScope"] = String(repeating: "b", count: 64)
+            case "missing": other["draftScope"] = nil
+            case "malformed": other["draftScope"] = "invalid"
+            case "different-name":
+                var contacts = other.rows("actors")
+                contacts[1]["alias"] = "Другой"
+                other["actors"] = contacts
+            case "busy": refresh(["status":"blocked","machine_error_code":"WBP_CONTROLLER_BUSY"])
+            default: other["desktopState"] = "update"
+            }
+            refresh(other)
+            require(!view.rows[1].custom && view.rows[1].instruction.stringValue.isEmpty, reason)
+            select(0)
+            require(view.rows[1].instruction.stringValue.isEmpty && packets.isEmpty, reason)
+            select(2)
+        }
         refresh(settings)
         let directDIP = view.rows[1]
         require(directDIP.choice as? String == "free", "direct DeepSeek must start free")

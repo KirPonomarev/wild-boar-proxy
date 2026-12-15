@@ -42,6 +42,9 @@ struct FocusBinding {
 // workspace. Reopening WBP must not produce another workspace or login.
 final class ControllerPipe {
     private let queue = DispatchQueue(label: "WBP.launcher.pipe")
+    // One window may need several controllers. This nonce only identifies
+    // its local draft scope. It cannot authorize launching or applying roles.
+    private let draftWindow = UUID().uuidString.lowercased()
     private var worker: Process?
     private var retiring: Process?
     private var focus = FocusBinding()
@@ -79,7 +82,7 @@ final class ControllerPipe {
         process.currentDirectoryURL = URL(fileURLWithPath: "/")
         process.arguments = ["--native-launcher"]
         process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "WBP_BOOT_EVENTS": "1",
-                               "TMPDIR": NSTemporaryDirectory()]
+                               "TMPDIR": NSTemporaryDirectory(), "WBP_DRAFT_WINDOW": draftWindow]
         process.standardInput = requests
         process.standardOutput = replies
         process.standardError = FileHandle.nullDevice
