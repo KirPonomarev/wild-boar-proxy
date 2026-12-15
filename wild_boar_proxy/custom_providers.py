@@ -99,6 +99,9 @@ def _base(provider: str, region: str, workspace: str) -> str:
     if workspace:
         if provider != "qwen" or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,58}", workspace):
             raise CompanionError("WBP_CUSTOM_WORKSPACE", "Проверьте идентификатор рабочего пространства Qwen.")
+        # A workspace becomes part of a public DNS name. Reject accidental
+        # pastes before displaying, persisting or resolving that destination.
+        check_text(workspace, 59)
         suffix = "ap-southeast-1" if region == "Singapore" else "cn-beijing"
         return f"https://{workspace}.{suffix}.maas.aliyuncs.com"
     return PROVIDERS[provider].regions[region]

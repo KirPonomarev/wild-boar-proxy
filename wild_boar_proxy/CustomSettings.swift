@@ -377,7 +377,9 @@ final class Settings: Surface, NSTextFieldDelegate {
         if target.workspace.isEmpty { return spec.p("domains").s(target.region) }
         let suffix = spec.p("workspaceDomains").s(target.region)
         guard !suffix.isEmpty, target.workspace.range(of: "^[a-z0-9][a-z0-9-]{0,58}$",
-                                                      options: .regularExpression) != nil else { return "" }
+                                                      options: .regularExpression) != nil,
+              target.workspace.range(of: #"\bsk-[a-z0-9-]{8,}\b"#,
+                                     options: .regularExpression) == nil else { return "" }
         return (personalKeys ? "https://" : "") + target.workspace + "." + suffix
     }
     private var endpoint: CatalogEndpoint {

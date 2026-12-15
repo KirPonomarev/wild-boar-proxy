@@ -1127,6 +1127,12 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
             v.workspace.stringValue = "example-team"
             v.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: v.workspace))
             check(v.providerIntro.stringValue.contains("example-team.ap-southeast-1.maas.aliyuncs.com"))
+            let accidentalPaste = "sk-" + String(repeating: "0", count: 24)
+            v.workspace.stringValue = accidentalPaste
+            v.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: v.workspace))
+            check(!v.providerIntro.stringValue.contains(accidentalPaste))
+            check(v.providerIntro.toolTip?.contains(accidentalPaste) != true)
+            check(!v.saveKey.isEnabled && ControlFixture.packets.isEmpty)
             v.workspace.stringValue = "invalid/workspace"
             v.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: v.workspace))
             check(!v.saveKey.isEnabled && ControlFixture.packets.isEmpty)

@@ -79,6 +79,30 @@ class ConnectionsTests(TestCase):
             self.assertNotIn(value, json.dumps(reply))
         return reply
 
+    def test_secret_shaped_public_fields_cannot_become_destinations_or_labels(self):
+        examples = ("sk-" + "0" * 24, "vck_" + "1" * 24, "gsk_" + "2" * 24, "AIza" + "3" * 24)
+        workspace = examples[0]
+        result = self.change(provider="qwen", region="Singapore", workspace=workspace,
+                             base=f"https://{workspace}.ap-southeast-1.maas.aliyuncs.com",
+                             value="synthetic-key")
+        self.assertNotEqual(result["status"], "ok")
+        self.assertNotIn(workspace, str(result))
+        for marker in examples:
+            with self.subTest(prefix=marker[:3]):
+                response = self.change(provider="compatible", name=marker,
+                                       base="https://models.example.org/v1", value="synthetic-key")
+                self.assertNotEqual(response["status"], "ok")
+                self.assertNotIn(marker, str(response))
+                self.assertNotIn(marker, str(self.ws.settings()))
+                for file in self.root.rglob("*"):
+                    if file.is_file():
+                        self.assertNotIn(marker.encode(), file.read_bytes())
+        self.assertFalse(self.store.items)
+        self.net.assert_not_called()
+        workspace = "desk-assistant"
+        self.assertEqual(providers._base("qwen", "Singapore", workspace),
+                         f"https://{workspace}.ap-southeast-1.maas.aliyuncs.com")
+
     def test_remove_unavailable_shared_key_members_one_at_a_time(self):
         self.assertEqual(self.change(value="fixture-shared")["status"], "ok")
         self.assertEqual(self.change(value="fixture-remaining", region="China")["status"], "ok")
