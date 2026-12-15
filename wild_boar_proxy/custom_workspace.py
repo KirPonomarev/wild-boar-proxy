@@ -390,7 +390,7 @@ class Workspace:
                 elif action == "resetSlots":
                     self.providers.reset(data["revision"], data["defaults"])
                 else:
-                    self.providers.save(data["slots"], data["revision"])
+                    self.providers.save(data["slots"], data["revision"], native_edit=self.mode == "settings")
             if self.mode != "settings":
                 self.close()
                 if action == "activate":

@@ -66,8 +66,8 @@ def run_suite(binary, data):
             output = subprocess.run([str(binary), str(write_fd)], pass_fds=(write_fd,),
                                     input=json.dumps(data).encode(), cwd=binary.parent,
                                     stdout=subprocess.PIPE, check=True, timeout=120)
-        # One approved write at each of the three window sizes, none on cancel or stale revision.
-        if reader.read() != b"synthetic-only" * 3 or b"synthetic-only" in output.stdout:
+        # Three window sizes plus first setup. No writes on cancel or stale revision.
+        if reader.read() != b"synthetic-only" * 4 or b"synthetic-only" in output.stdout:
             raise AssertionError("Unexpected provider confirmation or provisioning channel")
     return json.loads(output.stdout)
 
@@ -76,6 +76,10 @@ def run_suite(binary, data):
 class NativeControlTests(TestCase):
     def test_synthetic_native_controls_and_single_recipient_role_matrix(self):
         data = control_inputs()
+        services = [dict(p, key=False, cliReady=False, bases=custom_providers.PROVIDERS[p["id"]].regions)
+                    for p in data["settings"]["providers"]]
+        data["firstSettings"] = dict(data["settings"], slots=[], providers=services, defaults={},
+                                     settingsOnly=True, managedProfile=True, keyRevision="fresh", keyBindings=[])
         first, second, _ = data["settings"]["slots"]
         service = {"name": "Second", "base": custom_providers.PROVIDERS["kimi"].regions["China"]}
         slots = [first, dict(second, region="China", service=service, thinking="high", nicknames=["ЛунаКим"]),
@@ -93,6 +97,9 @@ class NativeControlTests(TestCase):
             compile_suite(Path(custom_providers.__file__).parent, executable)
             report = run_suite(executable, data)
         self.assertFalse(report["visible"])
+        self.assertEqual(report["firstParticipant"], {"action": "saveSlots", "revision": 1, "slots": [
+            dict(data["settings"]["slots"][0], alias="Шерлок", nicknames=["Sherlock"])
+        ]})
         self.assertEqual(report["displays"], ["976x628", "1190x800"])
         self.assertGreater(report["clicks"], 370)
         self.assertGreater(report["targets"], 580)

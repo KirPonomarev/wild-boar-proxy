@@ -79,6 +79,41 @@ class ConnectionsTests(TestCase):
             self.assertNotIn(value, json.dumps(reply))
         return reply
 
+    def test_remove_unavailable_shared_key_members_one_at_a_time(self):
+        self.assertEqual(self.change(value="fixture-shared")["status"], "ok")
+        self.assertEqual(self.change(value="fixture-remaining", region="China")["status"], "ok")
+        a = actor()
+        b = dict(actor("Comet"), nicknames=["Star"], automaticName=True, thinking="high")
+        c = actor("Orbit", "China")
+        self.api.save([a, b, c], 1)
+        self.assertEqual(self.change("delete")["status"], "ok")
+        self.restart()
+        before = self.api.path.read_bytes()
+        keys = self.store.items.copy()
+
+        def edit(rows, revision=2):
+            return self.ws.handle(dict(action="saveSlots", slots=rows, revision=revision), mock.Mock())
+
+        for rows in ([c, b], [a, dict(b, alias="New")], [dict(b, thinking="off"), c],
+                     [dict(b, automaticName=False), c], [dict(b, nicknames=[]), c], [b], [a, b, c]):
+            self.assertEqual(edit(rows)["status"], "blocked")
+            self.assertEqual(self.api.path.read_bytes(), before)
+        with self.assertRaises(CompanionError):
+            self.api.save([b, c], 2)
+        first = edit([b, c])
+        self.assertEqual(first["status"], "ok", first)
+        self.assertEqual(first["slots"], [b, c])
+        self.assertEqual([r["ready"] for r in self.api.connections()], [False, True])
+        self.assertEqual(edit([c])["status"], "blocked")
+        self.assertEqual(self.api.snapshot()[2], [b, c])
+        second = edit([c], first["revision"])
+        self.assertEqual(second["status"], "ok", second)
+        self.assertEqual(second["slots"], [c])
+        self.assertEqual([r["ready"] for r in self.api.connections()], [True])
+        self.assertEqual(self.store.items, keys)
+        self.assertEqual(self.store.reads, [])
+        self.net.assert_not_called()
+
     def test_scoped_bindings_survive_restart_without_credential_in_settings_or_disk(self):
         reply = self.change(value="fixture-key-first")
         self.assertEqual(reply["status"], "ok", reply)

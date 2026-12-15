@@ -338,6 +338,13 @@ final class Settings: Surface, NSTextFieldDelegate {
     var index = 0
     var loaded = false
     var personalKeys: Bool { !data.s("keyRevision").isEmpty }
+    // The provider page requires a deliberate catalogue request in this mode.
+    // Keep an existing roster editable even if all of its keys were removed.
+    var needsFirstConnection: Bool {
+        panel != nil && !inspectOnly && personalKeys && data.rows("slots").isEmpty
+            && !data.rows("keyBindings").contains { $0.b("enabled") }
+            && !data.rows("providers").contains { $0.b("cli") && $0.b("cliReady") }
+    }
     var providers: [Packet] {
         guard personalKeys else { return data.rows("providers") }
         let bindings = data.rows("keyBindings")
@@ -486,7 +493,7 @@ final class Settings: Surface, NSTextFieldDelegate {
             panel = SettingsPanel(self, config)
         }
         if !providers.isEmpty { populate(false) }
-        show(config.s("pane") == "profiles" ? 2 : 0)
+        show(config.s("pane") == "profiles" ? 2 : needsFirstConnection ? 1 : 0)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -584,8 +591,9 @@ final class Settings: Surface, NSTextFieldDelegate {
             slot.enabled.isEnabled = editable && previous && !next
             slot.enabled.toolTip = !previous ? "Сначала подключите предыдущего участника." :
                 next ? "Сначала отключите следующего участника." : nil
-            use[i].isEnabled = editable && previous
-            use[i].toolTip = previous ? nil : "Сначала подключите предыдущего участника."
+            use[i].isEnabled = editable && previous && !needsFirstConnection
+            use[i].toolTip = needsFirstConnection ? "Сначала сохраните или включите ключ." :
+                previous ? nil : "Сначала подключите предыдущего участника."
         }
         back.isEnabled = !app.busyNow
         restore.isHidden = data.p("defaults").s("id").isEmpty

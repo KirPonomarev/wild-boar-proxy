@@ -71,6 +71,7 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         tests.catalogueControls()
         tests.modes()
         tests.panelControls()
+        let first = tests.firstConnectionControls()
         let removals = tests.removalControls()
         tests.inspectPanelControls()
         check(!host.window.isVisible)
@@ -78,7 +79,7 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         let report: Packet = ["controls":ControlFixture.controls.sorted(), "clicks":ControlFixture.clicks,
                               "offered":ControlFixture.offered.sorted(), "targets":ControlFixture.targets,
                               "turns":ControlFixture.turns, "confirmations":ControlFixture.confirmations.count,
-                              "catalogues":ControlFixture.catalogues, "removals":removals,
+                              "catalogues":ControlFixture.catalogues, "removals":removals, "firstParticipant":first,
                               "visible":host.window.isVisible, "displays":ControlFixture.displays]
         FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: report))
     }
@@ -1239,6 +1240,72 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         check(panel.ids.last!.frame.maxY < panel.findLabel.frame.minY)
         reachable(panel.lookup,line:#line)
         reachable(v.restore,line:#line)
+    }
+
+    func firstConnectionControls() -> Packet {
+        let empty = initial.p("firstSettings")
+        func open(_ changes: Packet = [:]) -> Settings {
+            let config = empty.merging(changes) { _, rhs in rhs }
+            app.setup = config
+            let view = Settings(app, config)
+            app.settings = view
+            app.display(view)
+            layout()
+            check(ControlFixture.packets.isEmpty && !app.busyNow)
+            return view
+        }
+        let v = open(), panel = v.panel!
+        check(v.index == 1 && panel.editing == nil, "empty profile should offer providers before editing")
+        check(panel.links.allSatisfy(\.isEnabled) && !v.discover.isEnabled && !v.use[0].isEnabled)
+        click(v.links[0])
+        check(panel.add.title == "Подключить API" && !panel.add.isHidden)
+        click(panel.add)
+        check(v.index == 1 && panel.editing == nil && !v.slots[0].active)
+        check(ControlFixture.packets.isEmpty && v.secret.isEnabled && !v.addService.isHidden)
+        choose(v.provider, 0)
+        v.secret.stringValue = "synthetic-only"
+        v.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: v.secret))
+        ControlFixture.accept = true
+        click(v.saveKey)
+        let key = expect("connectionKey")
+        check(key.s("operation") == "add" && key.s("provider") == "deepseek")
+        var binding: Packet = ["provider":"deepseek", "workspace":"", "base":key.s("base"),
+                               "region":"Global", "enabled":true, "hasItem":true]
+        var connected = empty
+        connected["keyRevision"] = "added"
+        connected["keyBindings"] = [binding]
+        finish(connected)
+        check(v.use[0].isEnabled && v.discover.isEnabled && v.secret.stringValue.isEmpty)
+        check(ControlFixture.packets.isEmpty)
+        click(v.use[0])
+        check(panel.editing == 0 && v.slots[0].active)
+        v.slots[0].alias.stringValue = "Шерлок"
+        v.slots[0].shortNames.stringValue = "Sherlock"
+        click(v.apply)
+        let saved = expect("saveSlots")
+        connected["slots"] = saved.rows("slots")
+        finish(connected)
+        check(panel.names[1].stringValue == "Шерлок" && panel.editing == nil)
+
+        binding["enabled"] = false
+        let disabled = open(["slots":saved.rows("slots"), "keyBindings":[binding]])
+        check(disabled.index == 0)
+        click(disabled.panel!.actions[1])
+        check(disabled.slots[0].enabled.isEnabled && disabled.slots[0].alias.stringValue == "Шерлок")
+        click(disabled.panel!.cancel)
+        check(open(["keyBindings":connected.rows("keyBindings")]).index == 0)
+        check(open(["pane":"profiles"]).index == 2)
+        check(open(["inspectOnly":true]).index == 0)
+        var cli = empty.rows("providers")
+        cli[1]["cliReady"] = true
+        let ready = open(["providers":cli])
+        check(ready.index == 0 && ready.panel!.add.title == "Добавить участника")
+        click(ready.panel!.add)
+        choose(ready.slots[0].provider, 1)
+        choose(ready.slots[0].transport, 1)
+        check(ready.slots[0].isCLI && ready.apply.isEnabled && ControlFixture.packets.isEmpty)
+        click(ready.panel!.cancel)
+        return saved
     }
 
     func removalControls() -> [Packet] {

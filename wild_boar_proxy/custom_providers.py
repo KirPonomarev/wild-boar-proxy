@@ -572,13 +572,14 @@ class DesktopProviders(ApiTransportAdapter):
             payload["reasoning_effort"] = route["thinking"]["reasoning_effort"]
         return payload, meta
 
-    def save(self, slots: list[dict], revision: int) -> dict:
+    def save(self, slots: list[dict], revision: int, *, native_edit: bool = False) -> dict:
         try:
-            current = self.registry().get("registry_revision", 0)
+            existing, _, previous = self.snapshot()
+            current = existing.get("registry_revision", 0)
         except (ValueError, KeyError, OSError):
             if os.path.lexists(self.path):
                 raise
-            current = 0
+            current, previous = 0, []
         if type(revision) is not int or current != revision:
             raise CompanionError("WBP_CUSTOM_REVISION", "Настройки изменились. Обновите список перед сохранением.")
         data = {"slots": deepcopy(slots), "revision": current + 1, "timestamp": registry.utc_now()}
@@ -608,10 +609,17 @@ class DesktopProviders(ApiTransportAdapter):
         nicknames = [slot.pop("nicknames", []) for slot in data["slots"]]
         if any(nicknames):
             data["nicknames"] = nicknames
+        # A disconnected key can leave several rows unavailable at once.
+        # The single-row editor submits an exact ordered subsequence. Only
+        # that edit can retain an unconfigured API slot. Readiness is still
+        # checked for every remaining participant before launch or delivery.
+        removal = (native_edit and self.allow_primary_only and self.keys is not None
+                   and len(previous) == len(slots) + 1 and os.path.lexists(self.path)
+                   and any(previous[:i] + previous[i+1:] == slots for i in range(len(previous))))
         for slot in slots:
             if slot["transport"] == "cli" and not self.cli_ready(slot["provider"]):
                 raise CompanionError("WBP_CUSTOM_CLI", "Сначала подтвердите установку CLI и отдельный вход.")
-            if slot["transport"] == "api" and not self._slot_configured(slot):
+            if slot["transport"] == "api" and not removal and not self._slot_configured(slot):
                 raise CompanionError("WBP_CUSTOM_KEY", "Сохраните ключ выбранного провайдера перед подключением.")
         write_record(self.path, data)
         # The transfer writer may undo only this exact local revision.

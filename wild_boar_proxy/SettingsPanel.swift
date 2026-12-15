@@ -102,6 +102,10 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         add.bind { [weak self] in
             guard let self, !self.host.inspectOnly,
                   let i = self.host.slots.firstIndex(where: { !$0.active }) else { return }
+            if self.host.needsFirstConnection {
+                self.host.show(1)
+                return
+            }
             self.host.slots[i].enabled.state = .on
             self.edit(i)
         }
@@ -353,8 +357,12 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         let editor = editing != nil
         v.heading.stringValue = editor ? "Настройки участника" : links[index].title
         subtitle.textColor = Graphite.small
+        let first = v.needsFirstConnection
+        add.title = first ? "Подключить API" : "Добавить участника"
+        add.setAccessibilityLabel(add.title)
         subtitle.stringValue = [
-            "Роли можно менять на пульте WBP.", "Подключения API и модели для команды.",
+            first ? "Для первого участника подключите провайдера." : "Роли можно менять на пульте WBP.",
+            first ? "Сохраните или включите ключ, затем выберите модель." : "Подключения API и модели для команды.",
             "У каждого профиля свой вход и своя история.", "Время полного ответа API",
         ][index]
         previewEditor()
