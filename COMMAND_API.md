@@ -62,7 +62,7 @@ All operator commands must support `--json`.
 - `companion uninstall --json`
 - `package experimental build --output-dir <path> --json`
 - `package experimental verify --manifest <path> --json`
-- `package launchable build --output-dir <path> [--runtime-executable <path>] --json`
+- `package launchable build --output-dir <path> [--workflow-release] [--runtime-executable <path> | --bundled-python-archive <path>] --json`
 - `package launchable verify --manifest <path> --json`
 
 ## Auxiliary working-tool surfaces
@@ -853,7 +853,7 @@ artifact existence + checksum verification from the manifest.
 
 ## Additional launchable package owner surface
 
-`package launchable build --output-dir <path> [--runtime-executable <path>] --json`
+`package launchable build --output-dir <path> [--workflow-release] [--runtime-executable <path> | --bundled-python-archive <path>] --json`
 is the owner surface for local launchable desktop package materialization.
 
 It must emit:
@@ -861,17 +861,28 @@ It must emit:
 - one launchable desktop artifact path
 - a checksum manifest for the artifact
 - metadata with the selected runtime executable and runtime-capability probe
-- runtime dependency truth:
-  `runtime_dependency_strategy=external_selected_runtime`,
-  `standalone_runtime_embedded=false`, and
-  `cross_machine_portability_claim=not_made`
+- default runtime dependency truth
+  `runtime_dependency_strategy=external_selected_runtime` and
+  `standalone_runtime_embedded=false`
+- with `--workflow-release --bundled-python-archive` on native Apple Silicon,
+  `runtime_dependency_strategy=embedded_cpython_arm64`,
+  `standalone_runtime_embedded=true`, the bundle-relative `runtime_executable`,
+  the archive name and SHA-256, and the independent installed-tree SHA-256
+- `cross_machine_portability_claim=not_made` for both variants
 - integrity binding for both the artifact and the companion metadata used for
   launchability claims
 - an installer-stage admission packet for the bounded `.app` bundle strategy,
   with production release claims explicitly absent until the release gate admits
   signing and notarization
-- only allowlisted repo source/docs material plus the minimal launcher/bundle
-  scaffolding required for packaged launch
+- only allowlisted repo source/docs material, the launcher and, when explicitly
+  selected, the pinned interpreter, standard library and third-party notices
+
+The embedded variant takes a local archive. It never downloads a runtime.
+Reject a missing or unrecognized archive, incompatible host, mixed interpreter
+options or an absent workflow flag with `PACKAGE_PYTHON_ARCHIVE_INVALID`.
+The verifier checks the fixed bootstrap script and pinned runtime tree without
+executing any code from the package. Unexpected contents invalidate the package
+even if the adjacent checksums have been regenerated.
 
 The launchable package surface must not include runtime/private data such as
 auth files, runtime dumps, logs, `.env`, or `~/.codex-custom-cli` material.
@@ -883,7 +894,7 @@ remain bounded to:
 - `strategy=app_bundle_only`
 - `production_release_claim=not_made`
 - `production_release_status=deferred_by_release_gate`
-- `signing_status=not_signed`
+- `signing_status=ad_hoc` for the native macOS launcher, otherwise `not_signed`
 - `notarization_status=not_notarized`
 - `dmg_status=not_built`
 - `pkg_status=not_built`

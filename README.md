@@ -628,8 +628,24 @@ python3 -m wild_boar_proxy package launchable build --workflow-release --output-
 python3 -m wild_boar_proxy package launchable verify --workflow-release --manifest /tmp/wbp-local-release/launchable-package.manifest.json --json
 ```
 
-The bundle requires the selected Python on the destination Mac. For an
-existing deployment, keep `~/Library/Application Support/Wild Boar Proxy/desktop.json`
+By default the bundle requires the selected Python on the destination Mac.
+An internal Apple Silicon build can include its own interpreter. On an arm64
+Mac with Python 3.14 and zstd support, download the
+[pinned full archive](https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.14.11%2B20261211-aarch64-apple-darwin-pgo%2Blto-full.tar.zst)
+outside the checkout. Add `--bundled-python-archive "/absolute/path/to/archive.tar.zst"`
+to the build command above and use a fresh output directory. Verify as above.
+Expect `status=ok`, `standalone_runtime_embedded=true`,
+`runtime_path_executable=true` and a passing boundary check. The package pins the
+input archive and installed files independently. Launch uses the embedded
+interpreter only, including for the WBP team bridge. It requires a separate
+desktop profile and the supported vendor client. It cannot authorize itself.
+Run `WBP_TEST_CPYTHON_ARCHIVE="/absolute/path/to/archive.tar.zst" python3 -m pytest -q tests/test_mac_python.py`
+to check a real local build, relocation, isolated startup and rejection of an
+unexpected file after a manifest change.
+To revert to the external interpreter, close WBP and restore the previous
+app bundle. No provider or profile data is stored in either build.
+
+For an existing deployment, keep `~/Library/Application Support/Wild Boar Proxy/desktop.json`
 private to the local user (mode `0600`). Set its `data_root` to the absolute
 path of the private WBP directory containing `home`, `profile`, and `managed`.
 Set `port` to the local panel's port and `owner_authorization_phrase` to the

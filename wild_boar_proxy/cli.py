@@ -2015,6 +2015,10 @@ def build_parser() -> argparse.ArgumentParser:
     package_launchable_build = package_launchable_subparsers.add_parser("build")
     package_launchable_build.add_argument("--output-dir", required=True)
     package_launchable_build.add_argument("--runtime-executable")
+    package_launchable_build.add_argument(
+        "--bundled-python-archive", metavar="PATH",
+        help="Embed the pinned full CPython archive in a local Apple Silicon workflow build.",
+    )
     package_launchable_build.add_argument("--workflow-release", action="store_true")
     package_launchable_build.add_argument("--json", action="store_true", required=True)
     package_launchable_verify = package_launchable_subparsers.add_parser("verify")
@@ -3997,6 +4001,8 @@ def main(argv: list[str] | None = None) -> int:
                     paths,
                     args.output_dir,
                     runtime_executable_raw=args.runtime_executable,
+                    **({"bundled_python_archive": args.bundled_python_archive}
+                       if args.bundled_python_archive is not None else {}),
                     **({"workflow_release": True} if args.workflow_release else {}),
                 )
             )

@@ -6585,7 +6585,11 @@ def build_launchable_installer_stage_admission(
     }
 
 
-def build_launchable_runtime_dependency_truth() -> dict[str, Any]:
+def build_launchable_runtime_dependency_truth(*, bundled: bool = False) -> dict[str, Any]:
+    if bundled:
+        from . import mac_python
+
+        return mac_python.metadata()
     return {
         "runtime_dependency_strategy": LAUNCHABLE_PACKAGE_RUNTIME_DEPENDENCY_STRATEGY,
         "standalone_runtime_embedded": False,
@@ -6718,9 +6722,16 @@ def render_launchable_package_info_plist(
 
 
 def render_launchable_package_launcher_script(
-    runtime_executable: Path, *, workflow_release: bool = False
+    runtime_executable: Path, *, workflow_release: bool = False, bundled: bool = False
 ) -> str:
     if workflow_release:
+        command = shlex.quote(str(runtime_executable))
+        if bundled:
+            from . import mac_python
+
+            if runtime_executable != mac_python.EXECUTABLE:
+                raise ValueError("Invalid embedded interpreter location.")
+            command = '"$APP_ROOT/' + runtime_executable.relative_to("Contents").as_posix() + '"'
         bootstrap = (
             "import sys; sys.path.insert(0, sys.argv[1]); "
             "from wild_boar_proxy.workflow_desktop_release import main; "
@@ -6729,7 +6740,7 @@ def render_launchable_package_launcher_script(
         return (
             "#!/bin/sh\nset -eu\n"
             'APP_ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"\n'
-            f"exec {shlex.quote(str(runtime_executable))} -I -B -c {shlex.quote(bootstrap)} "
+            f"exec {command} -I -B -c {shlex.quote(bootstrap)} "
             '"$APP_ROOT/Resources/app" "$@"'
         )
     return "\n".join(
@@ -7079,7 +7090,7 @@ def is_launchable_package_bundle_entry_allowed(relative_path: Path) -> bool:
 
 def run_package_launchable_build(
     paths: RuntimePaths, output_dir_raw: str, *, runtime_executable_raw: str | None,
-    workflow_release: bool = False,
+    workflow_release: bool = False, bundled_python_archive: str | None = None,
 ) -> dict[str, Any]:
     from .packaging import run_package_launchable_build as _run_package_launchable_build
 
@@ -7087,6 +7098,7 @@ def run_package_launchable_build(
         paths,
         output_dir_raw,
         runtime_executable_raw=runtime_executable_raw,
+        **({"bundled_python_archive": bundled_python_archive} if bundled_python_archive is not None else {}),
         **({"workflow_release": True} if workflow_release else {}),
         dependencies=_packaging_dependencies(),
     )
@@ -7094,8 +7106,23 @@ def run_package_launchable_build(
 
 def _run_package_launchable_build_impl(
     _paths: RuntimePaths, output_dir_raw: str, *, runtime_executable_raw: str | None,
-    workflow_release: bool = False,
+    workflow_release: bool = False, bundled_python_archive: str | None = None,
 ) -> dict[str, Any]:
+    from . import mac_launcher, mac_python
+
+    native_launcher = workflow_release and sys.platform == "darwin"
+    bundled = bundled_python_archive is not None
+    if bundled_python_archive is not None:
+        try:
+            if not native_launcher or runtime_executable_raw is not None:
+                raise ValueError("Select only the embedded runtime with --workflow-release on macOS.")
+            payload = mac_python.read_archive(Path(bundled_python_archive).expanduser())
+        except (ValueError, OSError) as exc:
+            raise RuntimeErrorInfo(
+                "The pinned Apple Silicon Python archive is unavailable or incompatible.",
+                machine_error_code="PACKAGE_PYTHON_ARCHIVE_INVALID",
+                severity="recoverable", operator_action="user_action",
+            ) from exc
     output_dir = Path(output_dir_raw).expanduser().resolve()
     try:
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -7109,19 +7136,17 @@ def _run_package_launchable_build_impl(
 
     source_root = get_experimental_package_source_root()
     package_files = list_experimental_package_files(source_root, output_dir)
-    runtime_executable = resolve_launchable_package_runtime_executable(
-        runtime_executable_raw
-    )
-    runtime_probe = probe_runtime_tk_support(runtime_executable)
+    if bundled:
+        runtime_executable = mac_python.EXECUTABLE
+    else:
+        runtime_executable = resolve_launchable_package_runtime_executable(runtime_executable_raw)
+        runtime_probe = probe_runtime_tk_support(runtime_executable)
     artifact_path = launchable_package_app_path(output_dir)
     manifest_path = output_dir / LAUNCHABLE_PACKAGE_MANIFEST_NAME
     metadata_path = output_dir / LAUNCHABLE_PACKAGE_METADATA_NAME
     executable_path = launchable_package_executable_path(output_dir)
     plist_path = launchable_package_info_plist_path(output_dir)
     resources_root = launchable_package_resources_root(output_dir)
-    from . import mac_launcher
-
-    native_launcher = workflow_release and sys.platform == "darwin"
     if artifact_path.exists():
         shutil.rmtree(artifact_path)
     try:
@@ -7136,8 +7161,15 @@ def _run_package_launchable_build_impl(
         ).rstrip("\n"))
         write_executable_text_atomic(
             artifact_path / mac_launcher.BOOTSTRAP if native_launcher else executable_path,
-            render_launchable_package_launcher_script(runtime_executable, workflow_release=workflow_release),
+            render_launchable_package_launcher_script(
+                runtime_executable, workflow_release=workflow_release, bundled=bundled,
+            ),
         )
+        if bundled:
+            try:
+                runtime_probe = mac_python.install(artifact_path, payload)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                raise OSError("Embedded Python did not pass its build checks.") from exc
         if native_launcher:
             from .custom_client import build_helper
             from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
@@ -7155,7 +7187,7 @@ def _run_package_launchable_build_impl(
                 boundary_verified=False,
                 native_launcher=native_launcher,
             ),
-            **build_launchable_runtime_dependency_truth(),
+            **build_launchable_runtime_dependency_truth(bundled=bundled),
             "runtime_executable": str(runtime_executable),
             "runtime_probe": runtime_probe,
             "desktop_shell_strategy": LAUNCHABLE_PACKAGE_DESKTOP_SHELL_STRATEGY,
@@ -7235,7 +7267,7 @@ def _run_package_launchable_build_impl(
                 "metadata_sha256": metadata_sha256,
                 "embedded_file_count": len(package_files),
                 "runtime_executable": str(runtime_executable),
-                **build_launchable_runtime_dependency_truth(),
+                **build_launchable_runtime_dependency_truth(bundled=bundled),
                 "runtime_tkinter_available": runtime_probe["tkinter_available"] is True,
                 "installer_stage_admission": metadata["installer_stage_admission"],
                 "desktop_shell_strategy": metadata["desktop_shell_strategy"],
@@ -7390,11 +7422,23 @@ def _run_package_launchable_verify_impl(
         )
     violating_entries: list[str] = []
     from .custom_client import HELPER, HELPER_FILES, verify_helper
-    from . import mac_launcher
+    from . import mac_launcher, mac_python
     from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
 
     native = metadata.get("workflow_release") is True and (artifact_path / HELPER).exists()
     native_launcher = metadata.get("native_launcher") is True
+    bundled = metadata.get("standalone_runtime_embedded") is True
+    if bundled:
+        expected = mac_python.metadata()
+        if (not native_launcher or metadata.get("runtime_executable") != str(mac_python.EXECUTABLE)
+                or any(metadata.get(k) != v for k, v in expected.items())):
+            violating_entries.append("embedded Python metadata")
+        try:
+            mac_python.verify(artifact_path)
+        except (ValueError, OSError, RuntimeError):
+            violating_entries.append("embedded Python tree")
+    elif metadata.get("runtime_dependency_strategy") == mac_python.metadata()["runtime_dependency_strategy"]:
+        violating_entries.append("embedded Python declaration")
     if native_launcher:
         if (not native or metadata.get("desktop_shell_strategy") != mac_launcher.STRATEGY
                 or metadata.get("desktop_shell_entrypoint") != mac_launcher.ENTRYPOINT
@@ -7427,6 +7471,9 @@ def _run_package_launchable_verify_impl(
             continue
         if native_launcher and relative_path in mac_launcher.FILES:
             continue
+        if bundled and relative_path.is_relative_to(mac_python.ROOT):
+            # Checked against the independently pinned complete payload above.
+            continue
         if native and relative_path in HELPER_FILES:
             continue
         if not is_launchable_package_bundle_entry_allowed(relative_path):
@@ -7452,7 +7499,7 @@ def _run_package_launchable_verify_impl(
     runtime_path_exists = False
     runtime_path_executable = False
     if runtime_executable:
-        runtime_path = Path(runtime_executable)
+        runtime_path = artifact_path / mac_python.EXECUTABLE if bundled else Path(runtime_executable)
         runtime_path_exists = runtime_path.exists()
         runtime_path_executable = runtime_path_exists and os.access(runtime_path, os.X_OK)
     if not plist_path.is_file():
@@ -7469,12 +7516,14 @@ def _run_package_launchable_verify_impl(
         if not is_workflow_release or not version_valid:
             violating_entries.append("workflow-release metadata")
         bootstrap_path = artifact_path / mac_launcher.BOOTSTRAP if native_launcher else executable_path
-        if bootstrap_path.is_file() and not bootstrap_path.is_symlink() and (
-            not Path(runtime_executable).is_absolute()
-            or bootstrap_path.read_text(encoding="utf-8", errors="replace")
-            != render_launchable_package_launcher_script(Path(runtime_executable), workflow_release=True) + "\n"
-        ):
-            violating_entries.append("workflow-release launcher")
+        if bootstrap_path.is_file() and not bootstrap_path.is_symlink():
+            expected_exe = mac_python.EXECUTABLE if bundled else Path(runtime_executable)
+            script = render_launchable_package_launcher_script(
+                expected_exe, workflow_release=True, bundled=bundled,
+            )
+            if ((not bundled and not expected_exe.is_absolute())
+                    or bootstrap_path.read_text(encoding="utf-8", errors="replace") != script + "\n"):
+                violating_entries.append("workflow-release launcher")
         if version_valid and plist_path.is_file() and not plist_path.is_symlink() and (
             plist_path.read_text(encoding="utf-8", errors="replace")
             != render_launchable_package_info_plist(workflow_release=True, release_version=version,
@@ -7506,7 +7555,7 @@ def _run_package_launchable_verify_impl(
                     "runtime_executable": runtime_executable,
                     "runtime_path_exists": runtime_path_exists,
                     "runtime_path_executable": runtime_path_executable,
-                    **build_launchable_runtime_dependency_truth(),
+                    **build_launchable_runtime_dependency_truth(bundled=bundled),
                     "runtime_tkinter_available": runtime_tkinter_available,
                     "installer_stage_admission": installer_stage_admission,
                     "desktop_shell_strategy": desktop_shell_strategy,
@@ -7543,7 +7592,7 @@ def _run_package_launchable_verify_impl(
                 "runtime_executable": runtime_executable,
                 "runtime_path_exists": runtime_path_exists,
                 "runtime_path_executable": runtime_path_executable,
-                **build_launchable_runtime_dependency_truth(),
+                **build_launchable_runtime_dependency_truth(bundled=bundled),
                 "runtime_tkinter_available": runtime_tkinter_available,
                 "installer_stage_admission": installer_stage_admission,
                 "desktop_shell_strategy": desktop_shell_strategy,
