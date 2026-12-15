@@ -185,10 +185,85 @@ class DirectTests(unittest.TestCase):
         self.assertEqual([r["recipient"] for r in team.deliveries], ["Шерлок", "Шерлок", "Сова"])
         self.assertEqual(self.fx.network.call_count, 3)
 
+    def test_unavailable_or_retired_address_cannot_reach_the_selected_agent(self):
+        self.fx.providers.save([slot(alias="Шерлок", nicknames=["Sherlock"]), slot(alias="Сова")], 1)
+        old = self.fx.make("api_only", {"Шерлок": "free", "Сова": "free"})
+        self.fx.providers.save([slot(alias="Ватсон"), slot(alias="Сова")], 2)
+        self.assertEqual(old.request(fixture.ask("Шерлок"))["status"], "blocked")
+        team = self.fx.make("api_only", {"Ватсон": "free", "Сова": "free"})
+        turns = responses.DirectTurns(team)
+        _, selected = turns.entries
+        meta = dict(self.meta, model=selected)
+
+        def send(text):
+            return turns.send(dict(self.body, model=selected, input=[message(text)]), meta, self.sid)
+
+        for text in ("Шерлок, посчитай 21 + 7", "Sherlock — проверь", "DIPP, вычисли 17 × 19",
+                     "Дипп, вычисли", "Кими, посчитай", "Скаут\nпроверь", "Майя – уточни",
+                     "@Лео, проверь", "Лео: проверь", "Лео,"):
+            with self.subTest(text=text):
+                with self.assertRaises(CompanionError) as stopped:
+                    send(text)
+                self.assertEqual(stopped.exception.code, "WBP_DIRECT_UNKNOWN")
+        self.assertFalse(turns.history)
+        self.assertFalse(turns.seen)
+        self.assertEqual(team.answer_count, 0)
+        self.fx.network.assert_not_called()
+        task = "@Сова, посчитай 17 × 19"
+        self.assertEqual(send(task), "323")
+        self.assertEqual(team.deliveries[-1]["recipient"], "Сова")
+        self.assertEqual(self.fx.network.call_args.kwargs["payload"]["messages"],
+                         [{"role": "user", "content": task}])
+        with self.assertRaises(CompanionError) as replay:
+            send(task)
+        self.assertEqual(replay.exception.code, "WBP_DIRECT_REPLAY")
+        self.fx.network.assert_called_once()
+
+    def test_direct_list_is_not_consent_to_deliver_to_one_of_two_people(self):
+        self.fx.providers.save([slot(alias="Шерлок"), slot(alias="Сова", nicknames=["Owl"])], 1)
+        team = self.fx.make("api_only", {"Шерлок": "free", "Сова": "free"})
+        turns = responses.DirectTurns(team)
+        first, _ = turns.entries
+        for prefix in ("Шерлок и Сова,", "@Шерлок, @Owl,", "Шерлок, Сова,", "Шерлок & @Сова",
+                       "Шерлок, Кими,", "Скаут и Сова,", "Привет, @Сова,", "Привет, Сова,",
+                       "Шерлок, Агент 3:", "Шерлок and Owl,", "@Шерлок @Сова", "Шерлок и Кими,"):
+            with self.subTest(prefix=prefix):
+                with self.assertRaises(CompanionError) as stopped:
+                    turns.send(dict(self.body, model=first, input=[message(prefix + " сверьте ответ")]),
+                               dict(self.meta, model=first, turn_id=str(uuid.uuid4())), self.sid)
+                self.assertEqual(stopped.exception.code, "WBP_DIRECT_AMBIGUOUS")
+        self.assertFalse(turns.history)
+        self.assertFalse(turns.seen)
+        self.fx.network.assert_not_called()
+        for task in ("Шерлок, проверь, пожалуйста, расчёт", "Шерлок, разбери цитату «Сова, ответь»",
+                     "Шерлок, расскажи про @Сова", "Шерлок, сложи 2 и 3", "Шерлок, верни JSON"):
+            with self.subTest(task=task):
+                self.assertEqual(turns.send(dict(self.body, model=first, input=[message(task)]),
+                                            dict(self.meta, model=first, turn_id=str(uuid.uuid4())), self.sid), "323")
+                self.assertEqual(self.fx.network.call_args.kwargs["payload"]["messages"],
+                                 [{"role": "user", "content": task}])
+        self.assertEqual(self.fx.network.call_count, 5)
+
+    def test_address_rejection_over_http_is_local_and_the_turn_can_be_corrected(self):
+        for text in ("DIPP, проверь", "Кими, проверь", "Дип и Скаут, обсудите", "Дип, @Кими, проверь"):
+            self.body["input"] = [message(text)]
+            with self.subTest(text=text):
+                status, raw = self.post()
+                self.assertEqual(status, 400)
+                self.assertNotIn(text, raw)
+        self.fx.network.assert_not_called()
+        self.assertFalse(self.bridge.turns.seen)
+        self.body["input"] = [message("Дип, проверь")]
+        self.assertEqual(self.post()[0], 200)
+        self.assertEqual(self.post()[0], 400)
+        self.fx.network.assert_called_once()
+
     def test_address_check_leaves_literal_mentions_and_math_alone(self):
         turns = responses.DirectTurns(self.fx.make("api_only", {"DIP": "free"}))
         for text in ("2 + 2", "3 плюс 7", "Расскажи про Дипа", "«Дип, привет» — цитата", "DeepSeek API работает?",
-                     "Привет, как дела?", "Скажи, сколько три плюс два", "Модель — это что?", "12:30 по Москве"):
+                     "Привет, как дела?", "Скажи, сколько три плюс два", "Модель — это что?", "12:30 по Москве",
+                     "2,5 + 2", "1, 2, 3", "Hello, how are you?", "Спасибо, продолжай",
+                     "Дип, «Кими, оцени» — цитата", "Дип, скажи, сколько будет 17 + 19?"):
             with self.subTest(text=text):
                 meta = dict(self.meta, turn_id=str(uuid.uuid4()))
                 self.assertEqual(turns.send(dict(self.body, input=[message(text)]), meta, self.sid), "323")

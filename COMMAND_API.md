@@ -2702,3 +2702,19 @@ address digest, and shows its local destination. `settings_apply` requires
 the same connection selection as the preview, including for services
 outside the current team. Cancellation, changed bindings and missing
 access never create a service, reveal a credential or dispatch a prompt.
+
+### Single recipient in the API-only desktop window
+
+The Responses picker selects a single participant. A leading address is
+a check against that selection. Never use it to switch model or provider.
+Check the current roster before consuming the turn ID, recovering history
+or calling the external adapter. Unknown names introduced with @, a colon,
+a comma, a dash or a line break stop locally. Ordinary greetings, sentence
+openers, quoted text, numbers in expressions and times remain ordinary
+text. Check configured names before treating an opener as prose.
+
+A list of recipients at the start of a task returns WBP_DIRECT_AMBIGUOUS.
+A missing name returns WBP_DIRECT_UNKNOWN and a different participant
+returns WBP_DIRECT_DIFFERENT. The local HTTP response is 400 and the
+adapter receives no request. The user can correct the name or selection
+and send one task. Preserve the accepted message exactly in free mode.

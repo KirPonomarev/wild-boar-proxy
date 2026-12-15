@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.20**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.21**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.20 · Graphite Compact for macOS.** The Apple Silicon DMG targets
+**0.9.21 · Graphite Compact for macOS.** The Apple Silicon DMG targets
 macOS 14.0 for both WBP interfaces. This is a compilation target.
 The separately installed official Codex client has its own requirements.
 Keep an existing approved
@@ -385,9 +385,18 @@ deepseek-flash**. Ask a question directly. Each accepted turn sends a
 paid request to the selected API participant. You can switch between
 up to three configured participants in the picker. Choose the corresponding
 model before addressing a different participant by name. When two agents
-use the same provider, use their individual names. An explicit unknown
-address such as **@Имя** or **Имя:**, a shared provider name, an address
-without a task or a mismatch with the picker stops the request locally.
+use the same provider, use their individual names. WBP checks a leading
+address against the current roster before sending. A shared name, missing
+task, conflicting selection or list of recipients stops the request.
+
+In 0.9.20, a retired name followed by a comma could send the message to
+the current picker selection. Use 0.9.21 or later for this check. WBP
+now treats a first word followed by a comma, dash or newline as a possible
+address, with exceptions for common conversational openings. A sentence
+without an address still goes to the selected model. For clarity, start
+with **@Имя** and a task. If the check stops ordinary prose, confirm the
+picker and add the explicit address. WBP does not infer a recipient from
+arbitrary mentions in a sentence.
 
 WBP verifies the approved separate login and workspace before enabling the
 temporary provider. The signed engine must then report the approved API
