@@ -27,6 +27,7 @@ def control_inputs():
     for key in [*aliases, *(p for p in custom_providers.PROVIDERS if p not in aliases)]:
         spec = custom_providers.PROVIDERS[key]
         providers.append({"id": key, "label": spec.label, "models": list(spec.models),
+                          **custom_providers.catalogue_domains(key),
                           "regions": list(spec.regions), "key": True, "cli": key in ("kimi", "qwen"),
                           "cliReady": key in ("kimi", "qwen")})
         if key in aliases:

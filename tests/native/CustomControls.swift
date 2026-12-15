@@ -885,6 +885,57 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
             click(v.links[1])
             if app.busyNow { expect("discover"); finish(["status":"blocked"]) }
             let selectedProvider = v.provider.indexOfSelectedItem
+            // Only synthetic input, with no credential pipe or provider.
+            func pasteTestValue(_ value: String) {
+                v.secret.stringValue = value
+                v.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: v.secret))
+                v.controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: v.secret))
+                layout()
+                check(ControlFixture.packets.isEmpty && !app.busyNow)
+                if !value.isEmpty {
+                    check(!v.discover.isEnabled && v.secret.stringValue == value)
+                    check(!v.keyStatus.stringValue.contains(value) && !v.providerIntro.stringValue.contains(value))
+                }
+            }
+            check(v.secret is NSSecureTextField && v.secret.delegate === v)
+            for (prefix, id, host) in [("vck_", "vercel", "ai-gateway.vercel.sh"),
+                                       ("sk-or-v1-", "openrouter", "openrouter.ai"),
+                                       ("gsk_", "groq", "api.groq.com")] {
+                pasteTestValue(prefix + "example-only")
+                check(v.spec.s("id") == id && v.saveKey.isEnabled && v.providerIntro.stringValue.contains(host))
+                check(v.keyStatus.stringValue.contains("формату"))
+            }
+            pasteTestValue("sk-example-only")
+            check(!v.saveKey.isEnabled && v.providerIntro.stringValue.contains("нескольким"))
+            pasteTestValue("unknown-example-only")
+            check(!v.saveKey.isEnabled)
+            choose(v.provider, v.providers.firstIndex { $0.s("id") == "kimi" }!)
+            check(v.saveKey.isEnabled && v.secret.stringValue == "unknown-example-only")
+            check(v.providerIntro.stringValue.contains("api.moonshot.ai"))
+            choose(v.region, 1)
+            check(v.providerIntro.stringValue.contains("api.moonshot.cn"))
+            check(ControlFixture.packets.isEmpty && !app.busyNow)
+            choose(v.provider, v.providers.firstIndex { $0.s("id") == "qwen" }!)
+            v.workspace.stringValue = "example-team"
+            v.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: v.workspace))
+            check(v.providerIntro.stringValue.contains("example-team.ap-southeast-1.maas.aliyuncs.com"))
+            v.workspace.stringValue = "invalid/workspace"
+            v.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: v.workspace))
+            check(!v.saveKey.isEnabled && ControlFixture.packets.isEmpty)
+            click(panel.profile)
+            check(v.secret.stringValue.isEmpty && ControlFixture.packets.isEmpty)
+            click(v.links[1])
+            if app.busyNow { expect("discover"); finish(["status":"blocked"]) }
+            check(app.window.makeFirstResponder(v.secret))
+            guard let editor = v.secret.currentEditor() as? NSTextView else { fatalError("missing secure editor") }
+            editor.insertText("vck_example-only", replacementRange: NSRange(location: 0, length: 0))
+            check(v.providerIntro.stringValue.contains("ai-gateway.vercel.sh"))
+            check(!v.discover.isEnabled && v.saveKey.isEnabled && ControlFixture.packets.isEmpty)
+            click(panel.profile)
+            check(v.secret.stringValue.isEmpty && v.secret.currentEditor() == nil && ControlFixture.packets.isEmpty)
+            click(v.links[1])
+            if app.busyNow { expect("discover"); finish(["status":"blocked"]) }
+            check(v.secret.stringValue.isEmpty)
             choose(v.provider, v.providers.firstIndex { $0.s("id") == "vercel" }!)
             var fresh = expect("discover")
             fresh["available"] = ["google/gemini-2.5-flash"]

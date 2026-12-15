@@ -16,6 +16,7 @@ import secrets
 from threading import Event, local
 from time import monotonic
 from typing import Any, Callable, Iterator
+from urllib.parse import urlsplit
 
 from . import actor_registry as registry
 from .api_transport_adapter import ApiTransportAdapter
@@ -99,6 +100,18 @@ def _base(provider: str, region: str, workspace: str) -> str:
         suffix = "ap-southeast-1" if region == "Singapore" else "cn-beijing"
         return f"https://{workspace}.{suffix}.maas.aliyuncs.com"
     return PROVIDERS[provider].regions[region]
+
+
+def catalogue_domains(provider: str) -> dict:
+    """Only public destination names for display. Routing stays in _base."""
+    regions = PROVIDERS[provider].regions
+    fields = {"domains": {region: urlsplit(_base(provider, region, "")).hostname for region in regions}}
+    if provider == "qwen":
+        fields["workspaceDomains"] = {
+            region: urlsplit(_base(provider, region, "workspace")).hostname.removeprefix("workspace.")
+            for region in regions
+        }
+    return fields
 
 
 def _valid_model(model: Any) -> bool:
@@ -566,7 +579,7 @@ class DesktopProviders(ApiTransportAdapter):
         return {"revision": doc.get("registry_revision", 0), "slots": slots, "defaults": self._reset_choice(),
                 "addresses": addresses, "nameOwners": owners,
                 "nameForms": {key: sorted(forms) for key, forms in _FORMS.items()},
-                "providers": [{"id": key, "label": spec.label, "regions": list(spec.regions),
+                "providers": [{"id": key, "label": spec.label, "regions": list(spec.regions), **catalogue_domains(key),
                                "models": list(spec.models), "key": self.has_key(key), "cli": key in CLI,
                                "cliReady": key in CLI and self.cli_ready(key)}
                               for key, spec in PROVIDERS.items()]}

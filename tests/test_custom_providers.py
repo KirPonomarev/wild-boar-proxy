@@ -26,6 +26,25 @@ def command(provider, alias):
 
 
 class ProviderTests(TestCase):
+    def test_domain_preview_matches_fixed_network_destination_without_private_data_or_requests(self):
+        from urllib.parse import urlsplit
+
+        services = self.providers.catalogue()["providers"]
+        self.assertEqual({row["id"] for row in services}, set(providers.PROVIDERS))
+        for row in services:
+            self.assertEqual(set(row["regions"]), set(row["domains"]))
+            for region in row["regions"]:
+                with self.subTest(service=row["id"], region=region):
+                    host = row["domains"][region]
+                    self.assertRegex(host, r"^[a-z0-9.-]+$")
+                    self.assertEqual(host, urlsplit(providers._base(row["id"], region, "")).hostname)
+                    if row["id"] == "qwen":
+                        expected = urlsplit(providers._base("qwen", region, "alpha")).hostname
+                        self.assertEqual("alpha." + row["workspaceDomains"][region], expected)
+                    else:
+                        self.assertNotIn("workspaceDomains", row)
+        self.network.assert_not_called()
+
     def test_primary_only_native_launcher_needs_no_external_health_or_credential(self):
         from wild_boar_proxy import desktop_team, native_launcher
 

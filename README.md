@@ -319,8 +319,17 @@ separate WBP workspace.
 
 #### Selecting an external chat model
 
-In **Настройки → Провайдеры**, choose the provider, region and workspace
-before pressing **Загрузить модели**. Choose an ID, assign it to a slot
+In **Настройки → Провайдеры**, paste a key into the secure field or select
+the service manually first. As of 15 December 2026, local suggestions use
+public examples from [Vercel Labs](https://github.com/vercel-labs/deepsec/blob/main/docs/vercel-setup.md),
+[OpenRouter](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-key)
+and [Groq](https://console.groq.com/docs/production-readiness/security-onboarding).
+WBP cannot verify a key from its format. Other formats require an explicit
+selection. Confirm the displayed domain, region and any Qwen workspace
+before saving. One saved key is shared across that provider's participants
+and regions. Switching panes clears the draft. Editing the key suspends
+catalogue loading. **Сохранить ключ** writes locally, and **Загрузить модели**
+requests the selected catalogue. Choose an ID, assign it to a slot
 and save the participants. A catalogue lookup makes no chat request.
 Only a completed reply confirms access. WBP keeps saved choices and
 supports manual ID entry when a catalogue is unavailable.
