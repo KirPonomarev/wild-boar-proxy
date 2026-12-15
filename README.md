@@ -150,7 +150,11 @@ and sends no model request.
 
 Selecting a different mode prepares the next launch in this panel. **Вернуть**
 shows the running mode again. **Перейти в Codex Custom** still brings the
-existing window forward. To use the prepared mode, save your work and quit
+existing window forward when macOS allows activation. Before activating the
+desktop, WBP checks its controller parent, process ID, start time, application
+identity and executable. A window that stays in the background gets a retry
+hint. The launcher never chooses another window by bundle ID.
+To use the prepared mode, save your work and quit
 only the dedicated client identified by the WBP menu-bar label. Keep WBP open,
 check the selected roles and launch again.
 

@@ -1,6 +1,42 @@
 // SPDX-FileCopyrightText: 2026 Kirill Ponomarev
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import AppKit
+import Darwin
+
+// The signed desktop shares an executable and bundle ID with the ordinary
+// client. A direct launch can have no NSRunningApplication.launchDate. Bind
+// only the controller's returned child, never search by application name.
+struct CustomProcess: Equatable {
+    let pid: pid_t
+    let parent: pid_t
+    let startSeconds: UInt64
+    let startMicros: UInt64
+
+    static func child(_ pid: pid_t, of parent: pid_t) -> Self? {
+        guard pid > 1, parent > 1, parent != pid else { return nil }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
+              info.pbi_pid == UInt32(pid), info.pbi_ppid == UInt32(parent),
+              info.pbi_start_tvsec > 0 else { return nil }
+        return Self(pid: pid, parent: parent, startSeconds: info.pbi_start_tvsec, startMicros: info.pbi_start_tvusec)
+    }
+
+    var current: Bool { Self.child(pid, of: parent) == self }
+}
+
+struct FocusBinding {
+    private var launched: CustomProcess?
+
+    mutating func confirm(_ action: String, _ result: Packet, parent: pid_t) -> CustomProcess? {
+        guard ["open", "focus"].contains(action), result.s("status") == "ok",
+              result.s("machine_error_code") == "OK", result.b("opened"),
+              result.s("desktopState") == "running", let pid = result["desktopPid"] as? Int32 else { return nil }
+        if action == "open" { launched = CustomProcess.child(pid, of: parent) }
+        guard let launched, launched.pid == pid, launched.parent == parent, launched.current else { return nil }
+        return launched
+    }
+}
 
 // One child, no listening socket. Only the controller can start the signed
 // workspace. Reopening WBP must not produce another workspace or login.
@@ -8,6 +44,7 @@ final class ControllerPipe {
     private let queue = DispatchQueue(label: "WBP.launcher.pipe")
     private var worker: Process?
     private var retiring: Process?
+    private var focus = FocusBinding()
     private var input: FileHandle?
     private var output: FileHandle?
     private let executable: URL
@@ -18,6 +55,7 @@ final class ControllerPipe {
     }
 
     private func disown(firstStatus: Bool = false) {
+        focus = FocusBinding()
         // A new controller has received exactly one read-only status and
         // cannot own a workspace. Closing the pipe alone won't wake a file
         // open. Never terminate a controller after its initial handshake.
@@ -35,6 +73,7 @@ final class ControllerPipe {
     }
 
     private func start() throws {
+        focus = FocusBinding()
         let process = Process(), requests = Pipe(), replies = Pipe()
         process.executableURL = executable
         process.currentDirectoryURL = URL(fileURLWithPath: "/")
@@ -171,9 +210,15 @@ final class ControllerPipe {
     }
     func send(_ request: Packet, progress: @escaping (String) -> Void = { _ in },
               _ reply: @escaping (Packet) -> Void) {
+        sendPanel(request, progress: progress) { packet, _ in reply(packet) }
+    }
+    func sendPanel(_ request: Packet, progress: @escaping (String) -> Void,
+                   _ reply: @escaping (Packet, CustomProcess?) -> Void) {
         queue.async {
             let result = self.exchange(request, progress)
-            DispatchQueue.main.async { reply(result) }
+            let parent = self.worker.flatMap { $0.isRunning ? $0.processIdentifier : nil }
+            let child = parent.flatMap { self.focus.confirm(request.s("action"), result, parent: $0) }
+            DispatchQueue.main.async { reply(result, child) }
         }
     }
 }
@@ -363,9 +408,9 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
                     self?.area.explainWait()
                 }
             }
-            self?.channel.send(request, progress: { [weak self] stage in
+            self?.channel.sendPanel(request, progress: { [weak self] stage in
                 self?.area.explainWait(stage)
-            }) { [weak self] packet in
+            }) { [weak self] packet, child in
                 guard let self else { return }
                 self.area.receive(packet)
                 self.fitTeam()
@@ -378,16 +423,8 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
                     }
                 }
                 if packet.s("status") == "ok", packet.s("desktopState") == "running",
-                   ["open", "focus"].contains(request.s("action")),
-                   let pid = packet["desktopPid"] as? Int32, pid > 1,
-                   let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
-                   app.bundleIdentifier == "com.openai.codex",
-                   app.executableURL?.path == "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT" {
-                    // Only the child that holds the verified private window lock.
-                    self.track(app)
-                    // Yield only to this verified process, never to its shared bundle ID.
-                    if #available(macOS 14.0, *), NSApp.isActive { NSApp.yieldActivation(to: app) }
-                    app.activate(options: [])
+                   ["open", "focus"].contains(request.s("action")) {
+                    self.focusCustom(child)
                 } else if packet.s("status") == "ok", packet.b("opened"),
                           ["open", "workspace", "settings", "focus"].contains(request.s("action")),
                           ["settings", "api_only"].contains(packet.s("helperMode")),
@@ -407,6 +444,33 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         }
         front()
         area.check()
+    }
+
+    private func focusCustom(_ child: CustomProcess?) {
+        let revision = area.focusRevision
+        guard area.live, let child, child.current,
+              let app = NSRunningApplication(processIdentifier: child.pid), !app.isTerminated,
+              app.bundleIdentifier == "com.openai.codex",
+              app.executableURL?.path == "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT",
+              desktop == nil || desktop?.isTerminated == true || desktop?.isEqual(app) == true,
+              child.current else {
+            area.reportFocusFailure(revision, verified: false)
+            return
+        }
+        track(app)
+        if app.isActive { return }
+        if #available(macOS 14.0, *), NSApp.isActive { NSApp.yieldActivation(to: app) }
+        guard app.activate(options: []) else {
+            area.reportFocusFailure(revision, verified: child.current)
+            return
+        }
+        // Successful activation means a request was sent. Observe the actual
+        // result without raising another app or stealing focus on a timer.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self, weak target = tracked] in
+            guard let self, let target, self.tracked === target,
+                  !target.application.isActive, !target.application.isTerminated else { return }
+            self.area.reportFocusFailure(revision, verified: child.current)
+        }
     }
 
     // A read-only viewer must not replace the identity observer on the desktop.
@@ -431,8 +495,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
     // from a successful private launch. Never adopt a system relaunch.
     private func track(_ app: NSRunningApplication, helper: Bool = false) {
         exitReview = nil
-        if let current = desktop, !current.isTerminated,
-           current.processIdentifier == app.processIdentifier { return }
+        if let current = desktop, !current.isTerminated, current.isEqual(app) { return }
         tracked = TrackedDesktop(app, helper: helper) { [weak self] in self?.updateIndicator() }
     }
 
@@ -440,6 +503,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         let helper = tracked?.helper == true
         let gone = desktop != nil && (desktop?.isTerminated == true || !area.opened)
         if gone { tracked = nil }
+        if !helper && desktop?.isActive == true { area.confirmedFocus() }
         let name = area.indicatorName(active: !helper && desktop?.isActive == true)
         if name.isEmpty {
             if let item = indicator { NSStatusBar.system.removeStatusItem(item) }

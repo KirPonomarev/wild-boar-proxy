@@ -194,6 +194,27 @@ struct StartChecks {
             child.standardError = FileHandle.nullDevice
             try child.run()
             require(trySignal(signal), "fixture did not start")
+            let pid = child.processIdentifier
+            let packet: Packet = ["status": "ok", "machine_error_code": "OK", "opened": true,
+                                  "desktopState": "running", "desktopPid": pid]
+            var binding = FocusBinding()
+            require(binding.confirm("focus", packet, parent: getpid()) == nil)
+            require(binding.confirm("status", packet, parent: getpid()) == nil)
+            require(binding.confirm("open", packet, parent: getpid() + 1) == nil)
+            guard let proof = binding.confirm("open", packet, parent: getpid()) else {
+                fatalError("Missing verified test process")
+            }
+            require(proof.current && proof.pid == pid)
+            let different = CustomProcess(pid: pid, parent: getpid(), startSeconds: proof.startSeconds,
+                                          startMicros: proof.startMicros ^ 1)
+            require(!different.current)
+            require(binding.confirm("focus", packet, parent: getpid() + 1) == nil)
+            for field in ["status", "opened", "machine_error_code", "desktopPid", "desktopState"] {
+                var invalid = packet
+                invalid.removeValue(forKey: field)
+                require(binding.confirm("focus", invalid, parent: getpid()) == nil)
+            }
+            require(binding.confirm("focus", packet, parent: getpid()) == proof)
             var tracked: TrackedDesktop?
             var changed = false
             autoreleasepool {
@@ -212,6 +233,7 @@ struct StartChecks {
             require(changed && tracked?.application.isTerminated == true, "missing exit observation")
             child.waitUntilExit()
             require(child.terminationStatus == 0)
+            require(!proof.current && binding.confirm("focus", packet, parent: getpid()) == nil)
             let released = { [weak tracked] in tracked == nil }
             tracked = nil
             require(released(), "released observer still retained")
@@ -746,6 +768,20 @@ struct StartChecks {
         upgrade["toolsConnected"] = true
         view.receive(upgrade)
         require(view.info.stringValue.contains("подключены"))
+        let revision = view.focusRevision
+        view.reportFocusFailure(revision, verified: true)
+        require(view.info.stringValue.contains("в фоне") && view.start.isEnabled)
+        view.confirmedFocus()
+        view.reportFocusFailure(revision, verified: true)
+        require(view.info.stringValue.contains("подключены"))
+        let nextRevision = view.focusRevision
+        click(view.start)
+        _ = expect("focus")
+        view.receive(upgrade)
+        view.reportFocusFailure(nextRevision, verified: true)
+        require(view.info.stringValue.contains("подключены"))
+        view.reportFocusFailure(view.focusRevision, verified: false)
+        require(view.info.stringValue.contains("подтвердить процесс") && packets.isEmpty)
         upgrade["answers"] = 2
         refresh(upgrade)
         require(view.info.stringValue.contains("Ответов API · 2"))

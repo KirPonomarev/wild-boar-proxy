@@ -191,6 +191,7 @@ final class BoarPanel: Surface {
     private var setupCode = ""
     private var note = ""
     private var noteError = false
+    private(set) var focusRevision = 0
     private var checkedAt = ""
     private var refreshedAt: TimeInterval?
     var refreshOnActivation: Bool {
@@ -332,6 +333,20 @@ final class BoarPanel: Surface {
         note = text
         noteError = error
         update()
+    }
+    func confirmedFocus() {
+        focusRevision &+= 1
+        if note == Self.backgroundHint { show("") }
+    }
+    private static let backgroundHint = "Окно Custom открыто в фоне. Нажмите «Перейти в Codex Custom» ещё раз."
+    func reportFocusFailure(_ revision: Int, verified: Bool) {
+        guard revision == focusRevision, live, waiting.isEmpty, note.isEmpty else { return }
+        if verified {
+            guard !rolesChanged, !nextMode else { return }
+            show(Self.backgroundHint)
+        } else {
+            show("Не удалось подтвердить процесс Custom. Проверьте статус.", error: true)
+        }
     }
     func update() {
         let idle = waiting.isEmpty
@@ -497,6 +512,7 @@ final class BoarPanel: Surface {
     }
     func send(_ packet: Packet) {
         guard waiting.isEmpty else { return }
+        focusRevision &+= 1
         offerFolder = false
         waiting = packet.s("action")
         bootPhase = ""
