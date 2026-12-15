@@ -900,6 +900,25 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         check(v.index == 1 && panel.editing == nil)
         click(panel.graphLink)
         check(v.index == 3 && !panel.graph.isHidden)
+        var bins = (0..<192).map { [$0 * 900, 0, 0, 0, 0] }
+        bins[191] = [191 * 900, 3, 2, 1, 1200]
+        let stats: Packet = ["hours":48, "step":15, "available":true, "bins":bins,
+                             "asOf":191 * 900 + 3, "active":1, "waitingMs":1200]
+        app.receive(["event":"metrics", "data":stats])
+        check(panel.plot.total == 5 && panel.plot.avg == 400 && panel.plot.cancelled == 1)
+        check(panel.subtitle.stringValue.contains("В работе"))
+        panel.plot.select(191)
+        check(panel.graphCaption.stringValue.contains("Ошибок 2"))
+        check(panel.graphCaption.intrinsicContentSize.width <= panel.graphCaption.bounds.width)
+        if let bitmap = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+            v.cacheDisplay(in: v.bounds, to: bitmap)
+            check(bitmap.pixelsHigh >= 560 && bitmap.pixelsWide >= 976)
+        } else { check(false) }
+        app.receive(["event":"metrics", "data":["hours":48, "stale":true]])
+        check(panel.plot.stale && panel.plot.total == 5 && panel.subtitle.stringValue.contains("Нет связи"))
+        panel.clearGraph()
+        check(panel.plot.samples.isEmpty && !panel.plot.stale)
+        check(ControlFixture.packets.isEmpty)
         panel.period.selectedSegment = 0
         check(panel.period.sendAction(panel.period.action!, to: panel.period.target))
         check(panel.plot.options.period == 0 && ControlFixture.packets.removeFirst().n("graph") == panel.plot.options.bits)

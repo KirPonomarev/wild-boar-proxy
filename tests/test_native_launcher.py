@@ -525,6 +525,11 @@ class NativeMacTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             exe = Path(folder) / "start"
             compile_start(exe)
+            from tests.test_native_metrics import make_metrics_peer
+
+            graph_peer = Path(folder) / "metrics controller"
+            make_metrics_peer(graph_peer)
+            subprocess.run([exe, "--metrics-pipe", graph_peer], cwd=folder, timeout=40, check=True)
             # The synthetic child must receive neither the caller environment
             # nor a web address. It should stay alive for a second request.
             peer = Path(folder) / "controller with spaces"

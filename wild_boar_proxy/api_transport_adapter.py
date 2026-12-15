@@ -23,6 +23,7 @@ code contour provides the full structured dispatch path:
 
 from __future__ import annotations
 
+from contextlib import suppress
 import hashlib
 import json
 from pathlib import Path
@@ -587,6 +588,10 @@ class ApiTransportAdapter:
         """Transport-owned wait policy. Never take options from the dispatch payload."""
         return {}
 
+    def _completion_observer(self):
+        """Only an owning native worker can opt in, never a dispatch payload."""
+        return None
+
     def _live_dispatch(self, **kwargs: Any) -> dict[str, Any]:
         """B07_LIVE seam: real provider HTTP dispatch (credential-gated).
 
@@ -632,15 +637,27 @@ class ApiTransportAdapter:
                 controlled=False,
                 upstream_error_code=self._classify_live_error(exc),
             )
+        observer = self._completion_observer()
         try:
+            options = self._completion_options()
+            if observer is not None:
+                # A failed observation cannot suppress the actual POST or
+                # turn a known provider result into ambiguous delivery.
+                with suppress(Exception):
+                    observer.begin(kwargs["dispatch_id"])
             response = request_json(
                 url=completion_url,
                 method="POST",
                 headers=headers,
                 payload=kwargs["payload"],
-                **self._completion_options(),
+                **options,
             )
         except Exception as exc:  # noqa: BLE001 - request may have been delivered
+            reason = self._classify_live_error(exc)
+            if observer is not None:
+                with suppress(Exception):
+                    observer.failed(timeout=reason == ERR_TIMEOUT or isinstance(exc, TimeoutError),
+                                    interrupted=isinstance(exc, InterruptedError))
             return self._dispatch_failure_packet(
                 dispatch_plan=kwargs["dispatch_plan"],
                 request=kwargs["request"],
@@ -650,7 +667,7 @@ class ApiTransportAdapter:
                 dispatch_attempted=True,
                 response_observed=False,
                 live_provider_called=True,
-                upstream_error_code=self._classify_live_error(exc),
+                upstream_error_code=reason,
             )
         try:
             status_code = int(response.status_code)
@@ -666,6 +683,9 @@ class ApiTransportAdapter:
                 live_provider_called=True,
                 upstream_error_code=ERR_INVALID_UPSTREAM_RESPONSE,
             )
+        if observer is not None:
+            with suppress(Exception):
+                observer.response(status_code, getattr(response, "latency_ms", None))
         if status_code < 200 or status_code >= 300:
             error_code = self._classify_http_status(status_code)
             return self._dispatch_failure_packet(

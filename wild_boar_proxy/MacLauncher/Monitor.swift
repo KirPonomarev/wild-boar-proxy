@@ -6,7 +6,7 @@ final class Monitor: Surface {
     let title = Graphite.heading("Состояние прокси")
     let state = label("", 12.5, .medium, Graphite.text)
     let stamp = label("", 14)
-    let example = label("▨ Демоданные", 11.5, .medium, Graphite.small)
+    let activity = label("", 11.5, .medium, Graphite.small)
     let refresh = Click("Обновить", "start-refresh")
     let periodTitle = Graphite.micro("Период")
     let periods = GraphiteSegments(
@@ -23,24 +23,22 @@ final class Monitor: Surface {
     override init(frame: NSRect) {
         super.init(frame: frame)
         add(
-            title, state, stamp, example, refresh, periodTitle, periods, caption, legend, expand, plot, detail,
+            title, state, stamp, activity, refresh, periodTitle, periods, caption, legend, expand, plot, detail,
             diagnostics)
         for i in labels.indices { add(labels[i], metrics[i]) }
         stamp.font = Graphite.mono(12)
         stamp.textColor = Graphite.small
-        example.font = Graphite.mono(11.5)
-        example.setAccessibilityLabel("Демоданные")
-        example.toolTip = "Все числа и столбцы приведены для примера. Проверка запуска WBP выполняется отдельно."
-        example.alignment = .right
+        activity.font = Graphite.mono(11.5)
+        activity.alignment = .right
         periods.identify("graph-period")
-        periods.setAccessibilityLabel("Период примера")
+        periods.setAccessibilityLabel("Период графика")
         periods.target = self
         periods.action = #selector(periodChanged)
         periods.segmentDistribution = .fillEqually
         plot.setAccessibilityElement(true)
-        plot.setAccessibilityLabel("Пример графика времени ответа, мс")
+        plot.setAccessibilityLabel("Время ответа API")
         plot.identify("graph-spectrum")
-        plot.hover = { [weak self] value in self?.hint(value) }
+        plot.hover = { [weak self] _ in self?.updateDetail() }
         detail.font = Graphite.mono(12)
         refresh.style(.small, "arrow.clockwise")
         diagnostics.style(.plain, "waveform.path")
@@ -49,8 +47,8 @@ final class Monitor: Surface {
         expand.toolTip = "Развернуть график"
         let key = NSMutableAttributedString()
         for (prefix, name, color) in [
-            ("✓ ", "В норме", Graphite.text), ("     ■  ", "Повтор", Spectrum.colors[2]),
-            ("     ■  ", "Ошибка", Spectrum.colors[3]),
+            ("✓ ", "Успех", Graphite.text), ("     ■  ", "В работе", Spectrum.working),
+            ("     ■  ", "Ошибка", Spectrum.failure),
         ] {
             key.append(
                 .init(string: prefix, attributes: [.foregroundColor: color, .font: NSFont.systemFont(ofSize: 12)]))
@@ -64,9 +62,12 @@ final class Monitor: Surface {
         apply(GraphOptions())
     }
     required init?(coder: NSCoder) { fatalError() }
-    func hint(_ value: String) {
-        let suffix = plot.options.mean ? "    ┄ μ — среднее" : ""
-        detail.stringValue = value.isEmpty ? "1 столбец = 15 мин" + suffix : value
+    private func updateDetail() {
+        let text = plot.detailText
+        if detail.stringValue != text {
+            detail.stringValue = text
+            detail.toolTip = text
+        }
     }
     @objc func periodChanged() {
         var opt = plot.options
@@ -76,10 +77,32 @@ final class Monitor: Surface {
     }
     func apply(_ opt: GraphOptions) {
         plot.options = opt
-        periods.selectedSegment = opt.period
-        periods.needsDisplay = true
+        if periods.selectedSegment != opt.period {
+            periods.selectedSegment = opt.period
+            periods.needsDisplay = true
+        }
+        updateMetrics()
+        updateDetail()
+    }
+    func applyMetrics(_ data: Packet) {
+        if plot.applyMetrics(data) { updateMetrics() }
+    }
+    func clearMetrics() {
+        plot.clearMetrics()
+        updateMetrics()
+    }
+    private func updateMetrics() {
+        if activity.stringValue != plot.statusText {
+            activity.stringValue = plot.statusText
+            activity.toolTip = plot.statusText
+            activity.textColor = plot.active > 0 ? Spectrum.working : (plot.stale ? Graphite.alert : Graphite.small)
+        }
+        let title = "Время ответа, " + plot.unit
+        if caption.stringValue != title { caption.stringValue = title }
         let v = plot.values
         for (i, m) in metrics.enumerated() {
+            let suffix = v[i] == "—" ? "" : ["", " %", " " + plot.averageUnit][i]
+            if m.stringValue == v[i] + suffix { continue }
             let str = NSMutableAttributedString(
                 string: v[i],
                 attributes: [
@@ -87,15 +110,14 @@ final class Monitor: Surface {
                 ])
             str.append(
                 NSAttributedString(
-                    string: ["", " %", " мс"][i],
+                    string: suffix,
                     attributes: [.font: Graphite.mono(14), .foregroundColor: Graphite.labelColor]))
             m.attributedStringValue = str
         }
-        hint("")
     }
     func position(_ x: CGFloat, _ w: CGFloat, _ h: CGFloat, _ top: CGFloat, _ section: CGFloat, _ isFull: Bool) {
         rect(x, 0, w, h)
-        example.rect(w - 267, 12, 125, 18)
+        activity.rect(0, 12, w - 142, 18)
         let pw = min(196, w * 0.398)
         title.rect(-2, top - 2, w - pw - 8, 26)
         periodTitle.rect(w - pw - 2, top, pw, 18)

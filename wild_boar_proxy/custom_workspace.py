@@ -196,6 +196,7 @@ class Workspace:
         self.profiles = Profiles(base)
         self.state, self.mode, self.choices = state, mode, choices
         self.inspect_only = False
+        self.profile_activated: Callable | None = None
         self.cancel = Event()
         self.engine: WorkflowCompanion | None = None
         self.opened: dict = {}
@@ -363,6 +364,8 @@ class Workspace:
                     if not expected:
                         raise CompanionError("WBP_CUSTOM_PROFILE_CHANGED", "Выберите профиль в настройках.")
                     self._profile = self.profiles.activate(data["profile"], expected=expected)
+                    if self.profile_activated is not None:
+                        self.profile_activated(self._profile)
                 elif action == "resetSlots":
                     self.providers.reset(data["revision"], data["defaults"])
                 else:

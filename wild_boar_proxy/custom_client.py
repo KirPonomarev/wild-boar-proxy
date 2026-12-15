@@ -3,6 +3,7 @@
 """One native transcript per WBP panel. No browser chat or externally addressable RPC."""
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import os
@@ -22,7 +23,7 @@ HELPER = Path("Contents/Helpers/Codex Custom.app")
 CLIENT = Path("Contents/MacOS/CodexCustom")
 CLIENT_ID = "com.kirponomarev.wildboarproxy.custom"
 _GRANTS = {"com.apple.security.app-sandbox": True, "com.apple.security.files.user-selected.read-only": True}
-PANEL_RESOURCES = ("Boar.png", "Example.json", "Extended.ttf", "ExtendedMedium.ttf", "OFL.md")
+PANEL_RESOURCES = ("Boar.png", "Extended.ttf", "ExtendedMedium.ttf", "OFL.md")
 HELPER_FILES = {HELPER / CLIENT, HELPER / "Contents/Info.plist", HELPER / "Contents/_CodeSignature/CodeResources"}
 
 HELPER_FILES.update(HELPER / "Contents/Resources/Graphite" / name for name in PANEL_RESOURCES)
@@ -164,6 +165,49 @@ class NativeClient:
         self.graph_options = None
         self._revision_key = secrets.token_bytes(32)
 
+        self._metrics_lock = Lock()
+        self._metrics_scope = ""
+        self._metrics_enabled = False
+        self.codex_only = False
+
+    def bind_metrics(self, binding) -> str:
+        """Only verified launcher/activation results can select a history.
+
+        Chart refresh itself cannot load account data or select a profile.
+        The scope and the binding never cross either UI pipe.
+        """
+        from .custom_providers import DesktopProviders
+
+        with self._metrics_lock:
+            self._metrics_scope = ""
+            try:
+                adapter = self.state.adapter
+                if not isinstance(adapter, DesktopProviders):
+                    return ""
+                scope = ""
+                if binding is not None:
+                    material = json.dumps(["wbp-chart-v1", binding.profile, binding.account]).encode()
+                    scope = hashlib.sha256(material).hexdigest()
+                adapter.metrics.select(scope)
+                self._metrics_scope = scope
+                self._metrics_enabled = True
+            except Exception:
+                # The optional statistics store never grants or denies a launch.
+                return ""
+            return self._metrics_scope
+
+    def read_metrics(self, hours: int, *, scope: str | None = None) -> dict:
+        with self._metrics_lock:
+            empty = {"hours": hours, "available": False}
+            if not self._metrics_scope or (scope is not None and scope != self._metrics_scope):
+                return empty
+            try:
+                snapshot = self.state.adapter.metrics.snapshot(hours)
+                return {**snapshot, "directCodex": self.codex_only}
+            except Exception:
+                # Preserve the last known chart only for an unchanged scope.
+                return {**empty, "stale": True}
+
     def _launch_snapshot(self):
         from .custom_profiles import Profiles
         binding, _ = Profiles(self.companion).capture()
@@ -294,6 +338,8 @@ class NativeClient:
 
         workspace = Workspace(self.companion, self.state, mode, choices)
         workspace.inspect_only = inspect_only
+        if self._metrics_enabled:
+            workspace.profile_activated = self.bind_metrics
         child = None
         try:
             start = workspace.open(expected=expected)
@@ -359,6 +405,12 @@ class NativeClient:
                 if not line.endswith(b"\n"):
                     break
                 data = json.loads(line)
+                # Settings uses its own private pipe. Chart reads do not enter
+                # the workspace worker, consume its stop flag or start a turn.
+                if (workspace.mode == "settings" and isinstance(data, dict) and set(data) == {"metrics"}
+                        and type(data["metrics"]) is int and data["metrics"] in (6, 12, 24, 48)):
+                    emit({"event": "metrics", "data": self.read_metrics(data["metrics"])})
+                    continue
                 # Presentation only. Never pass chart changes to a workflow action.
                 if (workspace.mode == "settings" and isinstance(data, dict) and set(data) == {"graph"}
                         and type(data["graph"]) is int and 0 <= data["graph"] < 32):

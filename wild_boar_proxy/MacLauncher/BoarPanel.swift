@@ -138,6 +138,30 @@ final class BoarPanel: Surface {
     var full = false, compact = false
     var resizePanel: (Bool) -> Void = { _ in }
     private var plotChoice: Int?
+    var refreshMetrics: () -> Void = {}
+    private var metricRevision: String { valid ? snapshot.s("revision") : "" }
+    var metricRequest: Packet? {
+        guard waiting.isEmpty, !compact, !metricRevision.isEmpty, !(opened && officialState == "blocked") else { return nil }
+        return ["action": "metrics", "revision": metricRevision, "hours": monitor.plot.options.hours]
+    }
+
+    // Polls have no access to the launch state machine. An old answer must
+    // never paint a different interval, profile or a pending selection.
+    func receiveMetrics(_ response: Packet, for request: Packet) {
+        guard let current = metricRequest, request.s("revision") == current.s("revision"),
+              request.n("hours") == current.n("hours") else { return }
+        let hours = request.n("hours")
+        var data = response.p("metrics")
+        if response.s("machine_error_code") == "WBP_METRICS_UNAVAILABLE" {
+            monitor.clearMetrics()
+            return
+        }
+        if response.s("status") != "ok" || data.n("hours") != hours {
+            data = ["hours": hours, "stale": true]
+        }
+        if live && snapshot.s("liveMode") == "chatgpt_only" { data["directCodex"] = true }
+        monitor.applyMetrics(data)
+    }
     private var awaitingPreferences = false
     let storage = Click("Подтвердить папку WBP…", "start-storage", symbol: "folder")
     let mode = GraphiteSegments(labels: ["Codex + API", "Только Codex", "Только API"],
@@ -188,7 +212,11 @@ final class BoarPanel: Surface {
         compactRefresh.bind { [weak self] in self?.check() }
         monitor.expand.bind { [weak self] in self?.toggleFull() }
         monitor.diagnostics.bind { [weak self] in self?.details() }
-        monitor.optionsChanged = { [weak self] in self?.plotChoice = self?.monitor.plot.options.bits }
+        monitor.optionsChanged = { [weak self] in
+            guard let self else { return }
+            self.plotChoice = self.monitor.plot.options.bits
+            self.refreshMetrics()
+        }
         profileButton.style(.field,"person.crop.circle")
         profileButton.bind { [weak self] in self?.settings(profile: true) }
         profileButton.toolTip = "Профили Codex"
@@ -522,6 +550,7 @@ final class BoarPanel: Surface {
         toggle.title = compact ? "Показать график" : "Свернуть график"
         toggle.setAccessibilityLabel(toggle.title)
         resizePanel(compact)
+        if !compact { refreshMetrics() }
         needsLayout = true
     }
     func details() {
@@ -533,7 +562,9 @@ final class BoarPanel: Surface {
             "Профиль    " + name, "Подключение API    " + api,
             valid ? "Последняя проверка    " + checkedAt : "",
             info.toolTip ?? info.stringValue,
-            "На графике показан пример. Время ответа и ошибки реальных запросов пока не измеряются."
+            monitor.plot.statusText,
+            "График учитывает обращения к API через WBP. Обычные ответы Codex идут напрямую. " +
+            "Среднее время рассчитано по успешным ответам. Отмены не входят в долю успеха."
         ].filter { !$0.isEmpty }.joined(separator: "\n\n")
         sheet.addButton(withTitle:"Готово")
         if let window { sheet.beginSheetModal(for: window) }
@@ -573,7 +604,7 @@ final class BoarPanel: Surface {
         }
         send(["action": action, "mode": selectedMode, "roles": values, "revision": snapshot.s("revision")])
     }
-    private func reset() {
+    private func reset(keepHistory: Bool = false) {
         window?.makeFirstResponder(nil)
         for row in rows {
             row.instruction.stringValue = ""
@@ -581,6 +612,11 @@ final class BoarPanel: Surface {
         }
         rows = []
         appliedInstructions = [:]
+        if keepHistory {
+            monitor.applyMetrics(["hours": monitor.plot.options.hours, "stale": true])
+        } else {
+            monitor.clearMetrics()
+        }
         snapshot = [:]
         valid = false
         preview = false
@@ -603,6 +639,7 @@ final class BoarPanel: Surface {
                 return
             }
             if request == "verify_update" {
+                monitor.clearMetrics()
                 // The controller consumed the previous approval attempt.
                 // Keep drafts only until a fresh status checks the revision.
                 valid = false
@@ -611,11 +648,12 @@ final class BoarPanel: Surface {
             if code == "WBP_LAUNCHER_OFFLINE" || code == "WBP_CONTROLLER_BUSY" { opened = false }
             if request == "status" || request == "restore_profile" || code == "WBP_CUSTOM_LAUNCH_CHANGED" || code == "WBP_LAUNCHER_PROFILE"
                 || code == "WBP_LAUNCHER_OFFLINE" || code == "WBP_CONTROLLER_BUSY" {
-                reset()
+                reset(keepHistory: code == "WBP_LAUNCHER_OFFLINE")
                 profile.stringValue = "Профиль не подтверждён"
             }
             if !valid { profile.toolTip = profile.stringValue }
             if code == "WBP_DESKTOP_PROFILE" && live {
+                monitor.clearMetrics()
                 snapshot["desktopState"] = "blocked"
                 snapshot["desktopMessage"] = result.s("human_message")
             }
@@ -698,6 +736,7 @@ final class BoarPanel: Surface {
         if preferencesClosed { awaitingPreferences = false }
         if !opened { appliedInstructions = [:] }
         valid = !restricted
+        if restricted || (opened && result.s("desktopState") == "blocked") { monitor.clearMetrics() }
         preview = restricted
         refreshedAt = ProcessInfo.processInfo.systemUptime
         let clock = DateFormatter()

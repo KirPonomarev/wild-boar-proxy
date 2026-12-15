@@ -153,6 +153,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func receive(_ data: Packet) {
         switch data.s("event") {
+        case "metrics": settings?.panel?.receiveGraph(data.p("data"))
         case "focus": focus()
         case "settings":
             focus()
@@ -280,6 +281,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.main.async { self.closing = true; NSApp.terminate(nil) }
         }
     }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) { settings?.panel?.refreshGraph() }
+    func windowDidDeminiaturize(_ notification: Notification) { settings?.panel?.refreshGraph() }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if busyNow {

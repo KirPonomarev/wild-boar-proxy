@@ -259,6 +259,35 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
     private var desktop: NSRunningApplication? { tracked?.application }
     private var indicator: NSStatusItem?
     private var exitReview: ExitReview?
+    private var graphTimer: Timer?
+    private var graphPending: TimeInterval?
+    private var graphStale = false
+
+    private func refreshGraph() {
+        guard window.isVisible, !window.isMiniaturized, window.occlusionState.contains(.visible),
+              let request = area.metricRequest else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let began = graphPending {
+            if !graphStale && now - began > 4 {
+                graphStale = true
+                area.receiveMetrics([:], for: request)
+            }
+            return
+        }
+        // At most one memory snapshot on the existing serialized pipe.
+        // Never start the controller, queue timer ticks or issue a status check here.
+        graphPending = now
+        graphStale = false
+        channel.send(request) { [weak self] reply in
+            guard let self else { return }
+            self.graphPending = nil
+            self.area.receiveMetrics(reply, for: request)
+        }
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) { refreshGraph() }
+    func windowDidDeminiaturize(_ notification: Notification) { refreshGraph() }
+
     init(_ executable: URL) {
         channel = ControllerPipe(executable)
         window = NSWindow(contentRect: area.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -310,6 +339,10 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
             guard let self else { reply(false); return }
             DeploymentPicker.choose(in: self.window, completion: reply)
         }
+        area.refreshMetrics = { [weak self] in self?.refreshGraph() }
+        graphTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
+            self?.refreshGraph()
+        }
         area.deliver = { [weak self] request in
             if request.s("action") != "status" { self?.exitReview = nil }
             if request.s("action") == "status" {
@@ -323,6 +356,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
                 guard let self else { return }
                 self.area.receive(packet)
                 self.fitTeam()
+                self.refreshGraph()
                 if self.exitReview != nil && request.s("action") == "status" {
                     if packet.s("status") != "ok" { self.exitReview = nil }
                     if self.area.verifyingUpdate && self.exitReview?.helper == false {
@@ -451,6 +485,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
     func applicationDidBecomeActive(_ notification: Notification) {
         if area.refreshOnActivation { area.check() }
+        else { refreshGraph() }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if area.opened || !area.waiting.isEmpty {

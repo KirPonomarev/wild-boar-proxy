@@ -244,24 +244,27 @@ class DesktopTeam:
             return _blocked("WBP_DESKTOP_PRIVATE", "В роли есть закрытые данные.")
         self.verify()
         try:
-            with self.client.state.adapter.native_turn(self.stopped, dialogue=direct_dialogue):
+            with self.client.state.adapter.native_turn(
+                self.stopped, dialogue=direct_dialogue, require_team=True,
+            ) as observer:
                 result = run_chat_turn(self.client.state, self.registry, alias, task, role,
                                        free_role=selected == "free")
-            self.verify()
-            if (result.get("status") != "ok" or result.get("provider") != actor["provider"]
-                    or result.get("live_provider_proven") is not True or not result.get("dispatch_id")):
-                return _blocked("WBP_DESKTOP_UNPROVEN", _NO_REPLY)
-            answer = check_text(result["output_text"], 65_536)
-            if ("[redacted]" in answer.lower() or _PRIVATE_PATH.search(answer)
-                    or public_text(answer) != answer):
-                raise ValueError
-            receipt = hashlib.sha256(result["dispatch_id"].encode()).hexdigest()[:16]
-            meta = {"recipient": alias, "provider": actor["provider"], "model": self.routes[alias]["model"],
-                    "role": _role(selected), "receipt": receipt}
-            self.deliveries.append(meta)
-            self.answer_count += 1
-            del self.deliveries[:-64]
-            return _ok({**meta, "reply": answer})
+                self.verify()
+                if (result.get("status") != "ok" or result.get("provider") != actor["provider"]
+                        or result.get("live_provider_proven") is not True or not result.get("dispatch_id")):
+                    return _blocked("WBP_DESKTOP_UNPROVEN", _NO_REPLY)
+                answer = check_text(result["output_text"], 65_536)
+                if ("[redacted]" in answer.lower() or _PRIVATE_PATH.search(answer)
+                        or public_text(answer) != answer):
+                    raise ValueError
+                receipt = hashlib.sha256(result["dispatch_id"].encode()).hexdigest()[:16]
+                meta = {"recipient": alias, "provider": actor["provider"], "model": self.routes[alias]["model"],
+                        "role": _role(selected), "receipt": receipt}
+                self.deliveries.append(meta)
+                self.answer_count += 1
+                del self.deliveries[:-64]
+                observer.delivered(result["dispatch_id"])
+                return _ok({**meta, "reply": answer})
         except (CompanionError, OSError, ValueError, TypeError, KeyError):
             return _blocked("WBP_DESKTOP_UNPROVEN", _NO_REPLY)
         finally:

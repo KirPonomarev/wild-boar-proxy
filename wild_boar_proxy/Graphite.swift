@@ -256,7 +256,6 @@ final class GraphiteSegments: NSSegmentedControl {
     }
 }
 
-// This fixture is never a health signal. It is not fed into launch checks or diagnostics.
 struct GraphOptions: Equatable {
     static let periods = [6, 12, 24, 48]
     var period = 3
@@ -269,48 +268,200 @@ struct GraphOptions: Equatable {
     }
     var bits: Int { period | (grid ? 4 : 0) | (markers ? 8 : 0) | (mean ? 16 : 0) }
     var hours: Int { Self.periods[period] }
+    var step: Int { [2, 5, 10, 15][period] }
+    var count: Int { hours * 60 / step }
 }
 
 final class Spectrum: Surface {
-    struct Sample: Decodable {
-        let ms, state, hits: Int
-        init(from decoder: Decoder) throws {
-            var c = try decoder.unkeyedContainer()
-            ms = try c.decode(Int.self)
-            state = try c.decode(Int.self)
-            hits = try c.decode(Int.self)
+    struct Sample: Equatable {
+        let start, successes, errors, cancelled, totalOKMs: Int
+        var ms: Double? { successes > 0 ? Double(totalOKMs) / Double(successes) : nil }
+
+        init?(_ row: [Int]) {
+            // Reserve room for sums across the full window, even on a malformed packet.
+            guard row.count == 5, row.allSatisfy({ (0...Int.max / 512).contains($0) }),
+                row[1] > 0 || row[4] == 0 else { return nil }
+            (start, successes, errors, cancelled, totalOKMs) = (row[0], row[1], row[2], row[3], row[4])
         }
     }
-    static let series: [Sample] = {
-        guard let file = try? Data(contentsOf: Graphite.directory.appendingPathComponent("Example.json")),
-            let list = try? JSONDecoder().decode([Sample].self, from: file), list.count == 192
-        else { return [] }
-        return list
-    }()
-    static let colors = [0x61c8a9, 0x61c8a9, 0xe6ae55, 0xff876c].map(Graphite.color)
-    static let categories = ["В норме", "В норме", "Повтор", "Ошибка"]
-    var options = GraphOptions() { didSet { if options != oldValue { reset() } } }
-    var samples: ArraySlice<Sample> { Self.series.suffix(options.hours * 4) }
-    var total: Int { samples.reduce(0) { $0 + $1.hits } }
-    var errors: Int { samples.filter { $0.state == 3 }.count }
-    var avg: Int { Int((Double(samples.reduce(0) { $0 + $1.hits * $1.ms }) / Double(max(1, total))).rounded()) }
-    var values: [String] {
-        guard total > 0 else { return ["—", "—", "—"] }
-        let count = total >= 1000 ? "\(total/1000) " + String(format: "%03d", total % 1000) : "\(total)"
-        let ratio = String(format: "%.1f", 100 - Double(errors) * 100 / Double(total)).replacingOccurrences(
-            of: ".", with: ",")
-        return [count, ratio, String(avg)]
+
+    static let success = Graphite.color(0x61c8a9), working = Graphite.color(0xe6ae55), failure = Graphite.color(0xff876c)
+    var options = GraphOptions() {
+        didSet {
+            if options.period != oldValue.period { clearMetrics() }
+            else if options != oldValue { describeSelection(); needsDisplay = true }
+        }
     }
-    var selected: Int?
+    private(set) var samples: [Sample] = []
+    private(set) var active = 0, stale = false, directCodex = false
+    private(set) var statusText = ""
+    private var asOf = 0
+    private var memoryOnly = false
+    var successes: Int { samples.reduce(0) { $0 + $1.successes } }
+    var errors: Int { samples.reduce(0) { $0 + $1.errors } }
+    var cancelled: Int { samples.reduce(0) { $0 + $1.cancelled } }
+    var total: Int { successes + errors }
+    var avg: Double? {
+        successes > 0 ? Double(samples.reduce(0) { $0 + $1.totalOKMs }) / Double(successes) : nil
+    }
+    var unit: String { samples.contains { ($0.ms ?? 0) >= 1000 } ? "с" : "мс" }
+    var averageUnit: String { (avg ?? 0) >= 1000 ? "с" : "мс" }
+    var values: [String] {
+        guard !samples.isEmpty else { return ["—", "—", "—"] }
+        let count = total >= 1000 ? "\(total/1000) " + String(format: "%03d", total % 1000) : "\(total)"
+        let ratio = total == 0 ? "—" : Self.decimal(Double(successes) * 100 / Double(total))
+        return [count, ratio, avg.map { Self.duration($0, averageUnit) } ?? "—"]
+    }
+    var emptyText: String {
+        if directCodex { return "Запросы этой модели идут напрямую через Codex" }
+        if samples.isEmpty { return stale ? "Нет связи с контроллером" : "Статистика API недоступна" }
+        if total > 0 || active > 0 { return "" }
+        return cancelled == 0 ? "За этот период запросов к API не было" : "Все запросы отменены · \(cancelled)"
+    }
+
+    private(set) var selected: Int?
     var pinned = false
     var hover: ((String) -> Void)?
     private var tracking: NSTrackingArea?
+    private var animation: Timer?
+    private var animatedMs: Double?
+
+    private static func decimal(_ value: Double) -> String {
+        String(format: "%.1f", value).replacingOccurrences(of: ".", with: ",")
+    }
+    private static func duration(_ ms: Double, _ unit: String) -> String {
+        if unit == "мс" { return String(Int(ms.rounded())) }
+        let seconds = ms / 1000
+        return seconds == seconds.rounded() ? String(Int(seconds)) : String(format: "%.2f", seconds)
+            .replacingOccurrences(of: ".", with: ",")
+    }
+    private static func clock(_ format: String) -> DateFormatter {
+        let clock = DateFormatter()
+        clock.dateFormat = format
+        return clock
+    }
+    private static let axisClock = clock("HH:mm"), intervalClock = clock("dd.MM HH:mm")
+    private static let eventClock = clock("dd.MM HH:mm:ss")
+    private static func time(_ seconds: Int, _ clock: DateFormatter = axisClock) -> String {
+        clock.string(from: Date(timeIntervalSince1970: TimeInterval(seconds)))
+    }
+    var detailText: String {
+        if let i = selected, samples.indices.contains(i) {
+            let item = samples[i]
+            let interval = Self.time(item.start, Self.intervalClock) + "–" + Self.time(item.start + options.step * 60)
+            let latency = item.ms.map { "\(Int($0.rounded())) мс" } ?? "—"
+            var text = "\(interval) · Успехов \(item.successes) · Ошибок \(item.errors)"
+            if item.cancelled > 0 { text += " · Отмен \(item.cancelled)" }
+            return text + " · " + latency
+        }
+        var text = "1 столбец = \(options.step) мин"
+        if errors > 0 { text += " · Ошибок \(errors)" }
+        if cancelled > 0 { text += " · Отмен \(cancelled)" }
+        if options.mean && avg != nil { text += "   ┄ μ — среднее" }
+        return text
+    }
+
+    func clearMetrics() {
+        samples = []
+        active = 0
+        asOf = 0
+        memoryOnly = false
+        stale = false
+        directCodex = false
+        statusText = ""
+        stopAnimation()
+        reset()
+    }
+    @discardableResult
+    func applyMetrics(_ data: Packet) -> Bool {
+        if let hours = data["hours"] as? Int, hours != options.hours { return false }
+        let direct = data.b("directCodex")
+        var offline = data.b("stale")
+        var next = [Sample]()
+        if !direct && data.b("available") {
+            if data.n("step") == options.step, let rows = data["bins"] as? [[Int]], rows.count == options.count {
+                next = rows.compactMap(Sample.init)
+            }
+            if next.count != options.count || !zip(next, next.dropFirst()).allSatisfy({
+                $1.start - $0.start == options.step * 60
+            }) {
+                next = []
+                offline = true
+            }
+        }
+        if offline && next.isEmpty && !direct {
+            next = samples
+        } else {
+            asOf = data.n("asOf")
+            memoryOnly = !next.isEmpty && (data["persistent"] as? Bool) == false
+        }
+        let pending = offline || next.isEmpty ? 0 : max(data.n("active"), 0)
+        var status: String
+        if offline {
+            status = asOf > 0 ? "Нет связи · Данные на " + Self.time(asOf, Self.eventClock) : "Нет связи с контроллером"
+        } else if direct {
+            status = "Только Codex"
+        } else if pending > 0 {
+            status = "В работе · \(pending) · " + Self.decimal(Double(data.n("waitingMs")) / 1000) + " с"
+        } else if !next.isEmpty, data.n("lastAt") > 0,
+            let title = ["ok": "Последний ответ API", "error": "Ошибка API", "cancel": "Запрос отменён"][data.s("lastState")] {
+            status = title + " · " + Self.time(data.n("lastAt"), Self.eventClock)
+        } else {
+            status = ""
+        }
+        if memoryOnly { status += (status.isEmpty ? "" : " · ") + "Только в памяти" }
+        let changed = next != samples || offline != stale || direct != directCodex || (pending > 0) != (active > 0)
+        guard changed || status != statusText else { return false }
+        let previous = samples.last
+        let anchor = selected.map { samples[$0].start }
+        samples = next
+        active = pending
+        stale = offline
+        directCodex = direct
+        statusText = status
+        selected = anchor.flatMap { start in next.firstIndex { $0.start == start } }
+        if selected == nil { pinned = false }
+        describeSelection()
+        if changed {
+            animateLast(from: previous)
+            needsDisplay = true
+        }
+        return true
+    }
+    private func describeSelection() {
+        let summary = emptyText.isEmpty ? "Запросов \(total), ошибок \(errors), отмен \(cancelled)" : emptyText
+        setAccessibilityLabel("Время ответа API, \(unit). " + summary + ". " + statusText)
+        let text = selected == nil ? "" : detailText
+        setAccessibilityValue(text.isEmpty ? nil : text)
+        hover?(text)
+    }
     func reset() {
         pinned = false
         selected = nil
-        setAccessibilityValue(nil)
-        hover?("")
+        describeSelection()
         needsDisplay = true
+    }
+    private func stopAnimation() {
+        animation?.invalidate()
+        animation = nil
+        animatedMs = nil
+    }
+    private func animateLast(from previous: Sample?) {
+        guard previous != samples.last || stale else { return }
+        let from = animatedMs ?? previous?.ms ?? 0
+        stopAnimation()
+        guard !stale, let last = samples.last, last.start == previous?.start,
+            let target = last.ms, from != target, window?.isVisible == true, !isHiddenOrHasHiddenAncestor,
+            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let begin = ProcessInfo.processInfo.systemUptime
+        animatedMs = from
+        animation = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            let t = (ProcessInfo.processInfo.systemUptime - begin) / 0.18
+            if t >= 1 { self.stopAnimation() }
+            else { self.animatedMs = from + (target - from) * t * (2 - t) }
+            self.needsDisplay = true
+        }
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -328,13 +479,9 @@ final class Spectrum: Surface {
             reset()
             return
         }
-        let point = samples[samples.startIndex + index]
-        let delta = 15 * (samples.count - 1 - index)
-        let time = delta == 0 ? "Сейчас" : String(format: "−%d ч %02d мин", delta / 60, delta % 60)
-        let text = "\(time)   ·   \(point.ms) мс   ·   " + Self.categories[point.state]
+        guard selected != index else { return }
         selected = index
-        setAccessibilityValue(text)
-        hover?(text)
+        describeSelection()
         needsDisplay = true
     }
     override func mouseMoved(with event: NSEvent) {
@@ -365,23 +512,30 @@ final class Spectrum: Surface {
             super.keyDown(with: event)
             return
         }
-        pinned = true
+        pinned = selected != nil
     }
     override func draw(_ dirty: NSRect) {
-        guard !samples.isEmpty else {
+        guard emptyText.isEmpty else {
             Graphite.word(
-                "Нет данных для примера", in: bounds, font: Graphite.mono(14), ink: Graphite.small, align: .center)
+                emptyText, in: bounds, font: Graphite.mono(14), ink: Graphite.small, align: .center)
             return
         }
         let box = plot
-        let list = Array(samples)
+        let list = samples
         let dx = box.width / CGFloat(list.count)
-        let high = list.map(\.ms).max() ?? 800
-        let tick = high > 540 ? 200 : (high > 320 ? 150 : 100)
-        let top = max(tick, Int(ceil(Double(high) / Double(tick) + 0.055)) * tick)
+        let high = list.compactMap(\.ms).max() ?? 0
+        var tick = 1.0
+        while tick * 5 < high { tick *= 10 }
+        tick = max(1, [tick / 5, tick / 2, tick].first { $0 * 5 >= high } ?? tick)
+        let top = ceil(high / tick + 0.1) * tick
+        let ticks = stride(from: 0.0, through: high == 0 ? 0 : top, by: tick)
+        let scale = unit
         let font = Graphite.mono(11.5)
-        func y(_ n: Int) -> CGFloat { box.maxY - box.height * CGFloat(n) / CGFloat(top) }
+        func y(_ n: Double) -> CGFloat { box.maxY - box.height * CGFloat(min(n / top, 1)) }
         func x(_ i: Int) -> CGFloat { box.minX + (CGFloat(i) + 0.5) * dx }
+        func level(_ i: Int) -> CGFloat {
+            y((i == list.count - 1 ? animatedMs : nil) ?? list[i].ms ?? 0)
+        }
         func line(_ a: CGFloat, _ b: CGFloat, _ c: CGFloat, _ d: CGFloat, _ color: NSColor, _ dash: Bool = false) {
             color.setStroke()
             let path = NSBezierPath()
@@ -390,27 +544,33 @@ final class Spectrum: Surface {
             if dash { path.setLineDash([4, 4], count: 2, phase: 0) }
             path.stroke()
         }
-        for n in stride(from: 0, through: top, by: tick) {
+        Graphite.word(scale, in: NSRect(x: 0, y: 0, width: 36, height: 14), font: font, ink: Graphite.small,
+                      align: .right)
+        for n in ticks {
             let py = y(n)
             if options.grid { line(box.minX, py, box.maxX, py, Graphite.line) }
             Graphite.word(
-                String(n), in: NSRect(x: 0, y: py - 11, width: 27, height: 22), font: font, ink: Graphite.small,
+                Self.duration(n, scale), in: NSRect(x: 0, y: py - 11, width: 36, height: 22), font: font, ink: Graphite.small,
                 align: .right)
         }
         for i in 0...4 {
             let px = box.minX + box.width * CGFloat(i) / 4
             if options.grid {
                 line(px, box.minY, px, box.maxY, Graphite.line, true)
-                for n in stride(from: 0, through: top, by: tick) {
+                for n in ticks {
                     line(px - 2.5, y(n), px + 2.5, y(n), Graphite.small)
                     line(px, y(n) - 2.5, px, y(n) + 2.5, Graphite.small)
                 }
             }
-            let t = options.hours * (4 - i) * 15
-            let time = i == 4 ? "Сейчас" : "−\(t/60)" + (t % 60 == 0 ? "" : ",5") + " ч"
+            let dated = options.hours >= 24
+            if dated && box.width < 478 && i % 2 == 1 { continue }
+            let clock = dated ? Self.intervalClock : Self.axisClock
+            let time = i == 4 ? (stale ? Self.time(asOf, clock) : "Сейчас")
+                : Self.time(list[list.count * i / 4].start, clock)
+            let labelWidth: CGFloat = dated ? 86 : 56
+            let origin = px - (i == 4 ? labelWidth : (i == 0 ? 0 : labelWidth / 2))
             Graphite.word(
-                time,
-                in: NSRect(x: px - (i == 4 ? 72 : (i == 0 ? 0 : 36)), y: box.maxY + 17, width: 72, height: 22),
+                time, in: NSRect(x: origin, y: box.maxY + 17, width: labelWidth, height: 22),
                 font: font, ink: Graphite.small, align: i == 4 ? .right : (i == 0 ? .left : .center))
         }
         if options.grid {
@@ -419,40 +579,61 @@ final class Spectrum: Surface {
                 line(px, box.maxY, px, box.maxY + (i % 12 == 0 ? 8 : 4), Graphite.line)
             }
         }
-        let width = min(10, dx * 0.585)
-        for (i, p) in list.enumerated() {
-            Self.colors[p.state].setFill()
-            NSRect(x: x(i) - width / 2, y: y(p.ms), width: width, height: box.maxY - y(p.ms)).fill()
+        if let i = selected, list.indices.contains(i) {
+            line(x(i), box.minY, x(i), box.maxY, Graphite.ink)
         }
-        if options.mean {
+        let width = min(10, dx * 0.585)
+        for (i, p) in list.enumerated() where p.successes > 0 {
+            let py = level(i)
+            Self.success.setFill()
+            NSRect(x: x(i) - width / 2, y: py, width: width, height: box.maxY - py).fill()
+        }
+        if options.mean, let avg {
             let py = y(avg)
             line(box.minX, py, box.maxX, py, Graphite.text.withAlphaComponent(0.85), true)
-            let rect = NSRect(x: box.minX + 2, y: py - 22, width: 54, height: 20)
+            let rect = NSRect(x: box.minX + 2, y: py - 22, width: 72, height: 20)
             Graphite.back.withAlphaComponent(0.92).setFill()
             rect.fill()
-            Graphite.word("μ = \(avg)", in: rect, font: font, ink: Graphite.text, align: .center)
+            Graphite.word("μ = " + Self.duration(avg, scale), in: rect, font: font, ink: Graphite.text, align: .center)
         }
         if options.markers {
             var peaks = [CGFloat]()
-            for i in list.indices.sorted(by: { list[$0].ms > list[$1].ms }) where peaks.count < 3 {
+            for i in list.indices.sorted(by: { (list[$0].ms ?? 0) > (list[$1].ms ?? 0) }) where peaks.count < 3 {
                 let px = x(i)
-                let py = y(list[i].ms)
-                guard i > 0, i < list.count - 1, list[i].ms >= list[i - 1].ms, list[i].ms >= list[i + 1].ms,
+                guard let ms = list[i].ms, list[i].errors == 0,
+                    i == 0 || ms >= (list[i - 1].ms ?? 0), i == list.count - 1 || ms >= (list[i + 1].ms ?? 0),
                     !peaks.contains(where: { abs($0 - px) < max(64, box.width / 10) })
                 else { continue }
                 peaks.append(px)
-                let ink = Self.colors[list[i].state]
+                let py = level(i)
+                let ink = Self.success
                 line(px, py - 19, px, py - 5, ink.withAlphaComponent(0.65))
                 ink.setFill()
                 NSBezierPath(ovalIn: NSRect(x: px - 2.5, y: py - 6.5, width: 5, height: 5)).fill()
                 Graphite.word(
-                    String(list[i].ms),
-                    in: NSRect(x: min(bounds.width - 42, px - 21), y: max(0, py - 38), width: 42, height: 20),
+                    Self.duration(ms, scale),
+                    in: NSRect(x: min(bounds.width - 50, px - 25), y: max(0, py - 38), width: 50, height: 20),
                     font: font, ink: ink, align: .center)
             }
         }
-        if let i = selected, list.indices.contains(i) {
-            line(x(i), box.minY, x(i), box.maxY, Graphite.ink)
+        // Keep a mark for every affected interval even where adjacent labels cannot fit.
+        var labelEdge = bounds.maxX
+        for i in list.indices.reversed() where list[i].errors > 0 {
+            let px = x(i), py = level(i)
+            Self.failure.setFill()
+            NSBezierPath(ovalIn: NSRect(x: px - 2.5, y: py - 5, width: 5, height: 5)).fill()
+            let count = String(list[i].errors)
+            let w = CGFloat(count.count * 8 + 4)
+            let left = min(bounds.maxX - w, px - w / 2)
+            if left + w <= labelEdge {
+                Graphite.word(count, in: NSRect(x: left, y: py - 23, width: w, height: 18),
+                              font: font, ink: Self.failure, align: .center)
+                labelEdge = left
+            }
+        }
+        if active > 0 {
+            Self.working.setFill()
+            NSBezierPath(ovalIn: NSRect(x: x(list.count - 1) - 3, y: box.minY - 19, width: 6, height: 6)).fill()
         }
     }
 }

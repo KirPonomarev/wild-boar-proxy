@@ -39,7 +39,10 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
     }
     let switches = (0...2).map { _ in NSSwitch() }
     let defaults = Click("Исходный вид", "graph-reset")
-    let graphCaption = label("Демоданные", 13, .regular, Graphite.small)
+    let graphCaption = label("", 12, .regular, Graphite.small)
+    private var graphTimer: Timer?
+    private var pendingSince: TimeInterval?
+    private var staleShown = false
     var editing: Int?
     var links: [Click] { host.links + [graphLink] }
     private var active: [Slot] { host.slots.filter { $0.active } }
@@ -152,15 +155,79 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         defaults.style(.plain, "arrow.uturn.backward")
         defaults.bind { [weak self] in self?.graphOptions(GraphOptions(), notify: true) }
         graphOptions(GraphOptions(config["graph"] as? Int ?? 31), notify: false)
-        plot.hover = { [weak self] s in self?.graphCaption.stringValue = s.isEmpty ? "Демоданные" : s }
+        plot.setAccessibilityElement(true)
+        plot.identify("settings-spectrum")
+        plot.hover = { [weak self] _ in self?.describeGraph() }
+        describeGraph()
+    }
+
+    private func describeGraph() {
+        graphCaption.stringValue = plot.detailText
+        graphCaption.toolTip = plot.detailText
+        if host.index == 3 {
+            subtitle.stringValue = plot.statusText.isEmpty ? "Время полного ответа API, \(plot.unit)" : plot.statusText
+            subtitle.toolTip = subtitle.stringValue
+        }
+    }
+
+    func clearGraph() {
+        plot.clearMetrics()
+        describeGraph()
+    }
+
+    // Only the visible settings graph polls. Keep the helper's command and
+    // confirmation state independent from this small read-only side message.
+    func updateVisibility() {
+        if host.index != 3 {
+            graphTimer?.invalidate()
+            graphTimer = nil
+            return
+        }
+        describeGraph()
+        if graphTimer == nil {
+            graphTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] timer in
+                guard let self else { timer.invalidate(); return }
+                self.refreshGraph()
+            }
+        }
+        refreshGraph()
+    }
+
+    func refreshGraph() {
+        guard host.index == 3, let window = host.window, window.isVisible, !window.isMiniaturized,
+              window.occlusionState.contains(.visible), !host.app.busyNow else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let began = pendingSince {
+            if !staleShown && now - began > 4 {
+                staleShown = true
+                plot.applyMetrics(["stale":true, "hours":plot.options.hours])
+                describeGraph()
+            }
+            return
+        }
+        pendingSince = now
+        staleShown = false
+        emit(["metrics":plot.options.hours])
+    }
+
+    func receiveGraph(_ packet: Packet) {
+        pendingSince = nil
+        guard host.index == 3 else { return }
+        if packet.n("hours") != plot.options.hours { refreshGraph(); return }
+        if plot.applyMetrics(packet) { describeGraph() }
     }
 
     private func graphOptions(_ g: GraphOptions, notify: Bool) {
         period.selectedSegment = g.period
         period.needsDisplay = true
         for (i, b) in [g.grid, g.markers, g.mean].enumerated() { switches[i].state = b ? .on : .off }
+        let changedPeriod = plot.options.period != g.period
         plot.options = g
-        if notify { emit(["graph": g.bits]) }
+        describeGraph()
+        if notify {
+            emit(["graph": g.bits])
+            if changedPeriod { refreshGraph() }
+        }
     }
     @objc func updatePlot() {
         var g = GraphOptions()
@@ -208,13 +275,14 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
             editor
             ? "Первое имя основное. Можно добавить до трёх сокращений."
             : [
-                "Роли выбираются на пульте перед запуском.", "Подключения API и модели для команды.",
-                "У каждого профиля свой вход и своя история.", "Время ответа в миллисекундах. Пример данных.",
+                "Роли можно менять на пульте WBP.", "Подключения API и модели для команды.",
+                "У каждого профиля свой вход и своя история.", "Время полного ответа API",
             ][index]
         if v.inspectOnly && index != 3 {
             subtitle.stringValue = "Для изменений закройте Custom и снова откройте настройки."
         }
         graph.isHidden = index != 3
+        if index == 3 { describeGraph() }
         v.status.toolTip = v.status.stringValue
         profile.title = profileName
         profile.setAccessibilityLabel(profileName)
@@ -380,7 +448,7 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         }
         defaults.rect(0, graph.bounds.height - 52, 130, 32)
         graphCaption.alignment = .right
-        graphCaption.rect(w - 371, graph.bounds.height - 45, 370, 23)
+        graphCaption.rect(144, graph.bounds.height - 45, w - 144, 23)
     }
     func layoutEditor(_ s: Slot) {
         let w = s.bounds.width

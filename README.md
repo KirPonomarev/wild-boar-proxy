@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.5**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.6**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.5 · Graphite Compact for macOS.** Use this candidate only
+**0.9.6 · Graphite Compact for macOS.** Use this candidate only
 with the already approved separate desktop login on this Mac. The official
 client supplies its interface, model selector, reasoning controls, project
 tools, conversations and account limits. WBP owns the launcher, connection
@@ -141,7 +141,7 @@ check the selected roles and launch again.
 
 **Настройки** and the profile button can open a viewer alongside the desktop.
 Use it to check participants, names, profiles and the catalog or adjust the
-example graph. To change the team, credentials or active profile, close the
+response graph. To change the team, credentials or active profile, close the
 viewer and the dedicated client, then reopen settings.
 
 **Восстановить** is available only for a recognized interrupted API-only
@@ -153,9 +153,28 @@ record. Recovery keeps the login and history in place. A signed forward update
 still requires **Проверить обновление** before opening the dedicated client.
 Neither button opens a chat.
 
-**Демоданные** labels the example response graph and its three counters.
-These use a fixed example of 192 intervals. They never poll providers or
-change launch readiness. Use **Диагностика** for the actual readiness check,
+The graph measures full API calls through WBP in **Codex + API**, **Только API**
+and the separate team workspace. Each completed request contributes one
+success or error, even if several finish in the same interval. The average
+uses successful responses only. Cancellations and calls in progress stay
+separate. Profile models in **Только Codex** bypass WBP. The chart cannot
+measure them. Launch readiness and recent API results are independent.
+
+Visible charts refresh from local memory about once a second. Choose 6, 12,
+24 or 48 hours for 2, 5, 10 or 15 minute columns. Hover to inspect a local
+time range. Green shows mean latency, red marks failures and amber indicates
+a pending request. Empty intervals stay blank. A disconnected chart dates
+its last snapshot. No chart action sends a provider request or retries a call.
+
+WBP keeps minute counts and summed successful durations, plus the time and
+outcome of the last call, under `custom-desktop/metrics` in its local data
+directory. Each verified profile has a separate file. The chart shows at
+most 48 hours. Older rows are pruned on load or completion. Inactive files
+are left alone until then. There is no message, reply, credential or chat
+identifier in these records. **Только в памяти** warns that recording to
+disk is unavailable.
+
+Use **Диагностика** for the actual readiness check,
 **Свернуть график** for the compact launcher and **Настройки → График** for
 display options during this run. **Участники** previews short names against
 the saved roster locally. Use the pencil to edit an agent and save to apply.
@@ -593,6 +612,11 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+To roll back 0.9.6, save your work, close the dedicated client and settings,
+then quit WBP. Restore the previous WBP app bundle only. Earlier versions
+ignore the local metrics and display their original example charts. Leave
+the profile and settings in place.
 
 To roll back 0.9.5, save work and close the dedicated client and settings,
 then quit WBP. Restore only the saved 0.9.4 WBP bundle. This update changes

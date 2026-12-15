@@ -11,6 +11,73 @@ func require(_ condition: @autoclosure () -> Bool, _ why: String = "", _ line: I
 
 @main
 struct StartChecks {
+    static func graphData(_ period: Int, last: [Int] = [3, 2, 1, 1200], shift: Int = 0) -> Packet {
+        let hours = [6, 12, 24, 48][period], step = [2, 5, 10, 15][period]
+        let count = hours * 60 / step, end = 1_800_000_000 + shift * step * 60
+        let bins = (0..<count).map { i -> [Int] in
+            let start = end - (count - 1 - i) * step * 60
+            return [start] + (i == count - 1 ? last : [0, 0, 0, 0])
+        }
+        let outcome = last[1] > 0 ? "error" : last[0] > 0 ? "ok" : last[2] > 0 ? "cancel" : ""
+        return ["hours": hours, "step": step, "asOf": end + 34, "revision": 1,
+                "active": 0, "waitingMs": 0, "available": true, "bins": bins,
+                "lastAt": outcome.isEmpty ? 0 : end + 10, "lastState": outcome]
+    }
+
+    static func checkGraph(_ view: BoarPanel) {
+        let graph = view.monitor, plot = graph.plot, request = view.metricRequest!
+        let state = graph.state.stringValue, row = view.rows[0]
+        var data = graphData(3)
+        require(plot.total == 5 && plot.errors == 2 && plot.cancelled == 1)
+        require(plot.values == ["5", "60,0", "400"] && graph.activity.stringValue.contains("Ошибка API"))
+        require(plot.samples[0].ms == nil && plot.samples.last?.ms == 400)
+        plot.select(191)
+        plot.pinned = true
+        let selection = graph.detail.stringValue
+        require(selection.contains("Успехов 3 · Ошибок 2 · Отмен 1 · 400 мс"))
+        data["asOf"] = data.n("asOf") + 1
+        require(!plot.applyMetrics(data), "idle poll requested a view update")
+        require(plot.selected == 191, "idle poll disturbed the selection")
+        data["active"] = 1
+        data["waitingMs"] = 2300
+        view.receiveMetrics(["status": "ok", "metrics": data], for: request)
+        require(graph.activity.stringValue == "В работе · 1 · 2,3 с")
+        require(plot.pinned && graph.detail.stringValue == selection && plot.total == 5)
+        require(graph.state.stringValue == state && view.ready && view.start.isEnabled &&
+                view.waiting.isEmpty && view.rows[0] === row)
+        data["persistent"] = false
+        graph.applyMetrics(data)
+        require(graph.activity.stringValue.contains("Только в памяти"))
+        view.receiveMetrics(["status": "blocked"], for: request)
+        require(plot.stale && plot.active == 0 && plot.total == 5 && graph.activity.stringValue.contains("Данные на"))
+        require(graph.activity.stringValue.contains("Только в памяти"))
+        require(plot.pinned && graph.detail.stringValue == selection)
+        var shifted = graphData(3, last: [1, 0, 0, 2000], shift: 1)
+        var bins = shifted["bins"] as! [[Int]]
+        bins[190] = (data["bins"] as! [[Int]])[191]
+        shifted["bins"] = bins
+        graph.applyMetrics(shifted)
+        require(!plot.stale && plot.pinned && plot.selected == 190 && graph.detail.stringValue == selection)
+        require(plot.values == ["6", "66,7", "800"] && plot.unit == "с")
+        bins[0][1] = -1
+        shifted["bins"] = bins
+        graph.applyMetrics(shifted)
+        require(plot.stale && plot.values == ["6", "66,7", "800"], "malformed history replaced the last snapshot")
+        graph.applyMetrics(graphData(3, last: [0, 4, 0, 0]))
+        require(plot.values == ["4", "0,0", "—"] && plot.avg == nil && plot.samples.last?.ms == nil)
+        graph.applyMetrics(graphData(3, last: [0, 0, 3, 0]))
+        require(plot.values == ["0", "—", "—"] && plot.cancelled == 3)
+        graph.applyMetrics(graphData(3, last: [0, 0, 0, 0]))
+        require(plot.values == ["0", "—", "—"] && plot.emptyText.contains("не было") && plot.statusText.isEmpty)
+        graph.applyMetrics(["directCodex": true])
+        require(plot.samples.isEmpty && plot.emptyText == "Запросы этой модели идут напрямую через Codex")
+        graph.applyMetrics(["available": false])
+        require(plot.values == ["—", "—", "—"] && plot.emptyText.contains("недоступна"))
+        graph.applyMetrics(data)
+        graph.clearMetrics()
+        require(plot.samples.isEmpty && plot.selected == nil && !plot.pinned && graph.activity.stringValue.isEmpty)
+    }
+
     static func streamTest(_ executable: String, _ late: String, _ closed: String, _ active: String) {
         let channel = ControllerPipe(URL(fileURLWithPath: executable))
         var replies = [Packet]()
@@ -217,10 +284,62 @@ struct StartChecks {
         require(sent.allSatisfy { $0 == "status" })
     }
 
+    static func checkGraphPipe(_ path: String) throws {
+        let endpoint = URL(fileURLWithPath: path)
+        let host = StartApplication(endpoint), pipe = ControllerPipe(endpoint)
+        let panel = host.area, chart = panel.monitor, window = host.window
+        window.contentView = panel
+        func read(_ request: Packet) -> Packet {
+            var response: Packet?
+            pipe.send(request) { response = $0 }
+            let deadline = Date().addingTimeInterval(10)
+            while response == nil && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            require(response?.s("status") == "ok", "missing controller reply")
+            return response!
+        }
+        panel.deliver = { request in panel.receive(read(request)) }
+        chart.refresh.performClick(nil)
+        panel.layoutSubtreeIfNeeded()
+        func poll() {
+            guard let packet = panel.metricRequest else { require(false, "missing metrics request"); return }
+            panel.receiveMetrics(read(packet), for: packet)
+            require(panel.waiting.isEmpty && panel.preferences.isEnabled && panel.start.isEnabled)
+        }
+        poll()
+        require(chart.plot.total == 0 && chart.plot.active == 1 && chart.activity.stringValue.contains("В работе"))
+        for index in 0..<4 {
+            chart.periods.selectedSegment = index
+            require(chart.periods.sendAction(chart.periods.action!, to: chart.periods.target))
+            poll()
+            require(chart.plot.active == 0 && chart.plot.errors == 2 && chart.plot.avg == 400)
+            require(chart.plot.values == ["5", "60,0", "400"])
+            require(chart.plot.samples.count == [180, 144, 144, 192][index])
+        }
+        for width in [976, 1180] {
+            window.setContentSize(NSSize(width: width, height: width == 976 ? 560 : 620))
+            panel.layoutSubtreeIfNeeded()
+            guard let image = panel.bitmapImageRepForCachingDisplay(in: panel.bounds) else {
+                require(false, "cannot render native graph"); return
+            }
+            panel.cacheDisplay(in: panel.bounds, to: image)
+            let png = image.representation(using: .png, properties: [:])!
+            require(!window.isVisible && png.count > 1000)
+            chart.plot.select(chart.plot.samples.count - 1)
+            require(chart.detail.stringValue.contains("Ошибок") && chart.detail.stringValue.contains("мс"))
+            panel.cacheDisplay(in: panel.bounds, to: image)
+            require(image.representation(using: .png, properties: [:]) != png)
+            chart.plot.reset()
+        }
+        panel.deliver = { _ in }
+    }
+
     static func main() throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let args = CommandLine.arguments
         if args.count == 2 && args[1] == "--exit-observer-target" { observedChild(); return }
+        if args.count == 3 && args[1] == "--metrics-pipe" { try checkGraphPipe(args[2]); return }
         if args.count == 7 {
             try observerTest()
             streamTest(args[1], args[2], args[3], args[4])
@@ -658,14 +777,21 @@ struct StartChecks {
         refresh(upgrade)
         require(view.ready && view.start.isEnabled)
         let graph = view.monitor
-        require(graph.plot.samples.count == 192)
-        require(graph.plot.values == ["2 019", "99,3", "307"])
+        require(graph.plot.samples.isEmpty && graph.plot.values == ["—", "—", "—"])
         for i in 0..<4 {
+            let old = view.metricRequest!
             hit(graph.periods)
             graph.periods.selectedSegment = i
             require(graph.periods.sendAction(graph.periods.action!, to: graph.periods.target))
-            require(graph.plot.samples.count == [24,48,96,192][i])
+            view.receiveMetrics(["status": "ok", "metrics": graphData(i)], for: old)
+            require(graph.plot.samples.isEmpty, "old period painted a new graph")
+            let request = view.metricRequest!
+            require(request.s("action") == "metrics" && request.n("hours") == [6, 12, 24, 48][i])
+            view.receiveMetrics(["status": "ok", "metrics": graphData(i)], for: request)
+            require(graph.plot.samples.count == [180, 144, 144, 192][i])
+            require(graph.detail.stringValue.contains("1 столбец = \([2, 5, 10, 15][i]) мин"))
         }
+        checkGraph(view)
         click(graph.expand)
         require(view.full && view.start.isHidden && !graph.isHidden)
         click(view.toggle)

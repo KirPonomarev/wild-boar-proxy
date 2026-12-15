@@ -21,6 +21,7 @@ from .api_transport_adapter import ApiTransportAdapter
 from .custom_agent_bindings import default_agent_bindings, _has_mixed_confusable_alias_scripts
 from .custom_local import check_text, directory, read_record, write_record
 from .deepseek_route_profile import build_deepseek_route_definition
+from .desktop_metrics import DesktopMetrics, NativeObservation
 from .external_models import credentials, routes
 from .external_models.contracts import ROUTE_SCHEMA_VERSION
 from .external_models.http_client import request_json
@@ -280,6 +281,7 @@ class DesktopProviders(ApiTransportAdapter):
 
     def __init__(self, root: Path, initial_registry: Callable[[], dict]):
         self._turn = local()
+        self.metrics = DesktopMetrics(root)
         self.root = root
         self.initial_registry = initial_registry
         self.path = directory(root, "custom-desktop") / "actors.json"
@@ -290,18 +292,25 @@ class DesktopProviders(ApiTransportAdapter):
                          managed_dir=root / "managed")
 
     @contextmanager
-    def native_turn(self, cancel: Event, *, dialogue: tuple[str, ...] = ()):
+    def native_turn(self, cancel: Event, *, dialogue: tuple[str, ...] = (), require_team: bool = False):
         # Only the synchronous native worker sees this event. Panel probes,
         # browser workflows and a later submission cannot inherit it.
         if hasattr(self._turn, "cancel"):
             raise RuntimeError("Nested native submission")
+        observer = self.metrics.turn(cancel, require_team=require_team)
+        self._turn.observer = observer
         self._turn.cancel = cancel
         self._turn.dialogue = dialogue
         try:
-            yield
+            yield observer
         finally:
+            del self._turn.observer
             del self._turn.dialogue
             del self._turn.cancel
+            observer.close()
+
+    def _completion_observer(self) -> NativeObservation | None:
+        return getattr(self._turn, "observer", None)
 
     def _completion_options(self) -> dict[str, Any]:
         cancel = getattr(self._turn, "cancel", None)

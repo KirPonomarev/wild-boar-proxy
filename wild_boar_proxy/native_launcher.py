@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Kirill Ponomarev
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Local macOS start window. Only role selection and window actions cross this pipe."""
+"""Local macOS start window. Private control pipe with profile-bound API statistics."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -50,6 +50,7 @@ class Launcher:
         self.official = official
         self.presented = ""
         self.recovery = None
+        self.metric_scope = ""
 
     def _helper(self, result: dict | None = None) -> dict:
         # A status may label an existing window. Only a successful private
@@ -113,6 +114,7 @@ class Launcher:
             **self._helper(),
         }
         if blocked:
+            self.metric_scope = self.client.bind_metrics(None)
             # Fresh, public, editable selections only. No launch revision, no
             # identity claim and no fallback to another desktop or API window.
             from .desktop_direct import InterruptedDirect
@@ -132,12 +134,23 @@ class Launcher:
         desktop = {}
         if self.official is not None and (self.client.process is None or self.official.opened):
             desktop = self.official.status()
+        self.client.codex_only = desktop.get("liveMode") == "chatgpt_only"
+        self.metric_scope = self.client.bind_metrics(binding)
         return {"status": "ok", "machine_error_code": "OK", "revision": revision,
                 "profile": binding.label, "plan": binding.plan, **public, **desktop}
 
     def handle(self, request: object) -> dict:
         if self.client.state.live_dispatch_authorized is not True:
             return _blocked("WBP_LAUNCHER_DISABLED", "Локальный запуск не настроен.")
+        # A read has no authority to open a window or consume a pending recovery.
+        if isinstance(request, dict) and request.get("action") == "metrics":
+            if (request.keys() != {"action", "hours", "revision"} or type(request["hours"]) is not int
+                    or request["hours"] not in (6, 12, 24, 48)):
+                return _invalid()
+            if not self.presented or request["revision"] != self.presented or not self.metric_scope:
+                return _blocked("WBP_METRICS_UNAVAILABLE", "Обновите статус для этого профиля.")
+            return {"status": "ok", "machine_error_code": "OK",
+                    "metrics": self.client.read_metrics(request["hours"], scope=self.metric_scope)}
         try:
             recovery, self.recovery = self.recovery, None
             if request == {"action": "restore_profile"}:
@@ -230,6 +243,7 @@ class Launcher:
                 return _invalid()
             if result.get("status") == "ok" and type(result.get("window")) is int and result["window"] > 0:
                 if self.official is not None and self.official.opened and "toolsConnected" in result:
+                    self.client.codex_only = result.get("liveMode") == "chatgpt_only"
                     return {"status": "ok", "machine_error_code": "OK", "opened": True,
                             "desktopPid": result["window"], "toolsConnected": result["toolsConnected"],
                             "desktopVersion": result["desktopVersion"], "desktopState": result["desktopState"],
@@ -243,6 +257,8 @@ class Launcher:
                 return _blocked(code, result["human_message"])
             return _blocked("WBP_CUSTOM_LAUNCH", "Окно Codex Custom не подтвердило запуск.")
         except _CHECK_ERRORS as error:
+            if request == {"action": "status"}:
+                self.metric_scope = self.client.bind_metrics(None)
             self.presented = ""
             if isinstance(error, CompanionError) and error.code == "WBP_COMPANION_PROFILE_UNAVAILABLE":
                 return _blocked("WBP_LAUNCHER_PROFILE",

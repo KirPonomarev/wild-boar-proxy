@@ -399,6 +399,7 @@ final class Settings: Surface, NSTextFieldDelegate {
         index = i
         for (j, pane) in panes.enumerated() { pane.isHidden = i != j }
         refresh()
+        panel?.updateVisibility()
         if i == 1 && lastProbe != endpoint { loadModels() }
     }
     func populate(_ keep: Bool) {
@@ -598,6 +599,7 @@ final class Settings: Surface, NSTextFieldDelegate {
         app.request(["action": "resetSlots", "revision": data.n("revision"), "defaults": defaults.s("id")])
     }
     func receive(_ reply: Packet) {
+        if reply.s("action") == "activate" && reply.s("status") == "ok" { panel?.clearGraph() }
         if reply.s("action") == "enroll" { deviceText.stringValue = "" }
         if reply.s("status") == "ok" && ["saveSlots","resetSlots"].contains(reply.s("action")) {
             panel?.editing = nil

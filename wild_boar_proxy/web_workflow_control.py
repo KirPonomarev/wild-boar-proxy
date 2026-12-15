@@ -654,6 +654,10 @@ def run_chat_turn(
                     "human_message": f"{alias}. {_CHAT_FAILURES[reason]} Автоповтора нет."}
         return {"status": "blocked", "machine_error_code": code if code and code != "OK" else "WBP_CHAT_UNPROVEN",
                 "human_message": "Нет подтверждённого ответа API. Проверьте маршрут и ключ в API-подключениях."}
+    if isinstance(state.adapter, DesktopProviders):
+        observer = state.adapter._completion_observer()
+        if observer is not None:
+            observer.verified(receipt["dispatch_id"])
     return {"status": "ok", "machine_error_code": "OK", "output_text": receipt["output_text"],
             "dispatch_id": receipt["dispatch_id"], "provider": receipt["provider"], "live_provider_proven": True}
 
