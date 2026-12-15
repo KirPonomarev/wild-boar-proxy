@@ -194,27 +194,41 @@ def sign_in(home: Path, label: str, emit: Callable[[dict], None], cancel: Event,
         rpc.send({"method": "initialized", "params": {}})
         if rpc.request("account/read", refreshToken=False).get("account") is not None:
             raise CompanionError("WBP_CUSTOM_SIGN_IN", "Новый профиль должен быть пустым.")
-        start = rpc.request("account/login/start", type="chatgptDeviceCode")
-        login = start.get("loginId")
-        code = start.get("userCode")
-        if (start.get("type") != "chatgptDeviceCode" or start.get("verificationUrl") != _DEVICE_URL
-                or not isinstance(code, str) or not re.fullmatch(r"[A-Z0-9-]{6,20}", code)
-                or not isinstance(login, str) or not login):
-            raise CompanionError("WBP_CUSTOM_DEVICE", "Codex не подтвердил адрес или код входа.")
-        # Only the native window sees this short-lived code, never the control panel.
-        emit({"event": "device", "url": _DEVICE_URL, "code": code})
-        rpc.deadline = time.monotonic() + 900
-        while True:
-            event = rpc.receive()
-            if event.get("method") == "account/login/completed":
-                params = event.get("params", {})
-                if params.get("loginId") != login or params.get("success") is not True:
-                    raise CompanionError("WBP_CUSTOM_SIGN_IN", "Этот вход не подтверждён.")
-                break
-        result = rpc.request("account/read", refreshToken=False)
+        result = _device_login(rpc, emit)
         identity, plan = _identity(result)
     finally:
         rpc.close()
+    pin = _login_stamp(profile)
+    candidate = WorkflowCompanion(home, label, identity, pin, plan, True)
+    candidate._verify_profile()
+    if cancel.is_set():
+        raise CompanionError("WBP_CUSTOM_CANCELLED", "Вход отменён.")
+    return candidate, result
+
+
+def _device_login(rpc: _Channel, emit: Callable[[dict], None]) -> dict:
+    start = rpc.request("account/login/start", type="chatgptDeviceCode")
+    login = start.get("loginId")
+    code = start.get("userCode")
+    if (start.get("type") != "chatgptDeviceCode" or start.get("verificationUrl") != _DEVICE_URL
+            or not isinstance(code, str) or not re.fullmatch(r"[A-Z0-9-]{6,20}", code)
+            or not isinstance(login, str) or not login):
+        raise CompanionError("WBP_CUSTOM_DEVICE", "Codex не подтвердил адрес или код входа.")
+    # Only the native window sees this short-lived code, never the control panel.
+    emit({"event": "device", "url": _DEVICE_URL, "code": code})
+    rpc.deadline = time.monotonic() + 900
+    while True:
+        event = rpc.receive()
+        if event.get("method") == "account/login/completed":
+            params = event.get("params", {})
+            if params.get("loginId") != login or params.get("success") is not True:
+                raise CompanionError("WBP_CUSTOM_SIGN_IN", "Этот вход не подтверждён.")
+            break
+    result = rpc.request("account/read", refreshToken=False)
+    return result
+
+
+def _login_stamp(profile: Path) -> dict[str, int]:
     auth = profile / "auth.json"
     info = auth.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
@@ -225,8 +239,4 @@ def sign_in(home: Path, label: str, emit: Callable[[dict], None], cancel: Event,
     for leaf in ("installation_id", "auth.json.lock", "auth.lock"):
         if not os.path.lexists(profile / leaf):
             (profile / leaf).touch(mode=0o600, exist_ok=False)
-    candidate = WorkflowCompanion(home, label, identity, pin, plan, True)
-    candidate._verify_profile()
-    if cancel.is_set():
-        raise CompanionError("WBP_CUSTOM_CANCELLED", "Вход отменён.")
-    return candidate, result
+    return pin

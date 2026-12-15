@@ -375,7 +375,7 @@ struct StartChecks {
         panel.deliver = { _ in }
     }
 
-    static func checkSetup(_ path: String) {
+    static func checkSetup(_ path: String, lifecycle: Bool = false) {
         let host = StartApplication(URL(fileURLWithPath: path))
         let window = host.window, panel = host.area
         // AppKit may order a sheet's parent. Keep this synthetic host invisible.
@@ -401,6 +401,75 @@ struct StartChecks {
         }
         func button(_ name: String) -> NSButton? {
             elements().compactMap { $0 as? NSButton }.first { $0.title == name && $0.isEnabled }
+        }
+        if lifecycle {
+            panel.deliver = { request in
+                let action = request.s("action")
+                require(["status","api_consent","profile_logout","profile_renew","profile_remove"].contains(action),
+                        "Unexpected desktop or provider request")
+                sent.append(request)
+                host.channel.send(request) { packet in
+                    panel.receive(packet)
+                    panel.layoutSubtreeIfNeeded()
+                }
+            }
+            func click(_ title: String) {
+                wait(title) { button(title) != nil }
+                button(title)?.performClick(nil)
+            }
+            func settled(_ step: String, _ match: () -> Bool) {
+                wait(step) { panel.waiting.isEmpty && window.attachedSheet == nil && panel.start.isEnabled && match() }
+                require(!panel.opened && window.alphaValue == 0 && NSApp.activationPolicy() == .prohibited)
+            }
+            func ready(_ external: Bool) {
+                settled("verified login") {
+                    panel.snapshot.s("desktopState") == "ready" && panel.snapshot.b("externalConsent") == external
+                }
+            }
+            func offline() {
+                settled("signed out") { panel.snapshot.s("accountState") == "out" }
+                require(!panel.mode.isEnabled && !panel.preferences.isEnabled && panel.profileButton.isEnabled)
+                require(panel.rows.isEmpty && panel.metricRequest == nil)
+            }
+            func logout(_ cancel: Bool = false) {
+                panel.profileButton.performClick(nil)
+                click("Выйти из аккаунта…")
+                wait("exit approval") { button("Выйти из аккаунта") != nil }
+                require(button("Выйти из аккаунта")?.keyEquivalent == "")
+                click(cancel ? "Отмена" : "Выйти из аккаунта")
+            }
+            panel.check()
+            settled("new installation") { panel.start.title == "Войти в отдельный профиль" }
+            panel.start.performClick(nil)
+            click("Получить код")
+            click("Сохранить профиль")
+            ready(false)
+            panel.profileButton.performClick(nil)
+            click("Разрешить API")
+            ready(true)
+            logout(true)
+            ready(true)
+            logout()
+            offline()
+            panel.start.performClick(nil)
+            click("Получить код")
+            click("Сохранить профиль")
+            ready(false)
+            logout()
+            offline()
+            for cancel in [true, false] {
+                panel.profileButton.performClick(nil)
+                click("Удалить локальный профиль…")
+                wait("removal approval") { button("Удалить локальный профиль") != nil }
+                require(button("Удалить локальный профиль")?.keyEquivalent == "")
+                click(cancel ? "Отмена" : "Удалить локальный профиль")
+                if cancel { offline() }
+            }
+            settled("first screen after deletion") { panel.start.title == "Войти в отдельный профиль" }
+            require(sent.map { $0.s("action") }.filter { $0 != "status" } ==
+                    ["api_consent","profile_logout","profile_logout","profile_renew","profile_logout",
+                     "profile_remove","profile_remove"])
+            return
         }
         panel.check()
         require(sent.removeFirst().s("action") == "status")
@@ -515,6 +584,7 @@ struct StartChecks {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let args = CommandLine.arguments
         if args.count == 3 && args[1] == "--personal" { checkSetup(args[2]); return }
+        if args.count == 3 && args[1] == "--lifecycle" { checkSetup(args[2], lifecycle: true); return }
         if args.count == 2 && args[1] == "--exit-observer-target" { observedChild(); return }
         if args.count == 3 && args[1] == "--metrics-pipe" { try checkGraphPipe(args[2]); return }
         if args.count == 7 {

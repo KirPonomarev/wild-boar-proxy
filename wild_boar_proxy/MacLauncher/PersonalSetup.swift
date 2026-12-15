@@ -5,13 +5,15 @@ import Darwin
 
 /// A one-shot child with its own pipes. No login data enters ControllerPipe.
 final class PersonalSetup {
+    static let operations = ["profile_logout", "profile_renew", "profile_remove"]
+    private var operation = ""
     private let executable: URL
     private let parent: NSWindow
     private var running: Process?
     private var input: FileHandle?
     private var progress: NSAlert?
     private var completion: ((String?) -> Void)?
-    private enum Phase { case idle, label, requesting, device, review, saving }
+    private enum Phase { case idle, label, confirming, requesting, device, review, saving }
     private var phase = Phase.idle
 
     init(_ executable: URL, in window: NSWindow) {
@@ -56,6 +58,17 @@ final class PersonalSetup {
         }
     }
 
+    func manage(_ action: String, selection: String, _ done: @escaping (String?) -> Void) {
+        guard phase == .idle, parent.attachedSheet == nil, !selection.isEmpty,
+              Self.operations.contains(action) else {
+            done("Обновите список профилей и повторите действие.")
+            return
+        }
+        operation = action
+        completion = done
+        start(label: "", addingTo: selection)
+    }
+
     private func start(label: String, addingTo revision: String?) {
         let task = Process(), requests = Pipe(), replies = Pipe()
         task.executableURL = executable
@@ -66,18 +79,22 @@ final class PersonalSetup {
         task.standardInput = requests
         task.standardOutput = replies
         task.standardError = FileHandle.nullDevice
-        phase = .requesting
+        phase = operation.isEmpty ? .requesting : .confirming
         do {
             try task.run()
             running = task
             input = requests.fileHandleForWriting
-            if let revision {
+            if let revision, !operation.isEmpty {
+                try send(["action":operation, "selection":revision])
+            } else if let revision {
                 try send(["action": "add", "label": label, "selection": revision])
             } else {
                 try send(["action": "begin", "label": label])
             }
         } catch { finish("Не удалось начать отдельный вход."); return }
-        showProgress("Получаю код входа…", "Проверяю установленное приложение и пустой профиль.")
+        if operation.isEmpty {
+            showProgress("Получаю код входа…", "Проверяю установленное приложение и пустой профиль.")
+        }
         let reader = replies.fileHandleForReading
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             defer { try? reader.close() }
@@ -100,7 +117,7 @@ final class PersonalSetup {
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.running === task else { return }
-                self.finish("Вход прерван. Обновите статус.")
+                self.finish("Не удалось подтвердить результат. Обновите статус.")
             }
         }
     }
@@ -131,7 +148,7 @@ final class PersonalSetup {
     }
 
     private func receive(_ line: Data) {
-        let failure = "Не удалось подтвердить отдельный вход. Обновите статус."
+        let failure = "Действие с профилем не подтверждено. Обновите статус."
         guard let packet = (try? JSONSerialization.jsonObject(with: line)) as? Packet else {
             finish(failure)
             return
@@ -141,6 +158,15 @@ final class PersonalSetup {
             return
         }
         switch phase {
+        case .confirming:
+            let nonce = packet.s("nonce")
+            guard packet.s("event") == "accountAction", packet.s("operation") == operation,
+                  (1...32).contains(packet.n("number")), !packet.s("label").isEmpty,
+                  nonce.range(of: "^[a-f0-9]{32}$", options: .regularExpression) != nil else {
+                finish(failure)
+                return
+            }
+            confirmAccount(packet, nonce: nonce)
         case .requesting:
             let code = packet.s("code")
             guard packet.s("event") == "device", packet.s("url") == "https://auth.openai.com/codex/device",
@@ -179,7 +205,8 @@ final class PersonalSetup {
                 catch { self.finish(failure) }
             }
         case .saving:
-            guard packet.s("status") == "ok", packet.s("machine_error_code") == "OK", packet.b("created") else {
+            let committed = operation.isEmpty ? packet.b("created") : packet.s("completed") == operation
+            guard packet.s("status") == "ok", packet.s("machine_error_code") == "OK", committed else {
                 finish(failure)
                 return
             }
@@ -189,8 +216,48 @@ final class PersonalSetup {
         }
     }
 
+    private func confirmAccount(_ packet: Packet, nonce: String) {
+        let sheet = NSAlert()
+        let label = "№\(packet.n("number")) «\(packet.s("label"))»"
+        let title: String
+        switch operation {
+        case "profile_logout":
+            title = "Выйти из аккаунта"
+            sheet.messageText = "Выйти из \(label)?"
+            sheet.informativeText = "Вход в Codex этого профиля завершится. История, настройки и ключи останутся на Mac. Внешние вызовы отключатся. Для возврата нужен тот же аккаунт и рабочая область."
+        case "profile_renew":
+            title = "Получить код"
+            sheet.messageText = "Войти снова в \(label)?"
+            sheet.informativeText = "Выберите прежний аккаунт и рабочую область. При несовпадении или отмене WBP завершит новый вход. Другие профили не изменятся."
+        case "profile_remove":
+            title = "Удалить локальный профиль"
+            sheet.alertStyle = .warning
+            sheet.messageText = "Удалить с этого Mac профиль \(label)?"
+            sheet.informativeText = "Локальные чаты, настройки, ключи и файлы внутри папки профиля будут безвозвратно удалены. Аккаунт у провайдера и проекты вне этой папки сохранятся."
+        default:
+            finish("Обновите профиль.")
+            return
+        }
+        // Return and Escape must never approve data loss.
+        sheet.addButton(withTitle: "Отмена").keyEquivalent = "\r"
+        sheet.addButton(withTitle: title).keyEquivalent = ""
+        if operation == "profile_remove" { sheet.buttons.last?.hasDestructiveAction = true }
+        progress = sheet
+        sheet.beginSheetModal(for: parent) { [weak self, weak sheet] answer in
+            guard let self, let sheet, self.progress === sheet, self.phase == .confirming else { return }
+            self.progress = nil
+            guard answer == .alertSecondButtonReturn else { self.finish(nil); return }
+            let renew = self.operation == "profile_renew"
+            self.phase = renew ? .requesting : .saving
+            do { try self.send(["action":"approve", "operation":self.operation, "nonce":nonce]) }
+            catch { self.finish("Повторите проверку статуса."); return }
+            if renew { self.showProgress("Получаю код входа…", "Проверяю отдельный профиль.") }
+        }
+    }
+
     private func finish(_ message: String?) {
         phase = .idle
+        operation = ""
         hideProgress()
         // EOF asks only our setup subprocess to discard the pending login.
         try? input?.close()

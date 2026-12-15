@@ -204,7 +204,8 @@ final class ControllerPipe {
                     }
                     guard reply.isEmpty, stage == 0 || stage == stages.count else { return interrupted() }
                     if let action = packet["changeProfile"] as? String {
-                        guard ["profile_add", "profile_switch"].contains(action), request.s("action") == action,
+                        guard (["profile_add", "profile_switch"] + PersonalSetup.operations).contains(action),
+                              request.s("action") == action,
                               packet.s("status") == "ok", packet.s("machine_error_code") == "OK",
                               let retiringChild = worker else { return interrupted() }
                         // The idle worker exits on this reply. Never reuse that process or its environment.
@@ -368,6 +369,9 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         super.init()
         area.beginSetup = { [weak self] done in self?.setup.begin(done) }
         area.addProfile = { [weak self] revision, done in self?.setup.begin(addingTo: revision, done) }
+        area.manageProfile = { [weak self] action, revision, done in
+            self?.setup.manage(action, selection: revision, done)
+        }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         let bar = NSMenu(), app = NSMenu(), actions = NSMenu(title: "Файл"), edit = NSMenu(title: "Правка")

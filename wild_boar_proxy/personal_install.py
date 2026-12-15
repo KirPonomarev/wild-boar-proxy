@@ -89,6 +89,8 @@ class Selection(NamedTuple):
     revision: str
 
     def profile(self, parent: Path, position: int) -> WorkflowCompanion:
+        if type(position) is not int or not 0 <= position < len(self.entries):
+            raise ValueError("No profile selected")
         item = self.entries[position]
         return _read(parent / item["id"], item["receipt"], item["external"])
 
@@ -96,14 +98,14 @@ class Selection(NamedTuple):
 def _selection(parent: Path) -> Selection:
     """Only listed and committed receipts count. Never discover logins by scanning."""
     _check_parent(parent)
-    raw = _private_file(parent / SELECTOR, 8192)
+    raw = _private_file(parent / SELECTOR, 16384)
     record = json.loads(raw, object_pairs_hook=_unique)
     if not isinstance(record, dict) or type(record.get("v")) is not int:
         raise ValueError("Invalid local selection")
     version = record.pop("v")
     if version == 1:
         entries, active = [record], record.get("id")
-    elif (version == 2 and set(record) == {"profiles", "active", "revision"}
+    elif (version in (2, 3) and set(record) == {"profiles", "active", "revision"}
           and isinstance(record["revision"], str) and _DIGEST.fullmatch(record["revision"])):
         entries, active = record["profiles"], record["active"]
     else:
@@ -112,20 +114,33 @@ def _selection(parent: Path) -> Selection:
         raise ValueError("Invalid profiles")
     ids = []
     for row in entries:
-        if (not isinstance(row, dict) or set(row) != {"id", "receipt", "external"}
+        if not isinstance(row, dict):
+            raise ValueError("Invalid profile entry")
+        fields = {"id", "receipt", "external"}
+        if version == 3 and "state" in row:
+            fields.update(("state", "site"))
+            if (row["state"] not in ("locked", "out", "removing") or row.get("external") is not False
+                    or not isinstance(row.get("site"), str) or not _DIGEST.fullmatch(row["site"])):
+                raise ValueError("Invalid offline profile")
+        if (set(row) != fields
                 or not isinstance(row["id"], str) or not accounts._ACCOUNT.fullmatch(row["id"])
                 or not isinstance(row["receipt"], str) or not _DIGEST.fullmatch(row["receipt"])
                 or type(row["external"]) is not bool or row["id"] in ids):
             raise ValueError("Invalid profile entry")
         ids.append(row["id"])
-    return Selection(entries, ids.index(active), hashlib.sha256(raw).hexdigest())
+    position = -1 if version == 3 and active is None else ids.index(active)
+    if any(row.get("state") == "removing" and i != position for i, row in enumerate(entries)):
+        raise ValueError("Interrupted removal")
+    return Selection(entries, position, hashlib.sha256(raw).hexdigest())
 
 
-_MAX_PROFILES = 32  # Keep the entire private selector within its 8 KiB read limit.
+_MAX_PROFILES = 32
 
 
 def load(parent: Path) -> WorkflowCompanion:
     selected = _selection(parent)
+    if selected.current < 0 or "state" in selected.entries[selected.current]:
+        raise ValueError("A confirmed personal login is required")
     return selected.profile(parent, selected.current)
 
 
@@ -134,11 +149,16 @@ def options(base: WorkflowCompanion) -> dict:
     parent = base.root.parent.parent
     roster = _selection(parent)
     check(base)
+    return _labels(parent, roster)
+
+
+def _labels(parent: Path, roster: Selection) -> dict:
     names = []
     for index in range(len(roster.entries)):
         try:
             item = roster.profile(parent, index)
-            names.append({"label": item.label, "plan": item.plan})
+            names.append({"label": item.label, "plan": item.plan,
+                          **({"inactive": True} if "state" in roster.entries[index] else {})})
         except (ValueError, KeyError, TypeError, CompanionError, OSError):
             if index == roster.current:
                 raise
@@ -151,7 +171,12 @@ def _save(parent: Path, old: Selection, entries: list[dict], index: int) -> None
     # Caller holds the installation lease. A concurrent change is never merged.
     if _selection(parent) != old:
         desktop.refuse()
-    if len(entries) == 1:
+    if not entries:
+        raise ValueError("Empty profile list")
+    if index == -1 or any("state" in entry for entry in entries):
+        value = {"v": 3, "profiles": entries, "active": None if index == -1 else entries[index]["id"],
+                 "revision": secrets.token_hex(32)}
+    elif len(entries) == 1:
         value = {"v": 1, **entries[0]}
     else:
         value = {"v": 2, "profiles": entries, "active": entries[index]["id"],
@@ -166,7 +191,6 @@ def _idle(base: WorkflowCompanion) -> None:
 
 def choose(base: WorkflowCompanion, revision: str, position: int | None) -> None:
     """Validate a saved login, or release the idle controller for a new login."""
-    from .native_launcher import controller_lease
     parent = base.root.parent.parent
     old = _selection(parent)
     if old.revision != revision:
@@ -179,16 +203,29 @@ def choose(base: WorkflowCompanion, revision: str, position: int | None) -> None
         return
     if type(position) is not int or not 0 <= position < len(old.entries) or position == old.current:
         desktop.refuse()
+    _switch(parent, old, position, base)
+
+
+def _switch(parent: Path, old: Selection, position: int, base: WorkflowCompanion | None) -> None:
+    from .native_launcher import controller_lease
+    from .personal_lifecycle import inactive_entry, mode
     target = old.profile(parent, position)
+    entries = old.entries.copy()
     with controller_lease(target.root.parent):
-        _idle(target)
-        desktop.confirm(target)
-        if not desktop.catalogue_check(target):
-            desktop.refuse()
-        _idle(target)
-        _idle(base)
-        check(base)
-        _save(parent, old, old.entries, position)
+        if mode(parent, old._replace(current=position)):
+            entries[position] = inactive_entry(parent, old, position)
+        else:
+            _idle(target)
+            desktop.confirm(target)
+            if not desktop.catalogue_check(target):
+                desktop.refuse()
+            _idle(target)
+        if base:
+            _idle(base)
+            check(base)
+        elif old.current >= 0:
+            entries[old.current] = inactive_entry(parent, old, old.current)
+        _save(parent, old, entries, position)
 
 
 def check(base: WorkflowCompanion) -> None:
@@ -263,11 +300,20 @@ def _create(parent: Path, label: str, channel, *, adding_to: str | None = None) 
     with controller_lease(parent), contextlib.ExitStack() as stack:
         _check_parent(parent, empty=adding_to is None)
         old = None
+        current = None
         if adding_to is not None:
+            from .personal_lifecycle import inactive_entry, mode, verify_offline
             old = _selection(parent)
-            current = old.profile(parent, old.current)
-            stack.enter_context(controller_lease(current.root.parent))
-            choose(current, adding_to, None)
+            if old.revision != adding_to or len(old.entries) >= _MAX_PROFILES:
+                desktop.refuse()
+            if old.current >= 0:
+                base = old.profile(parent, old.current)
+                stack.enter_context(controller_lease(base.root.parent))
+                if mode(parent, old):
+                    verify_offline(parent, old, old.current)
+                else:
+                    current = base
+                    choose(current, adding_to, None)
         digest, version, framework = desktop.signature()
         number = desktop.build_number()
         desktop._parts(version)
@@ -326,9 +372,13 @@ def _create(parent: Path, label: str, channel, *, adding_to: str | None = None) 
             if old is None:
                 _publish(parent, {"v": 1, **item})
             else:
-                check(current)
-                _idle(current)
-                _save(parent, old, [*old.entries, item], len(old.entries))
+                entries = old.entries.copy()
+                if current is not None:
+                    check(current)
+                    _idle(current)
+                elif old.current >= 0:
+                    entries[old.current] = inactive_entry(parent, old, old.current)
+                _save(parent, old, [*entries, item], len(entries))
             committed = True
         finally:
             # Remove only the never-selected tree created by this invocation.
@@ -381,6 +431,7 @@ class _SetupPipe:
 
 def setup(parent: Path, source: BinaryIO, sink: BinaryIO) -> int:
     from .workflow_desktop_release import _pipes
+    from .personal_lifecycle import ACTIONS, manage
     if not _pipes(source, sink):
         return 2
     channel = _SetupPipe(source, sink)
@@ -392,6 +443,11 @@ def setup(parent: Path, source: BinaryIO, sink: BinaryIO) -> int:
         elif (set(msg) == {"action", "label", "selection"} and msg["action"] == "add"
               and isinstance(msg["selection"], str) and _DIGEST.fullmatch(msg["selection"])):
             _create(parent, msg["label"], channel, adding_to=msg["selection"])
+        elif (set(msg) == {"action", "selection"} and msg["action"] in ACTIONS
+              and isinstance(msg["selection"], str) and _DIGEST.fullmatch(msg["selection"])):
+            manage(parent, msg["selection"], msg["action"], channel)
+            channel.emit({"status": "ok", "machine_error_code": "OK", "completed": msg["action"]})
+            return 0
         else:
             raise ValueError("Unexpected setup action")
     except CompanionError as error:
@@ -407,7 +463,8 @@ def setup(parent: Path, source: BinaryIO, sink: BinaryIO) -> int:
         channel.emit({"status": "ok", "machine_error_code": "OK", "created": True})
         return 0
     messages = {
-        "WBP_CUSTOM_CANCELLED": "Вход отменён.",
+        "WBP_CUSTOM_CANCELLED": "Действие отменено.",
+        "WBP_SETUP_MISMATCH": "Аккаунт или рабочая область не совпали. Войдите в прежний аккаунт.",
         "WBP_CUSTOM_LABEL": "Введите имя профиля от 1 до 40 символов.",
         "WBP_CUSTOM_SIGN_IN": "Codex не подтвердил новый вход.",
         "WBP_CUSTOM_MODELS": "Список моделей недоступен. Проверьте доступ в Codex.",
@@ -420,7 +477,7 @@ def setup(parent: Path, source: BinaryIO, sink: BinaryIO) -> int:
         code = "WBP_SETUP_UNVERIFIED"
     try:
         channel.emit({"status": "blocked", "machine_error_code": code,
-                      "human_message": messages.get(code, "Не удалось проверить новый профиль. Обновите статус.")})
+                      "human_message": messages.get(code, "Действие с профилем не подтверждено. Обновите статус.")})
     except OSError:
         pass
     return 2

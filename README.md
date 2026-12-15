@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.12**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.13**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.12 · Graphite Compact for macOS.** Keep an existing approved
+**0.9.13 · Graphite Compact for macOS.** Keep an existing approved
 deployment on its original separate profile. On a clean test Mac the new
 native setup flow can provision separate personal profiles. The official
 client supplies its interface, model selector, reasoning controls, project
@@ -172,6 +172,28 @@ Codex**. Check the name, mode and roles before opening Custom. Approval
 of external API use, provider settings and statistics stay with each
 profile. The choice never launches a chat. Existing developer deployments
 keep their original profile binding and have no personal profile picker.
+
+On a personal installation, close Custom before choosing the profile name
+→ **Выйти из аккаунта…**. Check the profile number and name in the confirmation.
+WBP requests [account/logout](https://learn.chatgpt.com/docs/app-server)
+in that profile and verifies the signed-out state again with a fresh process.
+Sign-out preserves the local history, team, settings and provider keys.
+WBP disables external calls for that profile. A missing or changed sign-in
+requires **Завершить выход** first. An account mismatch or an unverified
+installation stops the operation. Do not copy login files to resolve it.
+
+Select **Войти снова** to confirm the same user and workspace with a new
+device login. Review the current plan and model count. API permission
+starts unchecked again. A different user needs **Добавить профиль**.
+No chat is opened by any account-management action.
+
+To erase a signed-out profile, click its name and choose **Удалить локальный
+профиль…**. Check the number and confirm only after saving any work you need
+outside the profile folder. This permanently deletes the entire local WBP
+profile folder, including its conversations, API keys and any files stored
+inside. External projects and the provider account remain in place. After
+removal, choose another profile explicitly or start a new sign-in. If the
+erase was interrupted, **Завершить удаление** asks for confirmation again.
 
 This flow was tested with simulated login responses and an isolated
 AppKit window. Live first launch and restart still need independent
@@ -739,6 +761,13 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+Before rolling back 0.9.13, quit Custom and WBP. A suspended login, an
+interrupted local erase or a list without a current selection requires
+the new version of the selector. Versions 0.9.11 and 0.9.12 reject that
+state. Keep the directory intact and restore 0.9.13. An active selection
+with all logins confirmed uses the earlier format. Replacing the app
+cannot recover data from a confirmed deletion.
 
 Before rolling back 0.9.12, quit Custom and WBP. Version 0.9.11 can read
 a single personal profile until a second login is saved. After that,

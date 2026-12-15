@@ -49,6 +49,7 @@ class Launcher:
         self.presented = ""
         self.recovery = None
         self.metric_scope = ""
+        self.offline = None
 
     def _helper(self, result: dict | None = None) -> dict:
         # A status may label an existing window. Only a successful private
@@ -147,6 +148,26 @@ class Launcher:
 
     def handle(self, request: object) -> dict:
         personal = getattr(self.client.companion, "personal", None)
+        if self.offline is not None:
+            return self.offline.handle(request)
+        if (personal is not None and self.official is not None and not self.official.opened
+                and self.client.process is None and not self.official.problem):
+            # A previously healthy login can expire while the panel stays open.
+            # Retire all workspace actions until a new controller is selected.
+            from .personal_install import _selection
+            from .personal_lifecycle import Offline, mode
+            try:
+                parent = self.client.companion.root.parent.parent
+                roster = _selection(parent)
+                if mode(parent, roster):
+                    self.presented = self.metric_scope = ""
+                    self.client.state.live_dispatch_authorized = False
+                    self.client.bind_metrics(None)
+                    self.offline = Offline(parent, roster, leased_root=self.client.companion.root.parent)
+                    return self.offline.handle(request)
+            except _CHECK_ERRORS:
+                self.presented = self.metric_scope = ""
+                return _blocked("WBP_LAUNCHER_PROFILE", _CHANGED)
         if self.client.state.live_dispatch_authorized is not True and not (
                 personal is not None and not personal.external and self.official is not None):
             return _blocked("WBP_LAUNCHER_DISABLED", "Локальный запуск не настроен.")
@@ -180,8 +201,9 @@ class Launcher:
                 from .personal_install import change_consent, check, choose
                 check(self.client.companion)
                 action = request.get("action")
-                if action in ("api_consent", "profile_add", "profile_switch"):
+                if action in ("api_consent", "profile_add", "profile_switch", "profile_logout"):
                     fields = {"api_consent": {"enabled"}, "profile_add": {"selection"},
+                              "profile_logout": {"selection"},
                               "profile_switch": {"selection", "position"}}[action]
                     if (set(request) != {"action", "revision"} | fields
                             or action == "api_consent" and type(request["enabled"]) is not bool
@@ -193,7 +215,13 @@ class Launcher:
                         return _blocked("WBP_CUSTOM_LAUNCH_CHANGED", _CHANGED)
                     self.presented = ""
                     if action != "api_consent":
-                        choose(self.client.companion, request["selection"], request.get("position"))
+                        if action == "profile_logout":
+                            from .personal_install import options, _idle
+                            if request["selection"] != options(self.client.companion)["selection"]:
+                                return _blocked("WBP_CUSTOM_LAUNCH_CHANGED", _CHANGED)
+                            _idle(self.client.companion)
+                        else:
+                            choose(self.client.companion, request["selection"], request.get("position"))
                         self.metric_scope = ""
                         return {"status": "ok", "machine_error_code": "OK", "changeProfile": action}
                     change_consent(self.client, request["enabled"])
@@ -312,7 +340,8 @@ def serve(launcher: Launcher, source: BinaryIO, sink: BinaryIO) -> None:
             response = _invalid()
         sink.write(json.dumps(response, ensure_ascii=False).encode() + b"\n")
         sink.flush()
-        if response.get("changeProfile") in ("profile_add", "profile_switch"):
+        if response.get("changeProfile") in ("profile_add", "profile_switch", "profile_logout",
+                                            "profile_renew", "profile_remove"):
             # Only a new controller may own the selected directories, environment and statistics.
             return
 

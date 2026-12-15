@@ -186,6 +186,20 @@ def main(argv: list[str]) -> int:
         try:
             if personal:
                 report("storage")
+                from .personal_lifecycle import Offline, mode
+                from .native_launcher import controller_lease, serve
+                roster = personal_install._selection(config.parent)
+                if mode(config.parent, roster):
+                    if not _pipes(sys.stdin.buffer, sys.stdout.buffer):
+                        return 2
+                    report("profile")
+                    with controller_lease(config.parent):
+                        report("controller")
+                        if personal_install._selection(config.parent) != roster:
+                            return 2
+                        report("checking")
+                        serve(Offline(config.parent, roster), sys.stdin.buffer, sys.stdout.buffer)
+                    return 0
                 companion = personal_install.load(config.parent)
                 root, authorization = companion.root.parent, None
             else:

@@ -153,7 +153,7 @@ class _Channel:
     """Bounded, sequential stdio. Never forward raw RPC packets or stderr."""
 
     def __init__(self, profile: Path, scratch: Path, *, enroll: bool = False, desktop_check: bool = False,
-                 personal: bool = False) -> None:
+                 personal: bool = False, account_action: str = "") -> None:
         self.buffer = bytearray()
         self.sequence = 0
         self.plan = "" if enroll else "free"
@@ -188,8 +188,28 @@ class _Channel:
                     or set(profile.iterdir()) != {profile / "config.toml"}
                     or _private_file(profile / "config.toml", 128) != _LOGIN_CONFIG.encode()):
                 raise ValueError("Invalid new account root")
+        policy = _SANDBOX
+        self.account_action = account_action
+        if account_action:
+            # Only the private, short-lived profile manager may ask the official
+            # server to change its own file-store login. The normal probe remains
+            # read-only, with no access to the profile's conversations.
+            if (not personal or enroll or desktop_check or account_action not in ("logout", "renew")
+                    or not re.fullmatch("p-[0-9a-f]{32}", profile.parent.parent.name)
+                    or profile.parts[-2:] != ("window", "codex-home")
+                    or scratch.parent != profile.parent / "runtime"
+                    or scratch.resolve(strict=True) != scratch or profile.resolve(strict=True) != profile
+                    or not all(_private_directory(p) for p in (profile, profile.parent, scratch.parent, scratch))):
+                raise ValueError("Invalid local account operation")
+            self.plan = ""
+            # The signed server uses an atomic replacement file in this directory.
+            policy += r"""
+(allow file-write* (literal (string-append (param "PROFILE") "/auth.json")))
+(allow file-write* file-read-metadata
+       (require-all (subpath (param "PROFILE")) (regex #"/codex-home/\.auth-[A-Za-z0-9]+$")))
+"""
         argv = [
-            "/usr/bin/sandbox-exec", "-p", _SANDBOX, "-D", f"CLI={EXECUTABLE}",
+            "/usr/bin/sandbox-exec", "-p", policy, "-D", f"CLI={EXECUTABLE}",
             "-D", f"PROFILE={profile}", "-D", f"PRIVATE={scratch}",
             str(EXECUTABLE), "app-server", "--listen", "stdio://",
         ]
@@ -249,8 +269,15 @@ class _Channel:
         self.child.stdin.flush()
 
     def request(self, method: str, **params: Any) -> dict[str, Any]:
+        action = getattr(self, "account_action", "")
+        if action and not (method == "initialize"
+                           or method == "account/read" and params == {"refreshToken": False}
+                           or action == "renew" and method == "account/login/start"
+                           and params == {"type": "chatgptDeviceCode"}
+                           or action == "logout" and method == "account/logout" and not params):
+            raise CompanionError("WBP_COMPANION_REQUEST", "Действие недоступно при управлении профилем.")
         self.sequence += 1
-        self.send({"id": self.sequence, "method": method, "params": params})
+        self.send({"id": self.sequence, "method": method, **({} if method == "account/logout" else {"params": params})})
         while True:
             packet = self.receive()
             if packet.get("id") != self.sequence:
@@ -314,6 +341,18 @@ class WorkflowCompanion:
     _desktop_config: Callable[[str], str] | None = field(default=None, init=False, repr=False)
 
     def _verify_profile(self) -> None:
+        self._verify_site()
+        try:
+            info = (self.root / "codex-home" / "auth.json").lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+                    or info.st_mode & 0o077 or any(getattr(info, key) != value for key, value in self.pin.items())):
+                raise ValueError("Invalid login")
+        except (OSError, ValueError, TypeError) as exc:
+            raise CompanionError("WBP_COMPANION_PROFILE_UNAVAILABLE",
+                                 "Сохранённый профиль изменился или недоступен.") from exc
+
+    def _verify_site(self) -> None:
+        """Validate local storage and configuration only. Never sufficient for a launch."""
         profile = self.root / "codex-home"
         error = CompanionError("WBP_COMPANION_PROFILE_UNAVAILABLE", "Сохранённый профиль изменился или недоступен.")
         try:
@@ -321,13 +360,9 @@ class WorkflowCompanion:
                 _private_directory(p) for p in (self.root.parent, self.root, profile, self.root / "runtime")
             ):
                 raise error
-            for name in ("auth.json", "auth.json.lock", "auth.lock", "installation_id"):
+            for name in ("auth.json.lock", "auth.lock", "installation_id"):
                 info = (profile / name).lstat()
                 if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
-                    raise error
-                if name == "auth.json" and (info.st_mode & 0o077 or any(
-                    getattr(info, key) != value for key, value in self.pin.items()
-                )):
                     raise error
             # Keep ordinary selections made in the official client. A model
             # choice never authorizes a provider, alternate home or command.

@@ -58,13 +58,16 @@ class InstallTests(unittest.TestCase):
         self.current = self.user
         self.models = [{"model": "model-a"}, {"model": "model-b"}, {"model": "hidden", "hidden": True}]
         test = self
+        self.lifecycle = []
 
         class Endpoint:
-            def __init__(self, profile, scratch, *, enroll=False, desktop_check=False, personal=False):
+            def __init__(self, profile, scratch, *, enroll=False, desktop_check=False, personal=False,
+                         account_action=""):
                 test.assertTrue(profile.is_relative_to(test.parent))
                 test.assertTrue(scratch.is_relative_to(test.parent))
                 self.profile = profile
-                self.empty = enroll
+                self.operation = account_action
+                self.empty = not (profile / "auth.json").exists()
                 if not enroll:
                     test.assertTrue(personal)
                 self.plan = ""
@@ -79,9 +82,18 @@ class InstallTests(unittest.TestCase):
                 if method == "account/login/start":
                     test.assertTrue(self.empty)
                     test.assertEqual(kwargs, {"type": "chatgptDeviceCode"})
-                    (self.profile / "auth.json").write_text("only-a-fixture")
+                    with (self.profile / "auth.json").open("x") as record:
+                        record.write("only-a-fixture")
+                    (self.profile / "auth.json").chmod(0o600)
                     self.empty = False
                     return test.device
+                if method == "account/logout":
+                    test.assertEqual(self.operation, "logout")
+                    test.assertFalse(self.empty)
+                    test.lifecycle.append(method)
+                    (self.profile / "auth.json").unlink()
+                    self.empty = True
+                    return {}
                 if method == "model/list":
                     test.assertEqual(self.plan, test.current["account"]["planType"])
                     return {"data": test.models}
@@ -532,6 +544,29 @@ def simulated_setup():
             if result == 0:
                 base = setup.load(test.parent)
                 assert base.personal.external is False and base.label == "Native Fixture"
+            return result
+    finally:
+        test.doCleanups()
+
+
+def simulated_lifecycle():
+    """Multiple real controller processes share only one empty test home."""
+    test = InstallTests()
+    try:
+        test.setUp()
+        home = Path(sys.argv[1]).resolve(strict=True)
+        if (home.name != "synthetic-account-home" or home.parent != Path(sys.argv[2]).resolve(strict=True)
+                or not (home.parent / "lifecycle simulator").is_file()):
+            raise AssertionError("Invalid fixture")
+        test.home, test.parent = home, (home / release.DEPLOYMENT_CONFIG).parent
+        test.parent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (patch.object(release.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(home))),
+              patch.object(desktop, "APP", home),
+              patch.object(release, "load_deployment", side_effect=AssertionError),
+              patch.object(release, "load_workflow_companion", side_effect=AssertionError)):
+            assert sys.argv[3:] in (["--native-launcher"], ["--native-setup"])
+            result = release.main(sys.argv[3:])
+            assert not engine.subprocess.Popen.called
             return result
     finally:
         test.doCleanups()

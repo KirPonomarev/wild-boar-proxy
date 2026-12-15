@@ -184,6 +184,10 @@ final class BoarPanel: Surface {
     var chooseStorage: (@escaping (Bool?) -> Void) -> Void = { $0(false) }
     var beginSetup: (@escaping (String?) -> Void) -> Void = { $0("Повторите проверку установки.") }
     var addProfile: (String, @escaping (String?) -> Void) -> Void = { _, done in done("Повторите проверку установки.") }
+    var manageProfile: (String, String, @escaping (String?) -> Void) -> Void = {
+        _, _, done in done("Не удалось открыть управление профилем.")
+    }
+    private var accountState: String { snapshot.s("accountState") }
     private var profileMessage: String?
     private var offerFolder = false
     private(set) var rows = [RoleRow]()
@@ -375,8 +379,8 @@ final class BoarPanel: Surface {
         preferences.isEnabled = canEdit || (idle && valid && !snapshot.b("official"))
         start.isEnabled = idle && (!setupCode.isEmpty || verifyingUpdate || ((opened || ready) && officialState != "blocked"
             && (valid || snapshot.s("helperMode") == "settings")))
-        profileButton.isEnabled = preferences.isEnabled
-        profileButton.title = valid || (preview && !snapshot.s("profile").isEmpty) ? profile.stringValue :
+        profileButton.isEnabled = preferences.isEnabled || (idle && !accountState.isEmpty)
+        profileButton.title = valid || !accountState.isEmpty || (preview && !snapshot.s("profile").isEmpty) ? profile.stringValue :
             (!idle ? "Проверка…" : "Не подтверждён")
         profileButton.toolTip = valid ? "Профили Codex" : profile.stringValue
         profileButton.setAccessibilityLabel("Профили Codex, " + profile.stringValue)
@@ -398,6 +402,13 @@ final class BoarPanel: Surface {
             start.emphasize(signup ? "Войти в отдельный профиль" : "Проверить ещё раз")
             start.toolTip = signup ? "Получить код входа через OpenAI" : "Повторить проверку установки без запуска Codex"
         }
+        if !accountState.isEmpty {
+            start.isEnabled = idle
+            let title = ["select":"Выбрать профиль", "out":"Войти снова", "expired":"Завершить выход",
+                         "locked":"Завершить выход", "removing":"Завершить удаление"][accountState] ?? "Проверить"
+            start.emphasize(title)
+            start.toolTip = title + " (⌘O)"
+        }
         cost.stringValue = selectedMode != "chatgpt_only" && visible.contains { $0.actor.s("transport") == "api" }
             ? "Запросы к API платные" : ""
         recheck.isEnabled = idle && (!opened || nextMode || rolesChanged)
@@ -410,7 +421,7 @@ final class BoarPanel: Surface {
         var detail: String?
         if !idle {
             info.stringValue = waiting == "folder" ? "Ожидаю подтверждения папки WBP…" :
-                waiting == "profile_setup" ? "Ожидаю подтверждения отдельного входа…" :
+                waiting == "profile_setup" ? "Ожидаю подтверждения профиля…" :
                 waiting == "profile_switch" || waiting == "profile_add" ? "Проверяю профили Codex…" :
                 waiting == "status" ? "Проверяю настройки…" :
                 waiting == "verify_update" ? "Сверяю подпись, профиль и доступные модели…" :
@@ -560,18 +571,20 @@ final class BoarPanel: Surface {
     private func chooseProfile() {
         // AppKit still reports the closing consent sheet inside its completion.
         // The next sheet is queued by beginSheetModal on that same parent.
-        guard let window, !opened, valid, waiting.isEmpty,
-              officialState == "ready" else { return }
+        guard let window, !opened, waiting.isEmpty,
+              (valid && officialState == "ready") || !accountState.isEmpty else { return }
         let revision = snapshot.s("revision"), selection = snapshot.s("selection")
         let current = snapshot.n("personalIndex"), names = snapshot.rows("personalChoices")
-        guard !selection.isEmpty, names.indices.contains(current) else { return }
+        guard !selection.isEmpty, names.indices.contains(current) || accountState == "select" else { return }
         let alert = NSAlert()
         alert.messageText = "Профили Codex"
-        alert.informativeText = "Сейчас выбран \(profile.stringValue). Каждый профиль хранит свои чаты, команду и доступ к API. После смены проверьте роли и нажмите «Открыть Codex»."
+        alert.informativeText = (accountState == "select" ? "Выберите профиль." : "Сейчас выбран \(profile.stringValue).") +
+            " Каждый профиль хранит свои чаты, команду и доступ к API. После смены проверьте роли."
         let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 310, height: 28))
         picker.setAccessibilityLabel("Другой профиль Codex")
         for (index, item) in names.enumerated() where index != current && !item.s("label").isEmpty {
-            picker.addItem(withTitle: "№\(index + 1)  \(item.s("label")) · \(item.s("plan").capitalized)")
+            let suffix = item.b("inactive") ? "нужен вход" : item.s("plan").capitalized
+            picker.addItem(withTitle: "№\(index + 1)  \(item.s("label")) · \(suffix)")
             picker.lastItem?.tag = index
         }
         var actions = [String]()
@@ -585,10 +598,15 @@ final class BoarPanel: Surface {
             alert.addButton(withTitle: "Добавить профиль")
             actions.append("profile_add")
         }
+        if accountState == "out" {
+            alert.addButton(withTitle: "Удалить локальный профиль…")
+            actions.append("profile_remove")
+        }
         alert.addButton(withTitle: "Отмена")
         alert.beginSheetModal(for: window) { [weak self] answer in
             let index = answer.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-            guard let self, actions.indices.contains(index), !self.opened, self.valid, self.waiting.isEmpty,
+            guard let self, actions.indices.contains(index), !self.opened,
+                  self.valid || !self.accountState.isEmpty, self.waiting.isEmpty,
                   self.snapshot.s("revision") == revision, self.snapshot.s("selection") == selection else { return }
             let action = actions[index]
             var packet: Packet = ["action":action, "revision":revision, "selection":selection]
@@ -601,6 +619,10 @@ final class BoarPanel: Surface {
     }
 
     func settings(profile: Bool = false) {
+        if profile && !accountState.isEmpty && profileButton.isEnabled {
+            if snapshot.rows("personalChoices").isEmpty { launch() } else { chooseProfile() }
+            return
+        }
         guard preferences.isEnabled else { return }
         if let allowed = snapshot["externalConsent"] as? Bool, profile || !allowed {
             guard let window, window.attachedSheet == nil else { return }
@@ -613,12 +635,19 @@ final class BoarPanel: Surface {
             let revision = snapshot.s("revision")
             let manage = !locked && !snapshot.s("selection").isEmpty
             if !locked { sheet.addButton(withTitle: allowed ? "Отключить API" : "Разрешить API") }
-            if manage { sheet.addButton(withTitle: "Профили…") }
+            if manage {
+                sheet.addButton(withTitle: "Профили…")
+                sheet.addButton(withTitle: "Выйти из аккаунта…")
+            }
             sheet.addButton(withTitle: locked ? "Готово" : "Отмена")
             sheet.beginSheetModal(for: window) { [weak self] answer in
                 guard let self, !locked, !self.opened,
                       revision == self.snapshot.s("revision") else { return }
                 if manage && answer == .alertSecondButtonReturn { self.chooseProfile(); return }
+                if manage && answer == .alertThirdButtonReturn {
+                    self.accountRequest("profile_logout")
+                    return
+                }
                 guard answer == .alertFirstButtonReturn else { return }
                 self.send(["action":"api_consent", "enabled": !allowed, "revision":revision])
             }
@@ -693,8 +722,21 @@ final class BoarPanel: Surface {
         sheet.addButton(withTitle:"Готово")
         if let window { sheet.beginSheetModal(for: window) }
     }
+    private func accountRequest(_ action: String) {
+        guard !opened, waiting.isEmpty, !snapshot.s("selection").isEmpty,
+              !snapshot.s("revision").isEmpty, PersonalSetup.operations.contains(action) else { return }
+        send(["action": action, "revision": snapshot.s("revision"), "selection": snapshot.s("selection")])
+    }
+
     func launch() {
         guard start.isEnabled else { return }
+        switch accountState {
+        case "select": chooseProfile(); return
+        case "out": accountRequest("profile_renew"); return
+        case "expired", "locked": accountRequest("profile_logout"); return
+        case "removing": accountRequest("profile_remove"); return
+        default: break
+        }
         if setupCode == "WBP_SETUP_PROFILE_REQUIRED" {
             waiting = "profile_setup"
             update()
@@ -761,7 +803,7 @@ final class BoarPanel: Surface {
     func receive(_ result: Packet) {
         let request = waiting
         waiting = ""
-        if request == "profile_switch" || request == "profile_add" {
+        if request == "profile_switch" || request == "profile_add" || PersonalSetup.operations.contains(request) {
             let selection = snapshot.s("selection")
             reset()
             profile.stringValue = "Проверяю профиль…"
@@ -778,12 +820,14 @@ final class BoarPanel: Surface {
             if request == "profile_switch" { check(); return }
             waiting = "profile_setup"
             update()
-            addProfile(selection) { [weak self] message in
+            let finish: (String?) -> Void = { [weak self] message in
                 guard let self, self.waiting == "profile_setup" else { return }
                 self.waiting = ""
                 self.profileMessage = message
                 self.check()
             }
+            if request == "profile_add" { addProfile(selection, finish) }
+            else { manageProfile(request, selection, finish) }
             return
         }
         if request == "api_consent" && result.b("consentSaved") && result.s("status") == "ok" {
@@ -839,6 +883,10 @@ final class BoarPanel: Surface {
                  : result.s("human_message"), error: true)
             return
         }
+        if request == "status", !result.s("accountState").isEmpty {
+            applyOffline(result)
+            return
+        }
         if request != "status" && request != "verify_update" {
             opened = result.b("opened")
             if request == "settings" && opened { awaitingPreferences = true }
@@ -872,6 +920,32 @@ final class BoarPanel: Surface {
             return
         }
         applyTeam(result, request: request, restricted: false)
+    }
+
+    private func applyOffline(_ result: Packet) {
+        reset()
+        let hints = [
+            "select":"Выберите нужный профиль. Автоматический вход отключён.",
+            "out":"Вы вышли. Данные этого профиля сохранены на Mac. Внешние API отключены.",
+            "expired":"Вход изменился. Завершите выход, затем подтвердите прежний аккаунт.",
+            "locked":"Выход не подтверждён. Завершите его перед новым входом.",
+            "removing":"Удаление прервано. Подтвердите его повторно."
+        ]
+        guard !opened, result.s("machine_error_code") == "OK", !result.s("revision").isEmpty,
+              !result.s("selection").isEmpty, !result.b("opened"), !result.b("primaryReady"),
+              !result.b("apiReady"), let hint = hints[result.s("accountState")] else {
+            show("Обновите список профилей.", error: true)
+            return
+        }
+        snapshot = result
+        refreshedAt = ProcessInfo.processInfo.systemUptime
+        let current = result.n("personalIndex"), names = result.rows("personalChoices")
+        profile.stringValue = names.indices.contains(current) ? "№\(current + 1)  " + names[current].s("label") : "Профили…"
+        profile.toolTip = profile.stringValue
+        mode.selectedSegment = 1
+        let message = profileMessage
+        profileMessage = nil
+        show(message ?? hint, error: message != nil)
     }
 
     private func applyTeam(_ result: Packet, request: String, restricted: Bool) {

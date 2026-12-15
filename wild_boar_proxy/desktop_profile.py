@@ -180,6 +180,11 @@ def _location(base, legacy: bytes | None = None) -> _Location:
     if candidate is not base or (base.personal is None and (candidate.enrolled or candidate.plan != "free")):
         refuse()
     candidate._verify_profile()
+    return _site_location(candidate, binding, legacy)
+
+
+def _site_location(candidate, binding, legacy: bytes | None) -> _Location:
+    """Local identity only. This never approves an account or a desktop launch."""
     root = candidate.root
     paths = [root, root / "home", root / "codex-home", root / "electron-user-data", root / "runtime"]
     if any(p.resolve(strict=True) != p or not _private_directory(p) for p in paths):
@@ -191,12 +196,12 @@ def _location(base, legacy: bytes | None = None) -> _Location:
             or any(entry.st_dev != device for entry in entries)):
         refuse()
     version = paths[3] / "Last Version"
-    if base.personal is not None and os.path.lexists(root.parent / "first-window.json"):
+    if candidate.personal is not None and os.path.lexists(root.parent / "first-window.json"):
         # A first launch has no Chromium version yet. Never manufacture one.
         if (any(paths[3].iterdir()) or read_record(root.parent / "first-window.json", 256)
-                != {"receipt": base.personal.receipt}):
+                != {"receipt": candidate.personal.receipt}):
             refuse()
-        framework = base.personal.framework
+        framework = candidate.personal.framework
     else:
         info = version.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_size > 64:

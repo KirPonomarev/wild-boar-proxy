@@ -548,6 +548,20 @@ class NativeMacTests(unittest.TestCase):
             script.chmod(0o700)
             subprocess.run([exe, "--personal", script], cwd=folder, timeout=30, check=True,
                            env=dict(os.environ, FIXTURE_PARENT="not-in-the-child"))
+            lifecycle = Path(folder) / "lifecycle simulator"
+            home = Path(folder) / "synthetic-account-home"
+            home.mkdir(mode=0o700)
+            peer = ("import sys; sys.path[:0]=" + repr(imports) + "; "
+                    "from tests.test_personal_install import simulated_lifecycle; raise SystemExit(simulated_lifecycle())")
+            lifecycle.write_text("#!/bin/sh\n"
+                                 "test \"$#\" = 1 && test -z \"$FIXTURE_PARENT\" || exit 2\n"
+                                 "exec " + shlex.join([sys.executable, "-I", "-B", "-c", peer, str(home),
+                                                       str(home.parent)]) + ' "$1"\n')
+            lifecycle.chmod(0o700)
+            subprocess.run([exe, "--lifecycle", lifecycle], cwd=folder, timeout=60, check=True,
+                           env=dict(os.environ, FIXTURE_PARENT="not-in-the-child"))
+            from wild_boar_proxy.workflow_desktop_release import DEPLOYMENT_CONFIG
+            self.assertEqual(list((home / DEPLOYMENT_CONFIG).parent.iterdir()), [])
             from tests.test_native_metrics import make_metrics_peer
 
             graph_peer = Path(folder) / "metrics controller"
