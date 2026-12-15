@@ -11,11 +11,13 @@ from __future__ import annotations
 from collections import Counter, OrderedDict
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
 import re
 import secrets
 from threading import Event, Thread
 import uuid
 
+from . import desktop_panel
 from .custom_local import check_text
 from .custom_providers import _valid_model
 from .desktop_mcp import decode, encode
@@ -34,9 +36,46 @@ _INTERNAL = re.compile(
     r"<(?:environment_context|permissions[ _]|skills_instructions|app-context|user_instructions|"
     r"subagent_notification|turn_aborted|system-reminder|ide_context|sandbox_mode|context_fragment)"
     r"|^# AGENTS\.md instructions for |^# Files mentioned by the user:", re.I | re.M)
-_ADDRESS = re.compile(r"^(@?)((?:agent|агент)[ \t]+\d+|[\w.-]+)(?=[,:—–]|\s|$)", re.I)
-_SEPARATORS = (":", ",", "—", "–", "\n", "\r")
+_ADDRESS = re.compile(r"^(@?)((?:agent|агент)[ \t]+\d+|[\w-]+(?:\.[\w-]+)*)(?=[,.:;—–!?+&…]|\s|$)", re.I)
+_NAME_SEPARATORS = (":", ",", "—", "–", "\n", "\r")
+_SEPARATORS = _NAME_SEPARATORS + ("!", "?", ".", ";", "…")
 _JOIN = re.compile(r"^(?:(?:и|или|and|or)\s+|[&+]\s*)", re.I)
+_GREETING = re.compile(r"^(?:привет|здравствуй(?:те)?|добрый (?:день|вечер)|доброе утро|пожалуйста|hi|hello|hey|please)"
+                       r"[\s!,.:;…—–👋🏻-🏿\ufe0f]+", re.I)
+_LOCAL = {"/team", "/status", "/model", "/roles", "/help"}
+_ONCE = {"критиком": "reviewer", "ревьюером": "reviewer", "тестировщиком": "tester",
+         "планировщиком": "planner", "разработчиком": "developer", "исследователем": "researcher",
+         "аналитиком": "reasoner", "сканером": "scanner", "оркестратором": "orchestrator"}
+_SPOKEN = re.compile(r"^на этот раз\s+(выступи|будь)\s+([\w-]+)(?=$|[\s,.:;!?…—–])", re.I)
+_USAGE = "Запрос не отправлен. Укажите роль, одного участника и задачу. Пример — /review @Дип проверь сумму."
+
+
+def _control(text):
+    return text.startswith("/") or text.casefold().startswith("$wbp")
+
+
+def _custom_step(text):
+    """The panel inserts JSON strings. Never split inside an escaped quote."""
+    error = CompanionError("WBP_DIRECT_COMMAND", "Пример — /custom @Дип «Ответь кратко» Проверь сумму.")
+    if text.startswith('"'):
+        try:
+            instruction, end = json.JSONDecoder().raw_decode(text)
+            instruction.encode("utf-8")
+        except (ValueError, UnicodeError):
+            raise error from None
+    elif text.startswith(("«", "“")):
+        end = text.find("»" if text[0] == "«" else "”", 1) + 1
+        instruction = text[1:end - 1]
+        if not end or text[0] in instruction:
+            raise error
+    else:
+        raise error
+    instruction = check_text(instruction.strip(), 4096)
+    if _INTERNAL.search(instruction) or not text[end:end + 1].isspace():
+        raise error
+    return instruction, text[end:].strip()
+
+
 # An unbound first word followed by punctuation could be a retired name.
 # Permit common prose only after checking the actual roster.
 _OPENERS = frozenset({
@@ -121,7 +160,7 @@ class DirectTurns:
     def _recipient_list(self, rest, *, first_known):
         """Only inspect the address prefix. Names inside a task are content."""
         comma = rest.startswith(",")
-        tail = rest[1:].lstrip() if rest.startswith(_SEPARATORS) else rest
+        tail = rest.lstrip(" \t\r\n:,.!?;—–…")
         join = _JOIN.match(tail)
         if join:
             tail = tail[join.end():]
@@ -140,7 +179,7 @@ class DirectTurns:
         if known:
             return bool(join) or not after or after.startswith(_SEPARATORS)
         # A second name can also be absent, for example "DIP, Kimi, …".
-        return first_known and label not in _OPENERS and after.startswith(_SEPARATORS)
+        return first_known and label not in _OPENERS and after.startswith(_NAME_SEPARATORS)
 
     def _check_address(self, alias, raw):
         """Validate the destination without rewriting the user's own message."""
@@ -162,8 +201,22 @@ class DirectTurns:
             raise CompanionError("WBP_DIRECT_AMBIGUOUS", "Имя подходит нескольким участникам. Укажите точное имя.")
         addressed = self.team.targets.get(label)
         if addressed is None:
+            greeting = _GREETING.match(text)
+            if greeting:
+                # "Привет @Сова" and "Добрый день, Кими, ..." have an
+                # address after the salutation. Do not scan the task body.
+                tail = text[greeting.end():].lstrip()
+                second = _ADDRESS.match(tail)
+                if tail.startswith("@") or (second and not second[2].isdecimal()
+                        and (_fold(second[2]) in self.team.targets
+                             or _fold(second[2]) in self.team.ambiguous_names | _NATIVE
+                             or (_fold(second[2]) not in _OPENERS
+                                 and tail[second.end():].lstrip(" \t").startswith(_NAME_SEPARATORS)))):
+                    raise CompanionError("WBP_DIRECT_AMBIGUOUS", "Начните запрос с @имени одного выбранного участника.")
+                if _control(tail):
+                    raise CompanionError("WBP_DIRECT_COMMAND", _USAGE)
             if (at or rest.startswith(":") or (label in _NATIVE and explicit)
-                    or (rest.startswith(_SEPARATORS) and label not in _OPENERS)
+                    or (rest.startswith(_NAME_SEPARATORS) and label not in _OPENERS)
                     or re.fullmatch(r"(?:agent|агент)[ _]\d+", label)):
                 raise CompanionError("WBP_DIRECT_UNKNOWN", "Адресат не подтверждён. Выберите модель и начните "
                                      "с @имени участника. Запрос не отправлен.")
@@ -171,13 +224,60 @@ class DirectTurns:
             raise CompanionError("WBP_DIRECT_DIFFERENT", "Сначала выберите модель адресата в Codex.")
         if self._recipient_list(rest, first_known=addressed is not None):
             raise CompanionError("WBP_DIRECT_AMBIGUOUS", "В «Только API» выберите одного адресата. Запрос не отправлен.")
-        if addressed is None or not explicit:
+        if addressed is None:
             return
-        task = rest[1:].strip() if rest.startswith(_SEPARATORS) else rest.strip()
+        task = rest.lstrip(" \t\r\n:,.!?;—–…")
         if not task:
             raise CompanionError("WBP_DIRECT_EMPTY", "После имени добавьте задание.")
+        if _control(task):
+            raise CompanionError("WBP_DIRECT_COMMAND", _USAGE)
         if _INTERNAL.search(task):
             raise ValueError
+        return task
+
+    def _step(self, alias, current):
+        """Parse only the leading command. Never persist one-step instructions."""
+        text = current.strip()
+        if _control(text):
+            text = re.sub(r"^\$wbp(?:\s+|$)", "", text, flags=re.I)
+            parts = text.split(None, 1)
+            commands = {r["command"]: r["value"] for r in desktop_panel.roster([])["roles"]}
+            if len(parts) != 2 or parts[0] not in (*commands, "/custom") or not parts[1].startswith("@"):
+                raise CompanionError("WBP_DIRECT_COMMAND", _USAGE)
+            task = self._check_address(alias, parts[1])
+            if not task:
+                raise CompanionError("WBP_DIRECT_COMMAND", _USAGE)
+            if parts[0] == "/custom":
+                instruction, task = _custom_step(task)
+                fields = {"role": "custom", "instruction": instruction}
+            else:
+                fields = {"role": commands[parts[0]]}
+        else:
+            task = self._check_address(alias, text)
+            once = _SPOKEN.match(task or text)
+            if not once:
+                return current, {}
+            role = _ONCE.get(once[2].casefold())
+            if not role and once[1].casefold() == "будь":
+                return current, {}
+            if not role:
+                raise CompanionError("WBP_DIRECT_COMMAND", _USAGE)
+            fields = {"role": role}
+            task = (task or text)[once.end():].lstrip(" \t\r\n.,:;!?…—–")
+        if not task or _control(task) or _INTERNAL.search(task) or self._check_address(alias, task):
+            raise CompanionError("WBP_DIRECT_COMMAND", _USAGE)
+        return task, fields
+
+    def _local_info(self, alias, command):
+        self.team.verify()
+        roster = desktop_panel.roster(self.team.descriptions)
+        lines = [f"WBP · Только API · выбран {alias}"]
+        for row in roster["participants"]:
+            lines.append(" · ".join(row[k] for k in ("name", "provider", "model", "role")))
+        if command in ("/roles", "/help"):
+            lines += [r["command"] + " · " + r["title"] for r in roster["roles"]]
+            lines += ["/custom · Своя инструкция", f"На один шаг — /review @{alias} проверь расчёт"]
+        return "\n".join(lines)
 
     def _context(self, key, inputs, current) -> tuple[str, tuple[str, ...]]:
         # Codex replays arbitrary native history, project details, skills and tool
@@ -230,15 +330,21 @@ class DirectTurns:
         if _INTERNAL.search(current.lstrip()):
             raise ValueError
         alias = self.entries[model]["name"]
-        self._check_address(alias, current)
+        command = re.sub(r"^\$wbp\s+", "", current.strip().casefold())
+        local = command in _LOCAL
+        if not local:
+            step, fields = self._step(alias, current)
         key = (thread, alias)
         if (thread, turn) in self.seen:
             raise CompanionError("WBP_DIRECT_REPLAY", _DUPLICATE)
         if len(self.seen) >= 10000:
             raise ValueError
         self.seen.add((thread, turn))
-        task, dialogue = self._context(key, inputs, current)
-        result = request({"op": "ask", "recipient": alias, "task": task}, direct_dialogue=dialogue)
+        if local:
+            return self._local_info(alias, command)
+        task, dialogue = (step, ()) if fields else self._context(key, inputs, current)
+        result = request({"op": "ask", "recipient": alias, "task": task, **fields},
+                         direct_dialogue=dialogue, direct_step=bool(fields))
         if result["status"] != "ok":
             raise CompanionError(result["machine_error_code"], result["human_message"])
         receipt = result["value"]
@@ -247,6 +353,9 @@ class DirectTurns:
                 or receipt["provider"] != actor["provider"] or not receipt["receipt"]):
             raise ValueError
         answer = receipt["reply"]
+        if fields:
+            self.history.pop(key, None)
+            return answer
         self.history[key] = (self.history.pop(key, []) + [_digest(current, answer)])[-6:]
         if len(self.history) > 64:
             self.history.popitem(last=False)

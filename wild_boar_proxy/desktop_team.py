@@ -215,7 +215,8 @@ class DesktopTeam:
         except CompanionError as error:
             return _blocked(error.code, str(error))
 
-    def _request_locked(self, data: dict, *, direct_dialogue: tuple[str, ...] = ()) -> dict:
+    def _request_locked(self, data: dict, *, direct_dialogue: tuple[str, ...] = (),
+                        direct_step: bool = False) -> dict:
         try:
             self.verify()
             if data == {"op": "catalogue"}:
@@ -242,7 +243,9 @@ class DesktopTeam:
             if not isinstance(data, dict) or data.get("op") != "ask":
                 return _blocked("WBP_DESKTOP_INPUT", "Неверные поля задания.")
             if data.get("role") == "custom":
-                if (self.mode != "chatgpt_plus_api"
+                # Only the private Responses parser may opt in for a direct turn.
+                # This flag cannot be supplied in an MCP or provider packet.
+                if (not (self.mode == "chatgpt_plus_api" or (self.direct and direct_step))
                         or set(data) != {"op", "recipient", "task", "role", "instruction"}):
                     return _blocked("WBP_DESKTOP_INPUT", "Укажите инструкцию и задание на один шаг.")
             elif (set(data) not in ({"op", "recipient", "task"}, {"op", "recipient", "task", "role"})

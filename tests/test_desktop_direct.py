@@ -245,6 +245,95 @@ class DirectTests(unittest.TestCase):
                                  [{"role": "user", "content": task}])
         self.assertEqual(self.fx.network.call_count, 5)
 
+    def test_salutations_compact_lists_and_non_tasks_never_fall_through_to_picker(self):
+        self.fx.providers.save([slot(alias="Шерлок", nicknames=["Sherlock"]), slot(alias="Сова")], 1)
+        team = self.fx.make("api_only", {"Шерлок": "free", "Сова": "free"})
+        turns = responses.DirectTurns(team)
+        _, selected = turns.entries
+        meta = dict(self.meta, model=selected)
+
+        def send(text):
+            return turns.send(dict(self.body, model=selected, input=[message(text)]), meta, self.sid)
+
+        for text in ("Привет @Шерлок, проверь", "Добрый день, @Кодекс, проверь", "Привет, Кими, посчитай",
+                     "Привет!!! @Шерлок, проверь", "Привет 👋 @Шерлок проверь", "Привет... @Шерлок проверь",
+                     "Шерлок. Посчитай", "Шерлок; посчитай", "Пожалуйста @Шерлок, посчитай",
+                     "Сова, на этот раз выступи критиком!", "На этот раз будь критиком! @Шерлок проверь",
+                     '/custom @Сова ' + json.dumps('Проверь знак " и пробел', ensure_ascii=False),
+                     '/custom @Сова «Проверь «цитату» и подпись»', '/custom @Сова “Проверь “это” и подпись”',
+                     r'/custom @Сова "\u003cenvironment_context>" сравни', r'/custom @Сова "\udfff" сравни',
+                     "Hi @Ghost check", "Шерлок! Проверь", "Sherlock? проверь", "Сова+Шерлок, сверьте",
+                     "Сова&@Шерлок, сверьте", "Сова, Шерлок! проверьте", "Привет Шерлок, проверь",
+                     "Сова, на этот раз выступи критиком", "$wbp /free @Шерлок посчитай",
+                     "$wbp /custom @Шерлок «Кратко» 2 + 2", "/review @Сова", "/plan @Сова @Шерлок проверь",
+                     "/unknown @Шерлок проверь", "$wbp /custom @Сова без кавычек", "Сова, /team",
+                     "$wbp /free @Сова Кими, проверь", "$wbp /test @Сова /free что-то", "Сова, @Шерлок"):
+            with self.subTest(text=text):
+                meta["turn_id"] = str(uuid.uuid4())
+                with self.assertRaises(CompanionError):
+                    send(text)
+        self.assertFalse(turns.history)
+        self.assertFalse(turns.seen)
+        self.fx.network.assert_not_called()
+        self.assertEqual(send("Сова, расскажи про @Шерлок"), "323")
+        self.fx.network.assert_called_once()
+
+    def test_direct_local_controls_are_not_tasks_or_dialogue(self):
+        for command in ("$wbp /roles", "/team", "/model", "$wbp /status", "/help"):
+            self.body["input"] = [message(command)]
+            self.meta["turn_id"] = str(uuid.uuid4())
+            self.headers["x-codex-turn-metadata"] = json.dumps(self.meta)
+            status, text = self.post()
+            self.assertEqual(status, 200)
+            self.assertIn("WBP", text)
+            self.assertIn("DIP", text)
+        self.assertFalse(self.bridge.turns.history)
+        self.assertEqual(self.team.answer_count, 0)
+        self.fx.network.assert_not_called()
+
+    def test_direct_step_is_explicit_scoped_and_never_part_of_later_dialogue(self):
+        team = self.fx.make("api_only", {"DIP": "developer"})
+        turns = responses.DirectTurns(team)
+        history = []
+
+        def send(text):
+            result = turns.send(dict(self.body, input=[*history, message(text)]),
+                                dict(self.meta, turn_id=str(uuid.uuid4())), self.sid)
+            history.extend([message(text), message(result, "assistant")])
+            self.assertEqual(result, "323")
+            self.assertEqual(team.roles, {"DIP": "developer"})
+            return self.fx.network.call_args.kwargs["payload"]["messages"]
+
+        send("Предыдущее сообщение")
+        self.assertEqual(send("$wbp /free @Дип, только число"), [{"role": "user", "content": "только число"}])
+        self.assertEqual(team.deliveries[-1]["role"], "Свободная")
+        for i, (command, title) in enumerate((
+                ("/lead", "Оркестратор"), ("/scan", "Сканер"), ("/think", "Глубокий анализ"),
+                ("/research", "Исследователь"), ("/plan", "Планировщик"), ("/code", "Разработчик"),
+                ("/review", "Ревьюер"), ("/test", "Тестировщик"), ("/plain", "Без роли"))):
+            send(f"{command} @Дип: расчёт {i}")
+            self.assertEqual(team.deliveries[-1]["role"], title)
+        send("Дип, на этот раз выступи критиком. Сверь доводы")
+        self.assertEqual(team.deliveries[-1]["role"], "Ревьюер")
+        send("Дип, на этот раз выступи критиком! Проверь сумму")
+        self.assertEqual(team.deliveries[-1]["role"], "Ревьюер")
+        instruction = 'Оцени "сумму" и знак\nСверь пробел'
+        quoted_step = send(f"$wbp /custom @Дип {json.dumps(instruction, ensure_ascii=False)} сверь")
+        self.assertIn(instruction, quoted_step[0]["content"])
+        self.assertEqual(quoted_step[-1]["content"].count(instruction), 1)
+        self.assertTrue(quoted_step[-1]["content"].endswith("сверь"))
+        for i, quoted in enumerate(('«Один раз»', '"Один раз"', '“Один раз”')):
+            step = send(f"$wbp /custom @Дип {quoted} сумма {i}")
+            self.assertIn("Один раз", step[0]["content"])
+            self.assertNotIn("$wbp", step[0]["content"])
+            self.assertEqual(team.deliveries[-1]["role"], "Своя инструкция")
+        normal = send("Теперь обычная задача")
+        self.assertNotIn(instruction, str(normal))
+        self.assertNotIn("Один раз", str(normal))
+        self.assertNotIn("сумма 2", str(normal))
+        self.assertEqual(team.deliveries[-1]["role"], "Разработчик")
+        self.assertEqual(self.fx.network.call_count, 18)
+
     def test_address_rejection_over_http_is_local_and_the_turn_can_be_corrected(self):
         for text in ("DIPP, проверь", "Кими, проверь", "Дип и Скаут, обсудите", "Дип, @Кими, проверь"):
             self.body["input"] = [message(text)]
@@ -264,6 +353,8 @@ class DirectTests(unittest.TestCase):
         for text in ("2 + 2", "3 плюс 7", "Расскажи про Дипа", "«Дип, привет» — цитата", "DeepSeek API работает?",
                      "Привет, как дела?", "Скажи, сколько три плюс два", "Модель — это что?", "12:30 по Москве",
                      "2,5 + 2", "1, 2, 3", "Hello, how are you?", "Спасибо, продолжай",
+                     "Дип, поможешь?", "Дип, готова?", "Дип, почему?", "Привет, поможешь?", "Почему? Объясни.",
+                     "Дип, на этот раз будь краткой, посчитай 2+2", "На этот раз будь добр, проверь число",
                      "Дип, «Кими, оцени» — цитата", "Дип, скажи, сколько будет 17 + 19?"):
             with self.subTest(text=text):
                 meta = dict(self.meta, turn_id=str(uuid.uuid4()))
