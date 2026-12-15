@@ -285,36 +285,8 @@ jobs:
             sha256sum dist/*.whl dist/*.tar.gz | tee checksums.txt | tee -a "$summary"
             wheel_sha=$(sha256sum "$wheel" | cut -d' ' -f1)
             sdist_sha=$(sha256sum "$sdist" | cut -d' ' -f1)
-            # Artifact content hygiene: no __pycache__/.pyc in the wheel,
-            # no secret-like files in the sdist, required web assets present.
-            WHEEL="$wheel" SDIST="$sdist" python3 - <<'PY' 2>&1 | tee -a "$summary"
-          import os, sys, tarfile, zipfile
-          bad = []
-          with zipfile.ZipFile(os.environ["WHEEL"]) as zf:
-              names = zf.namelist()
-          required = {
-              "wild_boar_proxy/web_design_ui/index.html",
-              "wild_boar_proxy/web_design_ui/assets/boar_mark.png",
-          }
-          missing = required - set(names)
-          if missing:
-              bad.append(f"wheel missing assets: {sorted(missing)}")
-          bad += [n for n in names if "__pycache__" in n or n.endswith(".pyc")]
-          with tarfile.open(os.environ["SDIST"]) as tf:
-              snames = tf.getnames()
-          secretish = [
-              n for n in snames
-              if n.endswith((".pem", ".key")) or "/.env" in n or n.endswith("/.env")
-          ]
-          bad += secretish
-          if bad:
-              print("artifact hygiene FAILED:")
-              for item in bad:
-                  print(f"  {item}")
-              sys.exit(1)
-          print("artifact hygiene OK")
-          PY
-            hygiene_code=$?
+            python3 tools/check_python_artifacts.py dist 2>&1 | tee -a "$summary"
+            hygiene_code=${PIPESTATUS[0]}
             if [ "$hygiene_code" -ne 0 ]; then failed=1; fi
           fi
           cat > package-details.json <<EOF
