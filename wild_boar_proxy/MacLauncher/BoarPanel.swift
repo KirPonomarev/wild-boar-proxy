@@ -581,7 +581,7 @@ final class BoarPanel: Surface {
         sendRoles("open")
     }
     func openWorkspace() {
-        guard valid && waiting.isEmpty && !opened && mode.isEnabled else { return }
+        guard valid && waiting.isEmpty && !opened && mode.isEnabled && mode.isEnabled(forSegment: 2) else { return }
         mode.selectedSegment = 2
         selectLaunchMode()
         guard snapshot.b("apiReady") && !activeRows.isEmpty else { return }
@@ -748,6 +748,10 @@ final class BoarPanel: Surface {
         if name.isEmpty { profile.stringValue = "Профиль не подтверждён" }
         profile.toolTip = profile.stringValue
         let anyCLI = actors.contains { $0.s("transport") == "cli" }
+        let solo = actors.count == 1 && actors[0].b("primary")
+        for i in [0, 2] { mode.setEnabled(!solo, forSegment: i) }
+        if solo { mode.selectedSegment = 1 }
+        mode.toolTip = solo ? "Добавьте участника в настройках, чтобы включить режимы с API." : nil
         mode.setLabel(anyCLI && !result.b("official") ? "Codex + агенты" : "Codex + API", forSegment: 0)
         mode.setLabel(anyCLI ? "Только агенты" : "Только API", forSegment: 2)
         if request == "verify_update" && result.s("desktopState") == "ready" && !changed && ready {

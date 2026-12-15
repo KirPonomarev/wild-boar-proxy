@@ -209,7 +209,7 @@ def _route(slot: dict, index: int) -> dict:
 
 
 def _configuration(slots: list, revision: int, timestamp: str, *, editing: bool = False) -> tuple[dict, list[dict]]:
-    if (not isinstance(slots, list) or not 1 <= len(slots) <= MAX_EXTERNAL_ACTORS or type(revision) is not int
+    if (not isinstance(slots, list) or len(slots) > MAX_EXTERNAL_ACTORS or type(revision) is not int
             or revision < 1 or not isinstance(timestamp, str) or not timestamp):
         raise ValueError("Invalid desktop roster")
     records, bindings = [], []
@@ -245,9 +245,10 @@ def _configuration(slots: list, revision: int, timestamp: str, *, editing: bool 
                          "route_id": record["route_id"]})
     # This overlay owns external bindings only. The profile-bound thread
     # selects the primary model after the account has been verified.
-    raw = default_agent_bindings(primary_model_id="", api_route_id=bindings[0]["route_id"],
+    raw = default_agent_bindings(primary_model_id="", api_route_id=bindings[0]["route_id"] if bindings else "",
                                  additional_api_routes=bindings[1:])
-    raw[1].update(bindings[0])
+    if bindings:
+        raw[1].update(bindings[0])
     document = registry.build_actor_registry_document(raw, route_records=records)
     document["registry_revision"] = revision
     document["updated_at_utc"] = timestamp
@@ -279,7 +280,32 @@ def _initial_route(route: dict) -> dict:
 class DesktopProviders(ApiTransportAdapter):
     """Atomic slot overlay. The original owner registry and routes are left intact."""
 
-    def __init__(self, root: Path, initial_registry: Callable[[], dict]):
+    @classmethod
+    def for_native(cls, root: Path) -> DesktopProviders:
+        """A missing initial roster needs no paid participant or default model."""
+        managed = root / "managed"
+        path = registry.agent_bindings_path_or_default(managed)
+        # A fresh controller can build a read-only native roster. Keep its
+        # timestamps stable between the displayed selection and launch.
+        primary, _ = _configuration([], 1, registry.utc_now())
+
+        def initial() -> dict:
+            nonlocal primary
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                return deepcopy(primary)
+            # Never substitute a fresh team for a malformed or disappearing
+            # registry this controller has already seen.
+            primary = {}
+            if path.is_symlink() or not path.is_file():
+                return {}
+            return registry.desktop_registry(managed)
+
+        return cls(root, initial, allow_primary_only=True)
+
+    def __init__(self, root: Path, initial_registry: Callable[[], dict], *, allow_primary_only: bool = False):
+        self.allow_primary_only = allow_primary_only
         self._turn = local()
         self.metrics = DesktopMetrics(root)
         self.root = root
@@ -461,7 +487,10 @@ class DesktopProviders(ApiTransportAdapter):
         if type(revision) is not int or current != revision:
             raise CompanionError("WBP_CUSTOM_REVISION", "Настройки изменились. Обновите список перед сохранением.")
         data = {"slots": deepcopy(slots), "revision": current + 1, "timestamp": registry.utc_now()}
-        if not isinstance(slots, list) or not all(isinstance(s, dict) for s in slots):
+        # Only the native launcher offers an explicit "disconnect last
+        # participant" action. An empty web form must never clear a roster.
+        if (not isinstance(slots, list) or (not slots and not self.allow_primary_only)
+                or not all(isinstance(s, dict) for s in slots)):
             raise ValueError("Invalid desktop roster")
         flags = [slot.pop("automaticName", False) for slot in data["slots"]]
         if not all(type(v) is bool for v in flags):

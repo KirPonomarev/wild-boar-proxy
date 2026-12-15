@@ -189,6 +189,13 @@ the role or the model. The lookup checks saved names locally at no cost.
 Reopen Custom after editing the roster. In a new thread, try
 **Шерлок, проверь расчёт** or **Кодекс, передай Шерлоку задачу**.
 
+With an approved profile and no external participants, the native launcher
+selects **Только Codex**. No API key is required. Add the first participant
+in **Настройки → Участники** to enable the other modes. To disconnect the
+last participant, clear **Подключить** and choose **Отключить участника**.
+Saved provider keys remain available. Before reverting to a build that
+requires an external participant, restore or add one in the newer build.
+
 1. Open **Wild Boar Proxy** in Applications. Check the dedicated profile
    next to the boar mark and press **Обновить**. If the deployment is
    on a removable drive, macOS may ask for access to that drive. A pending

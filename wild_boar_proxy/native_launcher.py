@@ -11,7 +11,6 @@ import stat
 import subprocess
 from typing import BinaryIO
 
-from .actor_registry import desktop_registry
 from .custom_client import API_ROLES, NativeClient, ROLES, _options
 from .custom_profiles import Profiles
 from .custom_providers import DesktopProviders
@@ -88,10 +87,11 @@ class Launcher:
             and all(a["alias"] in routes and routes[a["alias"]]["provider"] == a["provider"]
                     and routes[a["alias"]]["transport"] == a.get("transport", "api") for a in external)
         )
-        health = build_workflow_health_snapshot(self.client.state, None)
         api_ready = bool(external) and coherent and all(c["ready"] is True for c in connections)
-        api_ready = (api_ready and health.get("status") == "ok" and
-                     health.get("workflow_health", {}).get("live_configuration_ready") is True)
+        if api_ready:
+            health = build_workflow_health_snapshot(self.client.state, None)
+            api_ready = (health.get("status") == "ok" and
+                         health.get("workflow_health", {}).get("live_configuration_ready") is True)
         # A healthy standalone team may include an admitted CLI. The
         # first-party bridge only accepts API participants (DesktopTeam).
         desktop_supported = bool(external) and coherent and all(c["transport"] == "api" for c in connections)
@@ -285,7 +285,7 @@ def run(root: Path, companion, authorization: str, source: BinaryIO, sink: Binar
             or not all(stat.S_ISFIFO(os.fstat(stream.fileno()).st_mode) for stream in (source, sink))):
         return 2
     managed = root / "managed"
-    providers = DesktopProviders(root, lambda: desktop_registry(managed))
+    providers = DesktopProviders.for_native(root)
     state = WorkflowControlState(
         registry_loader=providers.registry, adapter=providers,
         lease_root=managed / "workflow-leases", live_dispatch_authorized=True,

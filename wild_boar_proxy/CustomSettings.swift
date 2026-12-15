@@ -60,7 +60,7 @@ final class Slot: Surface, NSComboBoxDelegate {
         return providers.indices.contains(i) ? providers[i] : [:]
     }
     var isCLI: Bool { transport.indexOfSelectedItem == 1 }
-    var active: Bool { position == 0 || enabled.state == .on }
+    var active: Bool { (!separateNames && position == 0) || enabled.state == .on }
     var endpoint: CatalogEndpoint {
         CatalogEndpoint(provider: selected.s("id"), region: region.titleOfSelectedItem ?? "",
                         workspace: workspace.isHidden ? "" : workspace.stringValue.clean)
@@ -106,6 +106,7 @@ final class Slot: Surface, NSComboBoxDelegate {
     private var separateNames: Bool { shortNames.superview != nil }
     func useNameFields() {
         add(shortNames, shortLabel)
+        enabled.isHidden = false
         shortNames.identify("slot\(position)-nicknames")
         shortNames.setAccessibilityLabel("Другие имена участника через запятую")
         aliasLabel.stringValue = "Имя в чате"
@@ -166,7 +167,7 @@ final class Slot: Surface, NSComboBoxDelegate {
             if !specs.isEmpty {
                 provider.selectItem(at: specs.firstIndex { $0.s("id") == slot.s("provider") } ?? min(position, specs.count - 1))
             }
-            enabled.state = position > 0 && slot.isEmpty ? .off : .on
+            enabled.state = (separateNames || position > 0) && slot.isEmpty ? .off : .on
             alias.stringValue = ""
             shortNames.stringValue = ""
             pickProvider()

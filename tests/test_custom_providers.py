@@ -26,6 +26,90 @@ def command(provider, alias):
 
 
 class ProviderTests(TestCase):
+    def test_primary_only_native_launcher_needs_no_external_health_or_credential(self):
+        from wild_boar_proxy import desktop_team, native_launcher
+
+        roster = providers.DesktopProviders.for_native(self.root)
+        base = WorkflowCompanion(self.root / "dedicated", "Fixture", "1" * 64, {})
+        base.custom = True
+        self.enterContext(mock.patch.object(base, "_verify_profile"))
+        health = self.enterContext(mock.patch.object(native_launcher, "build_workflow_health_snapshot"))
+        state = control.WorkflowControlState(adapter=roster, registry_loader=roster.registry,
+                                              live_dispatch_authorized=True, lease_root=self.root / "managed/lease")
+        client = native_launcher.NativeClient(base, state)
+        desktop = mock.Mock(opened=False)
+        desktop.status.return_value = {"desktopState": "ready"}
+        desktop.launch.return_value = {"status": "ok", "window": 2, "machine_error_code": "OK"}
+        panel = native_launcher.Launcher(client, desktop)
+        status = panel.handle({"action": "status"})
+        self.assertEqual(status["status"], "ok")
+        self.assertTrue(status["primaryReady"])
+        self.assertFalse(status["apiReady"])
+        request = dict(action="open", mode="chatgpt_only", roles={"Codex": "orchestrator"},
+                       revision=status["revision"])
+        for mode in ("api_only", "chatgpt_plus_api"):
+            self.assertEqual(panel.handle(dict(request, mode=mode))["machine_error_code"], "WBP_CHAT_MODE_UNAVAILABLE")
+        desktop.launch.assert_not_called()
+        self.assertEqual(panel.handle(request)["status"], "ok")
+        desktop.launch.assert_called_once_with("chatgpt_only", request["roles"], request["revision"])
+        team = desktop_team.DesktopTeam(client, "chatgpt_only", request["roles"], request["revision"])
+        self.assertEqual([a["name"] for a in team.request({"op": "team"})["value"]["participants"]], ["Codex"])
+        self.assertNotIn("ask", {t["name"] for t in team.catalogue()})
+        self.assertEqual(team.request({"op": "ask", "recipient": "DIP", "task": "test"})["status"], "blocked")
+        health.assert_not_called()
+        self.network.assert_not_called()
+        self.keychain.assert_not_called()
+
+    def test_native_first_team_is_codex_only_until_an_api_agent_is_added(self):
+        roster = providers.DesktopProviders.for_native(self.root)
+        doc, records, slots = roster.snapshot()
+        self.assertEqual([a["alias"] for a in control.chat_actors(doc)], ["Codex"])
+        self.assertEqual((records, slots, roster.public_connections()), ([], [], []))
+        self.assertEqual(roster.snapshot()[0], doc)
+        self.assertFalse(self.store.exists())
+        self.assertFalse(roster.path.exists())
+        settings = roster.catalogue()
+        self.assertFalse(settings["slots"])
+        self.assertFalse(any(row["key"] for row in settings["providers"]))
+        self.allow("deepseek")
+        roster.save([slot()], settings["revision"])
+        self.assertEqual([row["alias"] for row in roster.connections()], ["DIP"])
+        with self.assertRaises(CompanionError):
+            roster.save([], settings["revision"])
+        previous = self.store.stat()
+        roster.save([], settings["revision"] + 1)
+        fresh = providers.DesktopProviders.for_native(self.root)
+        self.assertEqual(fresh.connections(), [])
+        self.assertEqual([a["alias"] for a in control.chat_actors(fresh.registry())], ["Codex"])
+        self.assertEqual(fresh.catalogue()["revision"], settings["revision"] + 2)
+        self.assertEqual(self.store.stat(), previous)
+        self.network.assert_not_called()
+        self.keychain.assert_not_called()
+
+    def test_invalid_installed_roster_never_becomes_a_first_team(self):
+        roster = providers.DesktopProviders.for_native(self.root)
+        path = providers.registry.agent_bindings_path_or_default(self.root / "managed")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("invalid")
+        self.assertFalse(control.chat_actors(roster.registry()))
+        path.unlink()
+        path.symlink_to("missing-file")
+        self.assertFalse(control.chat_actors(roster.registry()))
+        path.unlink()
+        self.assertFalse(control.chat_actors(roster.registry()))
+        self.assertFalse(roster.path.exists())
+        self.network.assert_not_called()
+
+    def test_removing_the_last_agent_keeps_the_native_model_unpinned(self):
+        self.allow("deepseek")
+        roster = providers.DesktopProviders.for_native(self.root)
+        roster.save([slot()], roster.registry()["registry_revision"])
+        roster.save([], roster.registry()["registry_revision"])
+        doc, records, slots = roster.snapshot()
+        self.assertEqual((records, slots), ([], []))
+        self.assertEqual(doc["agent_bindings"][0]["model_id"], "")
+        self.network.assert_not_called()
+
     def test_auto_name_is_only_a_presentation_flag_and_legacy_slots_do_not_change(self):
         self.allow("deepseek")
         self.allow("kimi")

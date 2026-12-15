@@ -442,7 +442,24 @@ struct StartChecks {
         click(view.start)
         let defaultStart = expect("open")
         view.receive(["status": "ok", "opened": true])
+        var solo = config
+        solo["actors"] = Array(config.rows("actors").prefix(1))
+        solo["revision"] = "primary-only"
+        solo["apiReady"] = false
+        solo["desktopTeamSupported"] = false
+        solo["official"] = true
+        solo["desktopState"] = "ready"
+        refresh(solo)
+        require(view.rows.count == 1 && view.start.isEnabled && view.selectedMode == "chatgpt_only")
+        require(!view.mode.isEnabled(forSegment: 0) && !view.mode.isEnabled(forSegment: 2))
+        view.openWorkspace()
+        require(packets.isEmpty && view.selectedMode == "chatgpt_only")
+        click(view.start)
+        let single = expect("open")
+        require(single.s("mode") == "chatgpt_only" && single.p("roles").count == 1)
+        view.receive(["status":"ok","opened":true])
         refresh(config)
+        require(view.mode.isEnabled(forSegment: 0) && view.mode.isEnabled(forSegment: 2))
         var launches = [Packet]()
         for (index, count) in [(0, 4), (1, 1), (2, 3)] {
             select(index)

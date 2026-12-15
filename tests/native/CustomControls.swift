@@ -911,6 +911,20 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         panel.lookup.stringValue = "@ШЕРЛОКУ"
         panel.checkName()
         check(panel.match.stringValue.contains("Шерлок") && ControlFixture.packets.isEmpty)
+        click(panel.actions[1])
+        click(v.slots[0].enabled)
+        check(v.apply.title.contains("Отключить") && !v.slots[0].alias.isEnabled)
+        click(v.apply)
+        check(expect("saveSlots").rows("slots").isEmpty)
+        var solo = edited
+        solo["slots"] = [Packet]()
+        solo["addresses"] = [["alias":"Codex","names":["codex"]]]
+        finish(solo)
+        check(panel.names[1].isHidden && !panel.add.isHidden)
+        click(panel.add)
+        check(panel.editing == 0 && v.slots[0].active && v.slots[0].alias.isEnabled)
+        click(panel.cancel)
+        check(!v.slots[0].active && panel.names[1].isHidden)
         ControlFixture.accept = true
         click(v.restore)
         expect("resetSlots")

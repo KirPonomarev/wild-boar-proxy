@@ -251,7 +251,7 @@ final class GraphiteSegments: NSSegmentedControl {
                 : NSFont.systemFont(ofSize: width < 110 ? 12 : 13, weight: active ? .medium : .regular)
             Graphite.word(
                 label(forSegment: i) ?? "", in: rect, font: f,
-                ink: !isEnabled ? Graphite.small : (active ? Graphite.bright : Graphite.text), align: .center)
+                ink: !isEnabled || !isEnabled(forSegment: i) ? Graphite.small : (active ? Graphite.bright : Graphite.text), align: .center)
         }
     }
 }
