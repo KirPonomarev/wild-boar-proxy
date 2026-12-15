@@ -62,7 +62,8 @@ All operator commands must support `--json`.
 - `companion uninstall --json`
 - `package experimental build --output-dir <path> --json`
 - `package experimental verify --manifest <path> --json`
-- `package launchable build --output-dir <path> [--workflow-release] [--runtime-executable <path> | --bundled-python-archive <path>] --json`
+- `package launchable build --output-dir <path> [--workflow-release] [--runtime-executable <path>] --json`
+- `package launchable build --output-dir <path> --workflow-release --bundled-python-archive <path> --json`
 - `package launchable verify --manifest <path> --json`
 
 ## Auxiliary working-tool surfaces
@@ -853,8 +854,10 @@ artifact existence + checksum verification from the manifest.
 
 ## Additional launchable package owner surface
 
-`package launchable build --output-dir <path> [--workflow-release] [--runtime-executable <path> | --bundled-python-archive <path>] --json`
-is the owner surface for local launchable desktop package materialization.
+Use `package launchable build --output-dir <path> [--workflow-release] [--runtime-executable <path>] --json`
+to select an external runtime. To embed the pinned runtime on Apple Silicon,
+use `package launchable build --output-dir <path> --workflow-release --bundled-python-archive <path> --json`.
+The archive requires a macOS workflow build and excludes `--runtime-executable`.
 
 It must emit:
 
