@@ -543,6 +543,19 @@ class NativeMacTests(unittest.TestCase):
                 "read -r line && printf '%s\\n' '{\"status\":\"blocked\"}'\n"
             )
             peer.chmod(0o700)
+            for name, packet in (
+                ("setup", {"status": "blocked", "machine_error_code": "WBP_SETUP_PROFILE_REQUIRED",
+                           "human_message": "Нужен профиль."}),
+                ("partial", {"status": "ok", "machine_error_code": "WBP_SETUP_PROFILE_REQUIRED",
+                             "human_message": "invalid"}),
+            ):
+                sample = Path(str(peer) + "." + name)
+                sample.write_text("#!/bin/sh\nread -r line\nprintf '%s\\n' '{\"boot\":\"settings\"}' '"
+                                  + json.dumps(packet, ensure_ascii=False) + "'\nexit 2\n")
+                sample.chmod(0o700)
+            runtime = Path(str(peer) + ".missing")
+            runtime.write_text("#!/bin/sh\nread -r line\nexit 127\n")
+            runtime.chmod(0o700)
             late = Path(folder) / "late"
             # Closing the input pipe does not interrupt a file open. The
             # first process must be retired before another status can retry.

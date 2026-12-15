@@ -127,6 +127,11 @@ struct StartChecks {
         }
         let incomplete = check(ControllerPipe(URL(fileURLWithPath: closed), checkMilliseconds: 350))
         require(incomplete.s("status") == "blocked" && !incomplete.b("offerFolder"))
+        for (sample, code) in [(".setup","WBP_SETUP_PROFILE_REQUIRED"), (".partial","WBP_LAUNCHER_OFFLINE"),
+                               (".missing","WBP_SETUP_RUNTIME")] {
+            let item = check(ControllerPipe(URL(fileURLWithPath: executable + sample)))
+            require(item.s("status") == "blocked" && item.s("machine_error_code") == code)
+        }
         let running = ControllerPipe(URL(fileURLWithPath: active), checkMilliseconds: 350)
         require(check(running).b("opened"))
         let timeout = check(running)
@@ -409,6 +414,14 @@ struct StartChecks {
         let unavailable = ["status": "blocked", "machine_error_code": "WBP_LAUNCHER_OFFLINE",
                            "human_message": "Контроллер недоступен."]
         require(!view.start.isEnabled)
+        refresh(["status":"blocked","machine_error_code":"WBP_SETUP_PROFILE_REQUIRED",
+                 "human_message":"Для этой установки нужен отдельный профиль."])
+        require(view.start.isEnabled && view.start.title == "Проверить ещё раз")
+        require(!view.ready && view.rows.isEmpty && !view.preferences.isEnabled && view.storage.isHidden)
+        click(view.start)
+        require(expect("status").count == 1 && packets.isEmpty)
+        view.receive(unavailable)
+        require(!view.start.isEnabled && view.start.title != "Проверить ещё раз")
         refresh(unavailable)
         require(!view.start.isEnabled && view.info.stringValue == unavailable["human_message"])
         view.layoutSubtreeIfNeeded()

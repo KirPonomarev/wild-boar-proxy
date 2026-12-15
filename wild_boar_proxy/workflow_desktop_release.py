@@ -10,14 +10,58 @@ import os
 from pathlib import Path
 import pwd
 import stat
+import subprocess
 import sys
 import tempfile
 from typing import BinaryIO, Callable
 
-from .workflow_companion import load_workflow_companion
+from .workflow_companion import CompanionError, load_workflow_companion
 
 DEPLOYMENT_CONFIG = Path("Library/Application Support/Wild Boar Proxy/desktop.json")
 _DEPLOYMENT_FIELDS = {"data_root", "port", "owner_authorization_phrase"}
+
+
+def _pipes(source: BinaryIO, sink: BinaryIO) -> bool:
+    try:
+        return all(stat.S_ISFIFO(os.fstat(f.fileno()).st_mode) for f in (source, sink))
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _new_install() -> tuple[str, str]:
+    """Only inspect the installed binary. No user profile or sign-in is opened."""
+    from . import desktop_profile
+
+    try:
+        desktop_profile.APP.lstat()
+    except FileNotFoundError:
+        return "CLIENT_MISSING", "Установите ChatGPT с Codex в «Приложения» и обновите статус."
+    try:
+        _, version, _ = desktop_profile.signature()
+        desktop_profile._parts(version)
+        return "PROFILE_REQUIRED", f"Codex {version} найден. Для запуска нужен отдельный профиль WBP."
+    except (OSError, ValueError, TypeError, KeyError, CompanionError, subprocess.SubprocessError):
+        pass
+    return "CLIENT_UNVERIFIED", "Не удалось проверить установленный Codex. Проверьте версию и подпись приложения."
+
+
+def _setup_failure(enabled: bool, code: str, message: str) -> int:
+    """One read-only reply, before a controller exists. Never echo file paths."""
+    if not enabled:
+        return 2
+    source, sink = sys.stdin.buffer, sys.stdout.buffer
+    if not _pipes(source, sink):
+        return 2
+    try:
+        line = source.readline(1025)
+        if len(line) > 1024 or not line.endswith(b"\n") or json.loads(line) != {"action": "status"}:
+            return 2
+        packet = {"status": "blocked", "machine_error_code": "WBP_SETUP_" + code, "human_message": message}
+        sink.write(json.dumps(packet, ensure_ascii=False).encode() + b"\n")
+        sink.flush()
+    except (ValueError, RecursionError, OSError):
+        pass
+    return 2
 
 
 def boot_progress(enabled: bool, source: BinaryIO, sink: BinaryIO, stage: str) -> None:
@@ -26,10 +70,7 @@ def boot_progress(enabled: bool, source: BinaryIO, sink: BinaryIO, stage: str) -
         return
     if stage not in ("settings", "storage", "profile", "controller", "checking"):
         raise ValueError("Invalid launch stage")
-    try:
-        if not all(stat.S_ISFIFO(os.fstat(f.fileno()).st_mode) for f in (source, sink)):
-            return
-    except (AttributeError, OSError, ValueError):
+    if not _pipes(source, sink):
         return
     sink.write(json.dumps({"boot": stage}).encode("ascii") + b"\n")
     sink.flush()
@@ -122,7 +163,25 @@ def main(argv: list[str]) -> int:
 
     try:
         report("settings")
-        root, port, authorization = load_deployment(config, progress=report)
+        if native:
+            try:
+                config.lstat()
+            except FileNotFoundError:
+                if config.parent.is_symlink():
+                    return _setup_failure(events, "CONFIG_INVALID", "Проверьте папку настроек WBP.")
+                return _setup_failure(events, *_new_install())
+        try:
+            root, port, authorization = load_deployment(config, progress=report)
+        except PermissionError:
+            raise
+        except FileNotFoundError:
+            if not native:
+                raise
+            return _setup_failure(events, "STORAGE_MISSING", "Папка WBP недоступна. Подключите диск и обновите статус.")
+        except (ValueError, OSError):
+            if not native:
+                raise
+            return _setup_failure(events, "CONFIG_INVALID", "Проверьте файлы настройки и права доступа WBP.")
         report("profile")
         try:
             companion = load_workflow_companion(root)
@@ -133,8 +192,12 @@ def main(argv: list[str]) -> int:
                 raise
             companion = None
         except (OSError, ValueError):
+            if native:
+                return _setup_failure(events, "BINDING_INVALID", "Привязка профиля WBP повреждена. Запуск остановлен.")
             print("Workflow companion binding is unavailable. The API workflow panel remains available.", file=sys.stderr)
             companion = None
+        if native and companion is None:
+            return _setup_failure(events, "BINDING_MISSING", "Отдельный профиль WBP ещё не привязан. Запуск остановлен.")
         report("controller")
         configure_process(root)
         from .desktop_web_shell import FULL_ACTION_PHASE, run_desktop_web_shell
@@ -161,6 +224,6 @@ def main(argv: list[str]) -> int:
             return 4
         print("Desktop storage unavailable.", file=sys.stderr)
         return 2
-    except (OSError, ValueError) as exc:
-        print(f"Workflow desktop could not start: {exc}", file=sys.stderr)
+    except (OSError, ValueError):
+        print("Workflow desktop could not start. Check the local deployment.", file=sys.stderr)
         return 2

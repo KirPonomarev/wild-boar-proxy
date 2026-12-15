@@ -188,6 +188,7 @@ final class BoarPanel: Surface {
     private(set) var waiting = ""
     private(set) var opened = false
     private var valid = false
+    private var setupCode = ""
     private var note = ""
     private var noteError = false
     private var checkedAt = ""
@@ -354,7 +355,7 @@ final class BoarPanel: Surface {
         storage.isHidden = !offerFolder || valid || opened
         storage.isEnabled = idle && !storage.isHidden
         preferences.isEnabled = canEdit || (idle && valid && !snapshot.b("official"))
-        start.isEnabled = idle && (verifyingUpdate || ((opened || ready) && officialState != "blocked"
+        start.isEnabled = idle && (!setupCode.isEmpty || verifyingUpdate || ((opened || ready) && officialState != "blocked"
             && (valid || snapshot.s("helperMode") == "settings")))
         profileButton.isEnabled = preferences.isEnabled
         profileButton.title = valid || (preview && !snapshot.s("profile").isEmpty) ? profile.stringValue :
@@ -374,6 +375,10 @@ final class BoarPanel: Surface {
         start.emphasize(verifyingUpdate ? verificationTitle : (opened ? "Перейти в " : "Открыть ") + destination)
         start.toolTip = verifyingUpdate ? "\(verificationTitle) без открытия окна (⌘O)" :
             (opened ? "Вернуться в своё окно (⌘O)" : "Открыть отдельное окно (⌘O)")
+        if !setupCode.isEmpty {
+            start.emphasize("Проверить ещё раз")
+            start.toolTip = "Повторить проверку установки без запуска Codex"
+        }
         cost.stringValue = selectedMode != "chatgpt_only" && visible.contains { $0.actor.s("transport") == "api" }
             ? "Запросы к API платные" : ""
         recheck.isEnabled = idle && (!opened || nextMode || rolesChanged)
@@ -555,6 +560,36 @@ final class BoarPanel: Surface {
     }
     func details() {
         let sheet = NSAlert()
+        if !setupCode.isEmpty {
+            sheet.messageText = "Проверка установки WBP"
+            let help: String
+            switch setupCode {
+            case "WBP_SETUP_CLIENT_MISSING", "WBP_SETUP_CLIENT_UNVERIFIED":
+                help = "Официальное приложение должно находиться в папке «Приложения». После установки повторите проверку."
+            case "WBP_SETUP_RUNTIME":
+                help = "Этой локальной сборке нужен Python, выбранный при сборке WBP."
+            case "WBP_SETUP_STORAGE_MISSING":
+                help = "Убедитесь, что диск с данными WBP подключён и разблокирован. Вторая папка создана не будет."
+            case "WBP_SETUP_BINDING_INVALID", "WBP_SETUP_CONFIG_INVALID":
+                help = "Проверьте исходную установку. Существующие файлы WBP сохранены."
+            default:
+                help = "Для этой сборки требуется предварительная настройка отдельного профиля. Основной вход ChatGPT не используется."
+            }
+            sheet.informativeText = [ProcessInfo.processInfo.operatingSystemVersionString, note, help]
+                .joined(separator: "\n\n")
+            sheet.addButton(withTitle: "Готово")
+            if setupCode == "WBP_SETUP_CLIENT_MISSING" {
+                sheet.addButton(withTitle: "Сайт загрузки OpenAI")
+            }
+            if let window {
+                sheet.beginSheetModal(for: window) { answer in
+                    if answer == .alertSecondButtonReturn, let url = URL(string: "https://chatgpt.com/download/") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
+            return
+        }
         sheet.messageText = "Проверка запуска WBP"
         let name = valid ? profile.stringValue : "Не подтверждён"
         let api = !valid ? "Не проверено" : snapshot.b("apiReady") ? "Настроено" : "Проверьте подключения"
@@ -571,6 +606,7 @@ final class BoarPanel: Surface {
     }
     func launch() {
         guard start.isEnabled else { return }
+        if !setupCode.isEmpty { check(); return }
         if opened { send(["action": "focus"]); return }
         if verifyingUpdate {
             send(["action": "verify_update", "version": snapshot.s("desktopVersion"),
@@ -605,6 +641,7 @@ final class BoarPanel: Surface {
         send(["action": action, "mode": selectedMode, "roles": values, "revision": snapshot.s("revision")])
     }
     private func reset(keepHistory: Bool = false, loadingGraph: Bool = false) {
+        setupCode = ""
         window?.makeFirstResponder(nil)
         for row in rows {
             row.instruction.stringValue = ""
@@ -631,6 +668,14 @@ final class BoarPanel: Surface {
         }
         guard result.s("status") == "ok" else {
             let code = result.s("machine_error_code")
+            if request == "status", code.hasPrefix("WBP_SETUP_"), !opened {
+                reset()
+                setupCode = code
+                offerFolder = false
+                profile.stringValue = "Отдельный профиль не подтверждён"
+                show(result.s("human_message"), error: true)
+                return
+            }
             offerFolder = request == "status" && !opened && code == "WBP_LAUNCHER_OFFLINE" && result.b("offerFolder")
             if request == "status", code == "WBP_LAUNCHER_PROFILE", result.p("preview").b("official") {
                 var publicTeam = result.p("preview")

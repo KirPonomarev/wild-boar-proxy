@@ -133,6 +133,10 @@ final class ControllerPipe {
                                     "offerFolder": first && stage > 0 && stages[stage - 1] == "profile",
                                     "human_message": "У WBP нет доступа к папке профиля. Проверьте доступ к диску в macOS."]
                         }
+                        if first && stage == 0 && [126, 127].contains(child.terminationStatus) {
+                            return ["status": "blocked", "machine_error_code": "WBP_SETUP_RUNTIME",
+                                    "human_message": "Среда Python этой сборки недоступна на Mac. Проверьте установку WBP."]
+                        }
                     }
                     return failure
                 }
@@ -149,6 +153,15 @@ final class ControllerPipe {
                         stage += 1
                         DispatchQueue.main.async { progress(label) }
                         continue
+                    }
+                    // A first-run check can end before a controller exists.
+                    // No success, window reference or authority may cross a partial handshake.
+                    if first, stage > 0, stage < stages.count, reply.isEmpty,
+                       packet.count == 3, packet.s("status") == "blocked",
+                       packet.s("machine_error_code").hasPrefix("WBP_SETUP_"),
+                       !packet.s("human_message").isEmpty {
+                        disown()
+                        return packet
                     }
                     guard reply.isEmpty, stage == 0 || stage == stages.count else { return interrupted() }
                     return packet
