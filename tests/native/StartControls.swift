@@ -398,6 +398,7 @@ struct StartChecks {
             view.receive(helper)
             require(view.start.attributedTitle.string == "Перейти в настройки", "wrong destination in API mode")
             require(view.indicatorName(active: true).isEmpty && !view.verifyingUpdate)
+            require(view.preferences.isEnabled && view.profileButton.isEnabled && view.mode.isEnabled)
             click(view.start)
             _ = expect("focus")
             view.receive(helper)
@@ -454,7 +455,13 @@ struct StartChecks {
         require(direct.s("mode") == "api_only" && (direct["roles"] as! Packet)["Codex"] == nil)
         require(direct.p("roles").s("DIP") == "free")
         view.receive(["status": "ok", "opened": true, "desktopState": "running",
-                      "directModel": "deepseek-flash", "answers": 1])
+                      "directModel": "deepseek-flash", "answers": 1,
+                      "liveMode": "api_only", "liveRoles": direct.p("roles")])
+        require(view.live && view.mode.isEnabled && view.preferences.isEnabled)
+        choose(directDIP.roleMenu, directDIP.ids.firstIndex(of: "reviewer")!)
+        require(!view.recheck.isHidden)
+        choose(directDIP.roleMenu, directDIP.ids.firstIndex(of: "free")!)
+        require(view.recheck.isHidden && packets.isEmpty)
         require(view.start.attributedTitle.string == "Перейти в Codex Custom")
         require(view.info.stringValue.contains("deepseek-flash") && view.info.stringValue.contains("Ответов API"))
         require(!view.indicatorName(active: true).isEmpty)
@@ -533,8 +540,54 @@ struct StartChecks {
         require(expect("open").p("roles").p("DIP").s("custom") == "Активная роль при запуске")
         upgrade["desktopState"] = "running"
         upgrade["opened"] = true
+        upgrade["liveMode"] = view.selectedMode
+        var liveRoles = Packet()
+        for row in view.activeRows { liveRoles[row.alias] = row.custom ? "custom" : row.choice }
+        upgrade["liveRoles"] = liveRoles
         view.receive(upgrade)
-        require(!view.preferences.isEnabled && !view.mode.isEnabled && view.info.stringValue.contains("ожидают"))
+        layout()
+        require(view.live && view.preferences.isEnabled && view.mode.isEnabled && view.info.stringValue.contains("ожидают"))
+        require(view.recheck.isHidden && view.profileButton.isEnabled && !view.refreshOnActivation)
+        for row in view.activeRows { hit(row.roleMenu) }
+        for index in [1,2] {
+            select(index)
+            require(view.live && !view.recheck.isHidden && view.recheck.title == "Вернуть")
+            require(view.info.stringValue.contains("следующего запуска") && packets.isEmpty)
+            click(view.recheck)
+            require(view.mode.selectedSegment == 0 && view.recheck.isHidden && packets.isEmpty)
+        }
+        click(view.profileButton)
+        require(expect("settings").s("pane") == "profiles")
+        let viewer: Packet = ["status": "ok", "opened": true, "inspectSettings": true, "helperMode": "settings"]
+        view.receive(viewer)
+        require(view.live && view.start.attributedTitle.string == "Перейти в Codex Custom")
+        click(view.preferences)
+        _ = expect("settings")
+        view.receive(viewer)
+        var viewing = upgrade
+        viewing["inspectSettings"] = true
+        viewing["helperMode"] = "settings"
+        refresh(viewing)
+        require(view.live && !view.indicatorName(active: true).isEmpty)
+        choose(dip.roleMenu, dip.ids.firstIndex(of: "tester")!)
+        let primary = view.rows[0]
+        choose(primary.roleMenu, primary.ids.firstIndex(of: "reviewer")!)
+        require(!view.recheck.isHidden && view.recheck.title == "Применить")
+        click(view.recheck)
+        let apply = expect("apply_roles")
+        require(apply.s("revision") == upgrade.s("revision") && apply.s("mode") == "chatgpt_plus_api")
+        require(apply.p("roles").s("DIP") == "tester" && apply.p("roles").s(primary.alias) == "reviewer")
+        view.receive(["status":"blocked", "machine_error_code":"WBP_DESKTOP_BUSY", "human_message":"Занято"])
+        layout()
+        require(view.live && view.info.stringValue == "Занято" && view.recheck.isEnabled)
+        click(view.recheck)
+        _ = expect("apply_roles")
+        upgrade["liveRoles"] = apply.p("roles")
+        view.receive(upgrade)
+        layout()
+        require(view.live && view.recheck.isHidden && view.info.stringValue.contains("применены"))
+        refresh(upgrade)
+        require(view.live && !view.snapshot.b("inspectSettings") && view.recheck.isHidden)
         require(view.indicatorName(active: false).isEmpty)
         require(view.indicatorName(active: true) == "WBP · " + view.profile.stringValue)
         require(view.start.attributedTitle.string == "Перейти в Codex Custom")
@@ -550,6 +603,7 @@ struct StartChecks {
         upgrade["desktopMessage"] = "Сменился процесс."
         refresh(upgrade)
         require(!view.start.isEnabled && view.info.stringValue == "Сменился процесс.")
+        require(!view.preferences.isEnabled && !view.profileButton.isEnabled && !view.mode.isEnabled)
         require(view.indicatorName(active: true).isEmpty)
         upgrade["desktopState"] = "unknown"
         upgrade["opened"] = false

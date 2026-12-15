@@ -56,6 +56,39 @@ class NativeStartTests(unittest.TestCase):
         self.assertEqual((self.client.settings_pane, self.client.graph_options), ("profiles", 7))
         self.client.launch.assert_called_once_with("settings", {})
 
+    def test_active_desktop_keeps_verified_target_during_preferences_and_role_changes(self):
+        desktop = Mock(opened=True)
+        launcher = panel.Launcher(self.client, desktop)
+        active = dict(desktopState="running", desktopVersion="26.1.40", toolsConnected=True, answers=1,
+                      liveMode=self.request["mode"], liveRoles=self.request["roles"])
+        desktop.status.return_value = active
+        change = dict(self.request, action="apply_roles", roles={"Codex": "reviewer", "DIP": "free"})
+        self.assertEqual(launcher.handle(change)["machine_error_code"], "WBP_CUSTOM_LAUNCH_CHANGED")
+        desktop.change_roles.assert_not_called()
+        self.assertEqual(launcher.handle({"action": "status"})["liveRoles"], self.request["roles"])
+        child = Mock(pid=42)
+        child.poll.return_value = None
+        self.client.process = child
+        self.client.workspace = SimpleNamespace(mode="settings", inspect_only=True)
+        viewer = launcher.handle({"action": "settings", "pane": "profiles"})
+        self.client.launch.assert_called_once_with("settings", {}, inspect_only=True)
+        self.assertEqual((viewer["helperPid"], viewer["inspectSettings"]), (42, True))
+        current = launcher.handle({"action": "status"})
+        self.assertTrue(current["inspectSettings"] and current["opened"])
+        self.assertEqual(current["desktopState"], "running")
+        desktop.focus.return_value = dict(active, status="ok", window=88)
+        focused = launcher.handle({"action": "focus"})
+        self.assertEqual(focused["desktopPid"], 88)
+        self.assertEqual(focused["liveMode"], self.request["mode"])
+        self.client.focus.assert_not_called()
+        desktop.change_roles.return_value = dict(active, status="ok", opened=True, liveRoles=change["roles"])
+        self.assertEqual(launcher.handle(change)["liveRoles"], change["roles"])
+        self.assertEqual(launcher.handle(dict(change, extra=True))["machine_error_code"], "WBP_LAUNCHER_REQUEST")
+        self.assertEqual(launcher.handle(dict(change, revision="stale"))["machine_error_code"],
+                         "WBP_CUSTOM_LAUNCH_CHANGED")
+        desktop.change_roles.assert_called_once_with(change["mode"], change["roles"], self.revision)
+        desktop.launch.assert_not_called()
+
     def test_idle_status_and_all_roles(self):
         self.assertEqual(self.panel.handle(self.request)["status"], "blocked")
         result = self.panel.handle({"action": "status"})

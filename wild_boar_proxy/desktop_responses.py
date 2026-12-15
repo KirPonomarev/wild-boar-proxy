@@ -140,6 +140,12 @@ class DirectTurns:
         return f"Предыдущие реплики с этим участником:\n{history}\nТекущее задание:\n{current}", ()
 
     def send(self, body, meta, thread):
+        # The active role determines how verified history is represented.
+        # Hold the same reservation through context selection and dispatch.
+        with self.team.reserve() as request:
+            return self._send(body, meta, thread, request)
+
+    def _send(self, body, meta, thread, request):
         model, inputs = body["model"], body["input"]
         turn = _id(meta["turn_id"])
         if (_id(thread) != meta["thread_id"] or meta.get("request_kind") != "turn"
@@ -158,8 +164,7 @@ class DirectTurns:
             raise ValueError
         self.seen.add((thread, turn))
         task, dialogue = self._context(key, inputs, current)
-        result = self.team.request({"op": "ask", "recipient": alias, "task": task},
-                                   direct_dialogue=dialogue)
+        result = request({"op": "ask", "recipient": alias, "task": task}, direct_dialogue=dialogue)
         if result["status"] != "ok":
             raise CompanionError(result["machine_error_code"], result["human_message"])
         receipt = result["value"]

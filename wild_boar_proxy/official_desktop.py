@@ -103,6 +103,7 @@ class OfficialDesktop:
         profile.vendor_settings(self.client.companion)
         deliveries = self.bridge.team.deliveries if direct else []
         return {"desktopState": "running", "desktopVersion": self.active.version,
+                "liveMode": self.bridge.team.mode, "liveRoles": self.bridge.team.role_ids.copy(),
                 "toolsConnected": self.bridge.connected.is_set(),
                 "answers": self.bridge.team.answer_count,
                 **({"directModel": deliveries[-1]["model"] if deliveries else self.overlay.default} if direct else {})}
@@ -160,6 +161,39 @@ class OfficialDesktop:
                 if self.bridge is not None:
                     self.bridge.team.stopped.set()
                 return _blocked("WBP_DESKTOP_PROFILE", _FAILED)
+
+    def change_roles(self, mode, choices, revision):
+        """Only change the defaults for future turns of this verified window."""
+        if not self.lock.acquire(blocking=False):
+            return _blocked("WBP_DESKTOP_BUSY", "Дождитесь завершения операции с окном.")
+        try:
+            if self.problem or self.child is None or self.bridge is None:
+                return _blocked("WBP_CUSTOM_CLOSED", "Нет доступного окна Codex Custom. Проверьте статус.")
+            if self.client.process is not None:
+                viewer = self.client.workspace
+                if viewer is None or viewer.mode != "settings" or viewer.inspect_only is not True:
+                    return _blocked("WBP_DESKTOP_BUSY", "Закройте редактор настроек и попробуйте снова.")
+            team = self.bridge.team
+            if (team.client is not self.client or mode != team.mode or revision != team.revision
+                    or team.direct != isinstance(self.overlay, DirectOverlay)):
+                return _blocked("WBP_CUSTOM_LAUNCH_CHANGED", "Проверьте режим и состав открытого окна.")
+            with team.reserve():
+                try:
+                    status = self._live_status()
+                    if self.child.poll() is not None or team.stopped.is_set():
+                        raise ValueError
+                except _ERRORS:
+                    team.stopped.set()
+                    return _blocked("WBP_DESKTOP_PROFILE", "Окно или профиль изменились. Проверьте статус.")
+                try:
+                    status["liveRoles"] = team.replace_roles(choices)
+                except _ERRORS:
+                    return _blocked("WBP_DESKTOP_INPUT", "Проверьте роли и текст инструкций.")
+                return {"status": "ok", "machine_error_code": "OK", "opened": True, **status}
+        except CompanionError as error:
+            return _blocked(error.code, str(error))
+        finally:
+            self.lock.release()
 
     def _cleanup(self):
         try:

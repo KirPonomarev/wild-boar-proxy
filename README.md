@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.4**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.5**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.4 · Graphite Compact for macOS.** Use this candidate only
+**0.9.5 · Graphite Compact for macOS.** Use this candidate only
 with the already approved separate desktop login on this Mac. The official
 client supplies its interface, model selector, reasoning controls, project
 tools, conversations and account limits. WBP owns the launcher, connection
@@ -125,6 +125,24 @@ The 1180 × 620 launcher and settings window support 976 × 560. When the
 controller can read the roster but cannot verify the profile, you can still
 inspect settings, choose roles and check diagnostics. Launch remains blocked.
 A fresh check can reset local choices after the profile or team changes.
+
+While the verified desktop is running, choose a role and press **Применить**.
+This changes the defaults used by subsequent WBP team calls in that window.
+Codex receives its updated instruction when it asks for the team. The current
+turn and explicit per-request roles keep their own instructions. During an
+active WBP call, wait for the answer and retry. This action opens no window
+and sends no model request.
+
+Selecting a different mode prepares the next launch in this panel. **Вернуть**
+shows the running mode again. **Перейти в Codex Custom** still brings the
+existing window forward. To use the prepared mode, save your work and quit
+only the dedicated client identified by the WBP menu-bar label. Keep WBP open,
+check the selected roles and launch again.
+
+**Настройки** and the profile button can open a viewer alongside the desktop.
+Use it to check participants, names, profiles and the catalog or adjust the
+example graph. To change the team, credentials or active profile, close the
+viewer and the dedicated client, then reopen settings.
 
 **Восстановить** is available only for a recognized interrupted API-only
 window. After confirmation WBP verifies the inactive dedicated profile, signed
@@ -575,6 +593,10 @@ private pipes. An exclusive deployment lock prevents simultaneous native
 and web controllers. The explicit `--no-open-browser` command keeps the
 loopback web panel available separately. Close the other controller first.
 The `--smoke-web-shell-json` check uses an isolated temporary deployment.
+
+To roll back 0.9.5, save work and close the dedicated client and settings,
+then quit WBP. Restore only the saved 0.9.4 WBP bundle. This update changes
+no profile files. Unsaved role selections live only in the running panel.
 
 To roll back 0.9.4, close the dedicated client and settings, then quit WBP.
 Restore only the saved 0.9.3 application bundle. Leave the login, history,

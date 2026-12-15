@@ -234,9 +234,10 @@ class NativeControlTests(TestCase):
         self.enterContext(mock.patch.object(custom_client, "_packaged_helper", return_value=folder))
         work = opened = None
 
-        def bridge(_bundle, mode, choices, expected):
+        def bridge(_bundle, mode, choices, expected, *, inspect_only=False):
             # Replace only the process boundary. Neither app bundle is launched.
             nonlocal work, opened
+            self.assertFalse(inspect_only)
             work = custom_workspace.Workspace(bot, state, mode, choices)
             self.addCleanup(work.close)
             opened = work.open(expected=expected)

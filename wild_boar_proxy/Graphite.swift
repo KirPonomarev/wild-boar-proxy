@@ -308,6 +308,7 @@ final class Spectrum: Surface {
     func reset() {
         pinned = false
         selected = nil
+        setAccessibilityValue(nil)
         hover?("")
         needsDisplay = true
     }

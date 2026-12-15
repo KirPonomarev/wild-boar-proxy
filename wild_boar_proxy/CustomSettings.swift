@@ -226,6 +226,7 @@ final class Slot: Surface, NSTextFieldDelegate {
 
 final class Settings: Surface, NSTextFieldDelegate {
     unowned let app: Application
+    let inspectOnly: Bool
     var data: Packet
     var panel: SettingsPanel?
     var index = 0
@@ -282,6 +283,7 @@ final class Settings: Surface, NSTextFieldDelegate {
 
     init(_ host: Application, _ config: Packet) {
         app = host
+        inspectOnly = config.b("inspectOnly")
         data = config
         super.init(frame: .zero)
         add(heading, back, status)
@@ -418,34 +420,34 @@ final class Settings: Surface, NSTextFieldDelegate {
     }
     func refresh() {
         let ready = !app.busyNow && loaded
+        let editable = ready && !inspectOnly
         for (i, slot) in slots.enumerated() {
-            slot.on = ready
+            slot.on = editable
             slot.update()
             // External positions are contiguous. Never renumber a later participant silently.
             let previous = i == 0 || slots[i - 1].active
             let next = i + 1 < slots.count && slots[i + 1].active
-            slot.enabled.isEnabled = ready && previous && !next
+            slot.enabled.isEnabled = editable && previous && !next
             slot.enabled.toolTip = !previous ? "Сначала подключите предыдущего участника." :
                 next ? "Сначала отключите следующего участника." : nil
-            use[i].isEnabled = ready && previous
+            use[i].isEnabled = editable && previous
             use[i].toolTip = previous ? nil : "Сначала подключите предыдущего участника."
         }
         back.isEnabled = !app.busyNow
-        restore.isEnabled = ready
         restore.isHidden = data.p("defaults").s("id").isEmpty
         apply.emphasize("Сохранить участников")
         for button in links { button.isEnabled = ready }
-        for v in [provider, region, workspace, list, secret, saveKey, apply, chosen,
-                  loginName, activate, discover] as [NSControl] { v.isEnabled = ready }
+        for v in [provider, workspace, list, chosen] as [NSControl] { v.isEnabled = ready }
+        for v in [secret, saveKey, apply, restore, loginName] as [NSControl] { v.isEnabled = editable }
         region.isEnabled = ready && region.numberOfItems > 1
         discover.isEnabled = ready && spec.b("key")
         keyStatus.stringValue = spec.b("key") ? "Есть локальный ключ" : "Ключ не добавлен"
         keyStatus.textColor = spec.b("key") ? accent : .secondaryLabelColor
         saveKey.emphasize(spec.b("key") ? "Заменить ключ" : "Сохранить ключ")
         let pos = chosen.indexOfSelectedItem
-        activate.isEnabled = ready && profiles.indices.contains(pos) && !profiles[pos].b("selected")
+        activate.isEnabled = editable && profiles.indices.contains(pos) && !profiles[pos].b("selected")
         login.emphasize(app.busy == "enroll" ? "Отменить вход" : "Получить код")
-        login.isEnabled = ready || app.busy == "enroll"
+        login.isEnabled = editable || app.busy == "enroll"
         if app.busyNow {
             status.stringValue = app.busy == "enroll" ? "Ожидаю подтверждение отдельного входа…" :
                 app.busy == "discover" ? "Загружаю список моделей…" : "Проверяю…"
@@ -563,6 +565,7 @@ final class Settings: Surface, NSTextFieldDelegate {
         }
     }
     func beginLogin() {
+        guard !inspectOnly else { return }
         if app.busy == "enroll" { app.stop(); return }
         let name = loginName.stringValue.clean
         guard !name.isEmpty else {
@@ -577,19 +580,19 @@ final class Settings: Surface, NSTextFieldDelegate {
     }
     func switchAccount() {
         let i = chosen.indexOfSelectedItem
-        guard profiles.indices.contains(i), !profiles[i].b("selected") else { return }
+        guard !inspectOnly, profiles.indices.contains(i), !profiles[i].b("selected") else { return }
         guard app.confirm("Перейти на \(profiles[i].s("label"))?",
             "Профиль будет проверен. Текущая переписка, файлы и черновики не переносятся.", "Подтвердить") else { return }
         app.request(["action": "activate", "profile": profiles[i].s("id")])
     }
     func saveSlots() {
-        guard loaded else { return }
+        guard loaded, !inspectOnly else { return }
         app.request(["action": "saveSlots", "slots": slots.filter { $0.active }.map { $0.payload() },
                      "revision": data.n("revision")])
     }
     func restoreSlots() {
         let defaults = data.p("defaults")
-        guard loaded, !defaults.s("id").isEmpty, app.confirm("Вернуть команду WBP?",
+        guard loaded, !inspectOnly, !defaults.s("id").isEmpty, app.confirm("Вернуть команду WBP?",
             "WBP вернёт исходный состав команды.\n" + defaults.strings("labels").joined(separator: "\n") +
             "\nАккаунты, ключи и чаты сохранятся.", "Вернуть") else { return }
         app.request(["action": "resetSlots", "revision": data.n("revision"), "defaults": defaults.s("id")])

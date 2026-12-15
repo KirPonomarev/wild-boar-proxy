@@ -154,7 +154,12 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func receive(_ data: Packet) {
         switch data.s("event") {
         case "focus": focus()
-        case "settings": focus(); preferences()
+        case "settings":
+            focus()
+            preferences()
+            if setup.b("settingsOnly") && !busyNow && settings?.secret.stringValue.isEmpty == true {
+                settings?.show(data.s("pane") == "profiles" ? 2 : 0)
+            }
         case "device": settings?.device(data)
         case "step":
             let row = data.p("row")

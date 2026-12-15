@@ -209,7 +209,10 @@ class NativeClient:
             self._emit(self.process, {"event": "focus"})
             return {**self.window, "reused": True}
 
-    def launch(self, mode: str, choices: dict, *, launch_revision: str = "") -> dict:
+    def launch(self, mode: str, choices: dict, *, launch_revision: str = "",
+               inspect_only: bool = False) -> dict:
+        if inspect_only and (mode != "settings" or self.companion.custom is not True):
+            return _blocked("WBP_CUSTOM_BUSY", "Проверьте окно настроек.")
         if not self.lock.acquire(blocking=False):
             return _blocked("WBP_CUSTOM_BUSY", "Дождитесь открытия Codex Custom.")
         try:
@@ -232,7 +235,12 @@ class NativeClient:
                     # The operator may have applied a new roster in this window.
                     active = (self.workspace.mode, self.workspace.choices)
                 if mode == "settings" and self.workspace and self.process.poll() is None:
-                    self._emit(self.process, {"event": "settings"})
+                    if inspect_only and (self.workspace.mode != "settings" or not self.workspace.inspect_only):
+                        return _blocked("WBP_CUSTOM_BUSY", "Закройте редактор настроек и попробуйте снова.")
+                    event = {"event": "settings"}
+                    if self.workspace.mode == "settings":
+                        event["pane"] = self.settings_pane
+                    self._emit(self.process, event)
                     return {**self.window, "reused": True}
                 if self.process.poll() is not None or active != (mode, choices):
                     return _blocked("WBP_CUSTOM_OPEN", "Закройте текущее окно Codex Custom перед сменой настроек.")
@@ -240,7 +248,7 @@ class NativeClient:
                 return {**self.window, "reused": True}
             bundle = _packaged_helper()
             if self.companion.custom is True:
-                return self._start_workspace(bundle, mode, choices, expected)
+                return self._start_workspace(bundle, mode, choices, expected, inspect_only=inspect_only)
             opened = self.companion.open_chat(self.state, mode)
             if opened["status"] != "ok":
                 return _blocked(opened["machine_error_code"], opened["human_message"])
@@ -281,24 +289,30 @@ class NativeClient:
         finally:
             self.lock.release()
 
-    def _start_workspace(self, bundle: Path, mode: str, choices: dict, expected) -> dict:
+    def _start_workspace(self, bundle: Path, mode: str, choices: dict, expected, *, inspect_only=False) -> dict:
         from .custom_workspace import Workspace
 
         workspace = Workspace(self.companion, self.state, mode, choices)
+        workspace.inspect_only = inspect_only
         child = None
         try:
             start = workspace.open(expected=expected)
             if mode == "settings":
                 start.update(pane=self.settings_pane, graph=self.graph_options)
-            workspace.secure_fd, key_writer = os.pipe()
+            # A concurrent settings viewer has no credential input channel.
+            writers = ()
+            if not inspect_only:
+                workspace.secure_fd, key_writer = os.pipe()
+                writers = (key_writer,)
             try:
                 child = subprocess.Popen(
-                    [str(bundle / CLIENT), str(key_writer)], cwd="/", env={"PATH": "/usr/bin:/bin"},
-                    pass_fds=(key_writer,), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    [str(bundle / CLIENT), *map(str, writers)], cwd="/", env={"PATH": "/usr/bin:/bin"},
+                    pass_fds=writers, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, start_new_session=True,
                 )
             finally:
-                os.close(key_writer)
+                for fd in writers:
+                    os.close(fd)
             self._emit(child, start)
             if not select.select([child.stdout], [], [], 12)[0]:
                 raise TimeoutError
@@ -366,7 +380,8 @@ class NativeClient:
             if worker:
                 worker.join()
             workspace.close()
-            os.close(workspace.secure_fd)
+            if workspace.secure_fd >= 0:
+                os.close(workspace.secure_fd)
             with self.lock:
                 _stop(child)
                 self.process = self.configuration = self.window = self.workspace = None

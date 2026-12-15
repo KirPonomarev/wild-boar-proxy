@@ -3,7 +3,7 @@
 import AppKit
 
 // This view only holds the public roster and local, unsent role selections.
-final class RoleRow: Surface {
+final class RoleRow: Surface, NSTextFieldDelegate {
     let actor: Packet
     let ids: [String]
     let name = label("", 14, .semibold, .labelColor)
@@ -61,6 +61,7 @@ final class RoleRow: Surface {
         roleMenu.action = #selector(select)
         instruction.isHidden = true
         instruction.cell?.usesSingleLineMode = true
+        instruction.delegate = self
         icon.stringValue = actor.b("primary") ? "›_" : "{}"
         icon.font = Graphite.mono(22)
         name.textColor = Graphite.ink
@@ -90,6 +91,8 @@ final class RoleRow: Surface {
         instruction.isHidden = !custom
         needsLayout = true
     }
+
+    func controlTextDidChange(_ obj: Notification) { changed() }
 
     @objc func select() {
         instruction.isHidden = !custom
@@ -166,7 +169,7 @@ final class BoarPanel: Surface {
     private var checkedAt = ""
     private var refreshedAt: TimeInterval?
     var refreshOnActivation: Bool {
-        if opened { return true }
+        if opened && !live && !settingsOpen { return true }
         guard snapshot.b("official"), !editingInstruction else { return false }
         // An activation is also the first mouse-down or shortcut. Avoid
         // disabling the control under the pointer for an identical fresh check.
@@ -251,7 +254,29 @@ final class BoarPanel: Surface {
         snapshot.b("official") && selectedMode == "api_only" && !standaloneAgents
     }
     var officialState: String {
-        standaloneAgents || (opened && !snapshot.s("helperMode").isEmpty) ? "" : snapshot.s("desktopState")
+        if opened { return snapshot.s("desktopState") }
+        return standaloneAgents ? "" : snapshot.s("desktopState")
+    }
+    // A settings viewer can coexist with the verified desktop. It is never
+    // the target for a role change, focus or the menu-bar identity indicator.
+    var live: Bool {
+        valid && opened && snapshot.b("official") && officialState == "running"
+            && modes.contains(snapshot.s("liveMode")) && !snapshot.p("liveRoles").isEmpty
+    }
+    private var settingsOpen: Bool {
+        opened && snapshot.s("helperMode") == "settings" && officialState.isEmpty
+    }
+    private var nextMode: Bool { live && selectedMode != snapshot.s("liveMode") }
+    private var appliedInstructions = [String:String]()
+    private var rolesChanged: Bool {
+        guard live, !nextMode else { return false }
+        let current = snapshot.p("liveRoles")
+        return activeRows.contains { row in
+            if row.custom {
+                return current.s(row.alias) != "custom" || appliedInstructions[row.alias] != row.instruction.stringValue.clean
+            }
+            return current[row.alias] as? String != row.choice as? String
+        }
     }
     var verifyingUpdate: Bool { valid && !opened && officialState == "update" }
     var needsAPITeam: Bool {
@@ -281,7 +306,7 @@ final class BoarPanel: Surface {
     }
     func update() {
         let idle = waiting.isEmpty
-        let canEdit = idle && (valid || preview) && !opened
+        let canEdit = idle && (valid || preview) && (!opened || live || settingsOpen)
         let visible = activeRows
         mode.isEnabled = canEdit
         for row in rows {
@@ -300,7 +325,7 @@ final class BoarPanel: Surface {
         compactRefresh.isEnabled = idle
         storage.isHidden = !offerFolder || valid || opened
         storage.isEnabled = idle && !storage.isHidden
-        preferences.isEnabled = idle && (valid || preview) && (!opened || !snapshot.b("official"))
+        preferences.isEnabled = canEdit || (idle && valid && !snapshot.b("official"))
         start.isEnabled = idle && (verifyingUpdate || ((opened || ready) && officialState != "blocked"
             && (valid || snapshot.s("helperMode") == "settings")))
         profileButton.isEnabled = preferences.isEnabled
@@ -311,7 +336,7 @@ final class BoarPanel: Surface {
         let official = snapshot.b("official")
         let destination: String
         if !valid && !preview { destination = "Codex Custom" }
-        else if !official { destination = "Codex Custom" }
+        else if !official || live { destination = "Codex Custom" }
         else if opened && snapshot.s("helperMode") == "settings" { destination = "настройки" }
         else if standaloneAgents { destination = "окно агентов" }
         else if opened && snapshot.s("helperMode") == "api_only" { destination = "окно API" }
@@ -323,10 +348,12 @@ final class BoarPanel: Surface {
             (opened ? "Вернуться в своё окно (⌘O)" : "Открыть отдельное окно (⌘O)")
         cost.stringValue = selectedMode != "chatgpt_only" && visible.contains { $0.actor.s("transport") == "api" }
             ? "Запросы к API платные" : ""
-        recheck.isEnabled = idle && !opened
-        recheck.title = canRestore ? "Восстановить" : "Проверить"
+        recheck.isEnabled = idle && (!opened || nextMode || rolesChanged)
+        recheck.title = nextMode ? "Вернуть" : rolesChanged ? "Применить" : canRestore ? "Восстановить" : "Проверить"
         recheck.setAccessibilityLabel(recheck.title)
-        recheck.toolTip = canRestore ? "Проверить и убрать только временные настройки WBP" : "Повторить проверку"
+        recheck.toolTip = nextMode ? "Показать режим открытого окна" :
+            rolesChanged ? "Применить роли в открытом окне без перезапуска" :
+            canRestore ? "Проверить и убрать только временные настройки WBP" : "Повторить проверку"
         info.textColor = .secondaryLabelColor
         var detail: String?
         if !idle {
@@ -334,6 +361,7 @@ final class BoarPanel: Surface {
                 waiting == "status" ? "Проверяю настройки…" :
                 waiting == "verify_update" ? "Сверяю подпись, профиль и доступные модели…" :
                 waiting == "restore_profile" ? "Проверяю временные настройки…" :
+                waiting == "apply_roles" ? "Проверяю и применяю роли…" :
                 waiting == "settings" ? "Открываю настройки…" : "Проверяю профиль…"
             progress.startAnimation(nil)
         } else {
@@ -351,6 +379,11 @@ final class BoarPanel: Surface {
             } else if officialState == "blocked" {
                 info.stringValue = snapshot.s("desktopMessage")
                 info.textColor = .systemRed
+            } else if nextMode, let index = modes.firstIndex(of: snapshot.s("liveMode")) {
+                let current = mode.label(forSegment: index) ?? ""
+                info.stringValue = "Сейчас «\(current)».\nВыбор для следующего запуска."
+            } else if rolesChanged {
+                info.stringValue = "Примените новые роли для следующих запросов."
             } else if opened && officialState == "running" {
                 let count = snapshot.n("answers")
                 let tools = count > 0 ? "Ответов API · \(count)" :
@@ -362,6 +395,8 @@ final class BoarPanel: Surface {
                 } else {
                     info.stringValue = "Штатный Codex открыт · \(tools)\nПосле обновления откройте его заново через WBP."
                 }
+            } else if settingsOpen {
+                info.stringValue = "Закройте настройки перед запуском.\nПри смене команды проверьте роли заново."
             } else if opened {
                 info.stringValue = official ? "Закройте дополнительное окно, чтобы изменить команду." :
                     "Показаны роли при запуске. Текущие роли можно изменить в Codex Custom."
@@ -439,6 +474,12 @@ final class BoarPanel: Surface {
     func check() { send(["action": "status"]) }
     private func review() {
         guard recheck.isEnabled && !recheck.isHidden else { return }
+        if nextMode, let index = modes.firstIndex(of: snapshot.s("liveMode")) {
+            mode.selectedSegment = index
+            selectLaunchMode()
+            return
+        }
+        if rolesChanged { sendRoles("apply_roles"); return }
         guard canRestore else { check(); return }
         confirmRestore { [weak self] confirmed in
             guard let self, confirmed, self.waiting.isEmpty, self.canRestore else { return }
@@ -519,6 +560,7 @@ final class BoarPanel: Surface {
         var values = Packet()
         for row in activeRows {
             if row.custom {
+                if row.instruction.currentEditor() != nil { row.instruction.validateEditing() }
                 let text = row.instruction.stringValue.clean
                 if text.isEmpty || text.unicodeScalars.count > 4096 {
                     show("Укажите инструкцию для \(row.alias) длиной от 1 до 4096 символов.", error: true)
@@ -538,6 +580,7 @@ final class BoarPanel: Surface {
             row.removeFromSuperview()
         }
         rows = []
+        appliedInstructions = [:]
         snapshot = [:]
         valid = false
         preview = false
@@ -572,6 +615,10 @@ final class BoarPanel: Surface {
                 profile.stringValue = "Профиль не подтверждён"
             }
             if !valid { profile.toolTip = profile.stringValue }
+            if code == "WBP_DESKTOP_PROFILE" && live {
+                snapshot["desktopState"] = "blocked"
+                snapshot["desktopMessage"] = result.s("human_message")
+            }
             if code == "WBP_CUSTOM_CLOSED" || code == "WBP_DESKTOP_CHECK_REQUIRED" {
                 opened = false
                 check()
@@ -584,8 +631,31 @@ final class BoarPanel: Surface {
         if request != "status" && request != "verify_update" {
             opened = result.b("opened")
             if request == "settings" && opened { awaitingPreferences = true }
-            for key in ["desktopState", "desktopVersion", "toolsConnected", "answers", "helperMode", "directModel"] {
+            if request == "settings" && live {
+                // The helper may have exited between acknowledging its window and this reply.
+                if result.b("inspectSettings") {
+                    snapshot["inspectSettings"] = true
+                    snapshot["helperMode"] = "settings"
+                }
+                show("")
+                return
+            }
+            for key in ["desktopState", "desktopVersion", "toolsConnected", "answers", "directModel", "liveMode", "liveRoles"] {
                 snapshot[key] = result[key]
+            }
+            if !live || !snapshot.b("inspectSettings") {
+                snapshot["helperMode"] = result["helperMode"]
+                snapshot["inspectSettings"] = result["inspectSettings"]
+            }
+            if live && (request == "open" || request == "apply_roles") {
+                appliedInstructions = [:]
+                for row in activeRows where row.custom && snapshot.p("liveRoles").s(row.alias) == "custom" {
+                    appliedInstructions[row.alias] = row.instruction.stringValue.clean
+                }
+                if request == "apply_roles" {
+                    show("Роли применены для следующих запросов.")
+                    return
+                }
             }
             show(opened ? "" : "Проверьте статус окна.", error: !opened)
             return
@@ -620,11 +690,13 @@ final class BoarPanel: Surface {
         }
         opened = result.b("opened")
         snapshot = result
-        if awaitingPreferences && !opened, let bits = result["graph"] as? Int, (0...31).contains(bits) {
+        let preferencesClosed = !opened || (result.s("desktopState") == "running" && !result.b("inspectSettings"))
+        if awaitingPreferences && preferencesClosed, let bits = result["graph"] as? Int, (0...31).contains(bits) {
             monitor.apply(GraphOptions(bits))
             plotChoice = bits
         }
-        if !opened { awaitingPreferences = false }
+        if preferencesClosed { awaitingPreferences = false }
+        if !opened { appliedInstructions = [:] }
         valid = !restricted
         preview = restricted
         refreshedAt = ProcessInfo.processInfo.systemUptime
@@ -660,7 +732,8 @@ final class BoarPanel: Surface {
         for v in [actorCaption,roleCaption,list] as [NSView] { v.isHidden = full || empty }
         storage.isHidden = full || !offerFolder || valid || opened
         progress.isHidden = full || waiting.isEmpty
-        recheck.isHidden = full || empty || opened || !waiting.isEmpty || (!preview && officialState != "blocked")
+        recheck.isHidden = full || empty || !waiting.isEmpty ||
+            (opened ? !(nextMode || rolesChanged) : (!preview && officialState != "blocked"))
         checked.isHidden = full || empty || !waiting.isEmpty || (info.textColor != Graphite.alert && !ready)
         monitor.isHidden = compact
         compactRefresh.isHidden = !compact

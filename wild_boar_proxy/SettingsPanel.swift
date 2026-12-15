@@ -96,7 +96,8 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         cancel.style(.field)
         cancel.bind { [weak self] in self?.discard() }
         add.bind { [weak self] in
-            guard let self, let i = self.host.slots.firstIndex(where: { !$0.active }) else { return }
+            guard let self, !self.host.inspectOnly,
+                  let i = self.host.slots.firstIndex(where: { !$0.active }) else { return }
             self.host.slots[i].enabled.state = .on
             self.edit(i)
         }
@@ -186,7 +187,7 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         match.toolTip = result
     }
     func edit(_ i: Int) {
-        guard host.slots.indices.contains(i) else { return }
+        guard !host.inspectOnly, host.slots.indices.contains(i) else { return }
         editing = i
         host.refresh()
         host.window?.makeFirstResponder(host.slots[i].alias)
@@ -210,6 +211,9 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
                 "Роли выбираются на пульте перед запуском.", "Подключения API и модели для команды.",
                 "У каждого профиля свой вход и своя история.", "Время ответа в миллисекундах. Пример данных.",
             ][index]
+        if v.inspectOnly && index != 3 {
+            subtitle.stringValue = "Для изменений закройте Custom и снова откройте настройки."
+        }
         graph.isHidden = index != 3
         v.status.toolTip = v.status.stringValue
         profile.title = profileName
@@ -224,7 +228,7 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         v.back.isHidden = editor
         team.isHidden = editor
         add.isHidden = index != 0 || editor || active.count >= 3
-        add.isEnabled = ready
+        add.isEnabled = ready && !v.inspectOnly
         cancel.isHidden = !editor
         cancel.isEnabled = ready
         v.apply.isHidden = !editor
@@ -271,7 +275,7 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
                 ? "GPT   Кодекс   ГПТ"
                 : extra.isEmpty ? fallback[row.s("provider")] ?? provider : extra.joined(separator: "   ")
             for item in [names[i], models[i], routes[i], aliases[i]] { item.toolTip = item.stringValue }
-            actions[i].isEnabled = ready
+            actions[i].isEnabled = ready && (primary || !v.inspectOnly)
         }
         checkName()
     }

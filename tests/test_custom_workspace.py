@@ -678,6 +678,50 @@ class WorkspaceTests(TestCase):
         self.assertEqual(result["available"], ["example-chat"])
         self.network.assert_not_called()
 
+    def test_running_desktop_allows_settings_inspection_and_discovery_only(self):
+        helper = native.Workspace(self.base, self.state, "settings", {})
+        self.addCleanup(helper.close)
+        helper.inspect_only = True
+        start = helper.open()
+        self.assertTrue(start["settingsOnly"])
+        self.assertIs(start["inspectOnly"], True)
+        self.assertEqual(start["addresses"], helper.handle({"action": "settings"}, self.notify)["addresses"])
+        self.assertTrue(start["profiles"])
+        self.assertTrue(start["providers"])
+        with mock.patch.object(self.providers, "discover", return_value=["example-chat"]) as discover:
+            result = helper.handle({"action": "discover", "provider": "deepseek", "region": "Global",
+                                    "workspace": ""}, self.notify)
+        discover.assert_called_once_with("deepseek", "Global", "")
+        self.assertEqual(result["available"], ["example-chat"])
+        writer = self.enterContext(mock.patch.object(helper, "_writer"))
+        enroll = self.enterContext(mock.patch.object(helper.profiles, "enroll"))
+        read_key = self.enterContext(mock.patch.object(native, "_key_value"))
+        for request in (
+            {"action": "activate", "profile": start["profiles"][0]["id"]},
+            {"action": "enroll", "label": "Second"},
+            {"action": "storeKey", "provider": "kimi", "size": 20, "replace": False},
+            {"action": "saveSlots", "slots": start["slots"], "revision": start["revision"]},
+            {"action": "resetSlots", "defaults": "example", "revision": start["revision"]},
+        ):
+            with self.subTest(action=request["action"]):
+                result = helper.handle(request, self.notify)
+                self.assertEqual(result["status"], "blocked")
+                self.assertEqual(result["machine_error_code"], "WBP_CUSTOM_INSPECT_ONLY")
+        writer.assert_not_called()
+        enroll.assert_not_called()
+        read_key.assert_not_called()
+        self.network.assert_not_called()
+
+    def test_settings_helper_can_still_save_when_opened_normally(self):
+        helper = native.Workspace(self.base, self.state, "settings", {})
+        self.addCleanup(helper.close)
+        start = helper.open()
+        self.assertIs(start["inspectOnly"], False)
+        result = helper.handle({"action": "saveSlots", "slots": start["slots"],
+                                "revision": start["revision"]}, self.notify)
+        self.assertEqual(result["status"], "ok", result.get("machine_error_code"))
+        self.assertGreater(result["revision"], start["revision"])
+
     def _open_three_actor_team(self):
         self.workspace.close()
         self.providers.save([api_actor(), api_actor("Review"), api_actor("Test")], 1)

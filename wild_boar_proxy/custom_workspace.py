@@ -195,6 +195,7 @@ class Workspace:
         self.providers = state.adapter
         self.profiles = Profiles(base)
         self.state, self.mode, self.choices = state, mode, choices
+        self.inspect_only = False
         self.cancel = Event()
         self.engine: WorkflowCompanion | None = None
         self.opened: dict = {}
@@ -235,7 +236,8 @@ class Workspace:
 
     def open(self, *, update=False, expected: tuple[ProfileBinding, dict] | None = None) -> dict:
         if self.mode == "settings":
-            return {"event": "start", "settingsOnly": True, **self.settings(), "actors": [], "selected": {},
+            return {"event": "start", "settingsOnly": True, "inspectOnly": self.inspect_only,
+                    **self.settings(), "actors": [], "selected": {},
                     "label": "Настройки", "delegate": False, "roles": []}
         if self.mode not in ("api_only", "chatgpt_only", "chatgpt_plus_api"):
             raise ValueError("Invalid native mode")
@@ -628,6 +630,9 @@ class Workspace:
             self.choices = prior
 
     def _command(self, action, data, emit):
+        if self.inspect_only and action not in ("settings", "discover"):
+            raise CompanionError("WBP_CUSTOM_INSPECT_ONLY",
+                                 "Чтобы внести изменения, закройте Custom и заново откройте настройки.")
         if action in ("settings", "discover", "storeKey", "enroll", "activate", "saveSlots", "resetSlots"):
             return self._preferences(action, data, emit)
         if self.mode == "settings":

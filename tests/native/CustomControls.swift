@@ -51,6 +51,7 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         tests.catalogueControls()
         tests.modes()
         tests.panelControls()
+        tests.inspectPanelControls()
         check(!host.window.isVisible)
         check(ControlFixture.packets.isEmpty)
         let report: Packet = ["controls":ControlFixture.controls.sorted(), "clicks":ControlFixture.clicks,
@@ -858,6 +859,54 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         check(panel.ids.last!.frame.maxY < panel.findLabel.frame.minY)
         reachable(panel.lookup,line:#line)
         reachable(v.restore,line:#line)
+    }
+
+    func inspectPanelControls() {
+        var config = initial.p("settings")
+        config["settingsOnly"] = true
+        config["inspectOnly"] = true
+        config["slots"] = Array(config.rows("slots").prefix(1))
+        config["addresses"] = [["alias":"DIP","names":["дип","deep"]]]
+        app.setup = config
+        let v = Settings(app, config)
+        app.settings = v
+        app.display(v)
+        let panel = v.panel!
+        app.window.setContentSize(NSSize(width:976, height:560))
+        layout()
+        check(panel.subtitle.stringValue.contains("Custom"))
+        check(panel.subtitle.intrinsicContentSize.width <= panel.subtitle.bounds.width)
+        reachable(panel.lookup, line:#line)
+        check(panel.lookup.isEnabled && panel.match.stringValue.contains("DIP"))
+        check(!panel.add.isEnabled && !panel.actions[1].isEnabled && !v.apply.isEnabled && !v.restore.isEnabled)
+        panel.edit(0)
+        v.saveSlots()
+        v.restoreSlots()
+        check(panel.editing == nil && ControlFixture.packets.isEmpty)
+        click(panel.actions[0])
+        check(v.index == 2 && v.current.stringValue.contains("Test Free"))
+        choose(v.chosen, 1)
+        check(!v.activate.isEnabled && !v.login.isEnabled && !v.loginName.isEnabled)
+        v.switchAccount()
+        v.beginLogin()
+        check(ControlFixture.packets.isEmpty)
+        click(v.links[1])
+        var result = expect("discover")
+        result["available"] = ["sample-chat"]
+        finish(result)
+        check(v.list.stringValue == "sample-chat" && v.discover.isEnabled && v.provider.isEnabled)
+        check(!v.secret.isEnabled && !v.saveKey.isEnabled && v.use.allSatisfy { !$0.isEnabled })
+        v.assign(0)
+        check(v.index == 1 && panel.editing == nil)
+        click(panel.graphLink)
+        check(v.index == 3 && !panel.graph.isHidden)
+        panel.period.selectedSegment = 0
+        check(panel.period.sendAction(panel.period.action!, to: panel.period.target))
+        check(panel.plot.options.period == 0 && ControlFixture.packets.removeFirst().n("graph") == panel.plot.options.bits)
+        click(panel.defaults)
+        check(ControlFixture.packets.removeFirst().n("graph") == 31)
+        click(v.links[0])
+        check(!v.restore.isEnabled && v.back.isEnabled)
     }
 
     func configurationControls() {

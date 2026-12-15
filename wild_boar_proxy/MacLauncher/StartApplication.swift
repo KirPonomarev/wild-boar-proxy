@@ -226,11 +226,11 @@ final class ExitReview {
             // Refresh the roster when the local helper closes. Never probe
             // the vendor image or bring the launcher forward on this path.
             guard area.opened, !area.snapshot.s("helperMode").isEmpty, cleanupChecks < 4 else { return .finish }
-            guard area.waiting.isEmpty else { return .wait }
+            guard area.waiting.isEmpty, !area.editingInstruction else { return .wait }
             cleanupChecks += 1
             return .status
         }
-        guard !area.standaloneAgents, !area.verifyingUpdate else { return .finish }
+        guard (!area.standaloneAgents || area.live), !area.verifyingUpdate else { return .finish }
         guard area.waiting.isEmpty, !area.editingInstruction else { return .wait }
         if first || area.opened {
             // An in-flight tool can delay the controller's cleanup on exit.
@@ -255,6 +255,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
     let channel: ControllerPipe
     let window: NSWindow
     private var tracked: TrackedDesktop?
+    private var viewer: TrackedDesktop?
     private var desktop: NSRunningApplication? { tracked?.application }
     private var indicator: NSStatusItem?
     private var exitReview: ExitReview?
@@ -347,13 +348,36 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
                           let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
                           app.bundleIdentifier == "com.kirponomarev.wildboarproxy.custom",
                           app.executableURL?.path == Bundle.main.bundlePath + "/Contents/Helpers/Codex Custom.app/Contents/MacOS/CodexCustom" {
-                    self.track(app, helper: true)
+                    if packet.b("inspectSettings") {
+                        self.viewer = TrackedDesktop(app, helper: true) { [weak self] in self?.viewerChanged() }
+                        self.viewerChanged()
+                    } else {
+                        self.track(app, helper: true)
+                    }
                 }
                 self.updateIndicator()
             }
         }
         front()
         area.check()
+    }
+
+    // A read-only viewer must not replace the identity observer on the desktop.
+    private func viewerChanged() {
+        guard viewer?.application.isTerminated == true else { return }
+        viewer = nil
+        refreshAfterViewer(ExitReview(helper: true))
+    }
+    private func refreshAfterViewer(_ review: ExitReview) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self, self.viewer == nil, self.area.snapshot.b("inspectSettings") else { return }
+            switch review.step(self.area) {
+            case .finish: return
+            case .wait: break
+            case .status: self.area.check()
+            }
+            self.refreshAfterViewer(review)
+        }
     }
 
     // Both clients have the same Dock icon. Follow only the process obtained

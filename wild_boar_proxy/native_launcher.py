@@ -58,6 +58,8 @@ class Launcher:
         if self.official is None or child is None or workspace is None or workspace.mode not in ("settings", "api_only"):
             return {}
         info = {"helperMode": workspace.mode}
+        if workspace.mode == "settings" and getattr(workspace, "inspect_only", False) is True:
+            info["inspectSettings"] = True
         if result is not None:
             pid = result.get("pid")
             if type(pid) is int and pid > 1 and pid == child.pid and child.poll() is None:
@@ -127,7 +129,9 @@ class Launcher:
             message = ("Остались временные настройки WBP после режима «Только API»."
                        if self.recovery else "Отдельный профиль недоступен. Закройте окно Custom и повторите проверку.")
             return {**_blocked("WBP_LAUNCHER_PROFILE", message), "preview": public}
-        desktop = self.official.status() if self.official is not None and self.client.process is None else {}
+        desktop = {}
+        if self.official is not None and (self.client.process is None or self.official.opened):
+            desktop = self.official.status()
         return {"status": "ok", "machine_error_code": "OK", "revision": revision,
                 "profile": binding.label, "plan": binding.plan, **public, **desktop}
 
@@ -168,11 +172,21 @@ class Launcher:
                     and request.keys() <= {"action", "graph", "pane"}
                     and request.get("pane", "team") in ("team", "profiles")
                     and type(request.get("graph", 31)) is int and 0 <= request.get("graph", 31) < 32):
-                if self.official is not None and self.official.opened:
-                    return _blocked("WBP_DESKTOP_BUSY", "Закройте отдельное окно перед изменением подключений.")
+                live = self.official is not None and self.official.opened
+                if live and (not self.presented or self.official.status().get("desktopState") != "running"):
+                    return _blocked("WBP_DESKTOP_BUSY", "Проверьте состояние отдельного окна.")
                 self.client.settings_pane = request.get("pane", "team")
                 self.client.graph_options = request.get("graph", 31)
-                result = self.client.launch("settings", {})
+                result = (self.client.launch("settings", {}, inspect_only=True)
+                          if live else self.client.launch("settings", {}))
+            elif (isinstance(request, dict) and request.keys() == {"action", "mode", "revision", "roles"}
+                  and request["action"] == "apply_roles" and request["mode"] in _MODES):
+                if (self.official is None or not self.official.opened or not self.presented
+                        or request["revision"] != self.presented
+                        or self.client._launch_snapshot()[3] != self.presented):
+                    self.presented = ""
+                    return _blocked("WBP_CUSTOM_LAUNCH_CHANGED", _CHANGED)
+                return self.official.change_roles(request["mode"], request["roles"], self.presented)
             elif request == {"action": "focus"}:
                 result = (self.official.focus() if self.official is not None and self.official.opened
                           else self.client.focus())
@@ -219,7 +233,8 @@ class Launcher:
                     return {"status": "ok", "machine_error_code": "OK", "opened": True,
                             "desktopPid": result["window"], "toolsConnected": result["toolsConnected"],
                             "desktopVersion": result["desktopVersion"], "desktopState": result["desktopState"],
-                            "answers": result["answers"], "directModel": result.get("directModel", "")}
+                            "answers": result["answers"], "directModel": result.get("directModel", ""),
+                            **{k: result[k] for k in ("liveMode", "liveRoles") if k in result}}
                 return {"status": "ok", "machine_error_code": "OK", "opened": True, **self._helper(result)}
             code = result.get("machine_error_code")
             if code == "WBP_CUSTOM_LAUNCH_CHANGED":

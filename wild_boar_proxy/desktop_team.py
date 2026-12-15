@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
 from copy import deepcopy
 import hashlib
 import json
@@ -84,11 +85,12 @@ class DesktopTeam:
                 or client.state.live_dispatch_authorized is not True):
             raise ValueError("Invalid launch")
         self.registry = registry
+        self.mode = mode
         self.revision = revision
         self.binding = binding
         self.direct = mode == "api_only"
         self.actors = members[1:] if self.direct else members[:1] if mode == "chatgpt_only" else members
-        _options(self.actors, choices, allow_free=True)
+        self.role_ids = _options(self.actors, choices, allow_free=True)
         self.roles = deepcopy(choices)
         self.primary = None if self.direct else members[0]["alias"]
         self.routes = {c["alias"]: c for c in connections}
@@ -121,6 +123,18 @@ class DesktopTeam:
         self.last: dict[str, float] = {}
         self.deliveries: list[dict] = []
         self.answer_count = 0
+
+    def replace_roles(self, choices: dict) -> dict:
+        """Called only by the owning launcher while it holds the team's turn."""
+        choices = deepcopy(choices)
+        public = _options(self.actors, choices, allow_free=True)
+        for choice in choices.values():
+            if isinstance(choice, dict) and _PRIVATE_PATH.search(_instruction(choice)):
+                raise ValueError("Private instruction")
+        # A previous MCP result may still be serializing its own roster.
+        rows = [{**row, "role": _role(choices[row["name"]])} for row in self.descriptions]
+        self.roles, self.role_ids, self.descriptions = choices, public, rows
+        return public.copy()
 
     def catalogue(self) -> list:
         tools = [{
@@ -160,9 +174,24 @@ class DesktopTeam:
             raise ValueError("Stale team")
         engine._verify_profile()
 
-    def request(self, data: dict, *, direct_dialogue: tuple[str, ...] = ()) -> dict:
+    @contextmanager
+    def reserve(self):
+        """Serialize role changes with a complete MCP or direct turn, without queuing."""
         if not self.lock.acquire(blocking=False):
-            return _blocked("WBP_DESKTOP_BUSY", "Дождитесь предыдущего ответа. Запрос не отправлен.")
+            raise CompanionError("WBP_DESKTOP_BUSY", "Дождитесь предыдущего ответа. Запрос не отправлен.")
+        try:
+            yield self._request_locked
+        finally:
+            self.lock.release()
+
+    def request(self, data: dict, *, direct_dialogue: tuple[str, ...] = ()) -> dict:
+        try:
+            with self.reserve() as request:
+                return request(data, direct_dialogue=direct_dialogue)
+        except CompanionError as error:
+            return _blocked(error.code, str(error))
+
+    def _request_locked(self, data: dict, *, direct_dialogue: tuple[str, ...] = ()) -> dict:
         try:
             self.verify()
             if data == {"op": "catalogue"}:
@@ -190,8 +219,6 @@ class DesktopTeam:
             return self._ask(data, direct_dialogue)
         except (ValueError, KeyError, TypeError, CompanionError, OSError):
             return _blocked("WBP_DESKTOP_CHANGED", _CHANGED)
-        finally:
-            self.lock.release()
 
     def _ask(self, data: dict, direct_dialogue: tuple[str, ...]) -> dict:
         try:

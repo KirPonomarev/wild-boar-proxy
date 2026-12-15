@@ -13,8 +13,9 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+import uuid
 
-from wild_boar_proxy import desktop_bridge, desktop_mcp, desktop_team
+from wild_boar_proxy import desktop_bridge, desktop_mcp, desktop_responses, desktop_team, official_desktop
 from wild_boar_proxy.custom_client import API_ROLES, NativeClient, ROLES
 from wild_boar_proxy.custom_providers import DesktopProviders
 from wild_boar_proxy.external_models import credentials, http_client
@@ -66,6 +67,123 @@ class TeamTests(unittest.TestCase):
         revision = self.client._launch_snapshot()[-1]
         return desktop_team.DesktopTeam(self.client, mode, choices or {"Codex": "orchestrator", "DIP": "developer"},
                                         revision)
+
+    def window(self, team):
+        app = official_desktop.OfficialDesktop(self.client)
+        app.child = Mock()
+        app.child.poll.return_value = None
+        app.active = SimpleNamespace(version="fixture")
+        app.bridge = Mock(team=team)
+        app.bridge.connected.is_set.return_value = True
+        if team.direct:
+            app.overlay = Mock(spec=official_desktop.DirectOverlay, default="deepseek-flash")
+        else:
+            app.skill = Mock()
+        self.enterContext(patch.object(app, "_owns_window", return_value=True))
+        self.enterContext(patch.object(official_desktop.profile, "vendor_settings"))
+        return app
+
+    def test_change_live_defaults_preserves_receipts_and_does_not_dispatch_or_echo_custom_text(self):
+        team = self.team
+        app = self.window(team)
+        before = team.request({"op": "team"})["value"]["participants"]
+        previous = team.request(ask())["value"]
+        choices = {"Codex": {"custom": "Проверь сложение"}, "DIP": "free"}
+        result = app.change_roles("chatgpt_plus_api", choices, team.revision)
+        self.assertEqual((result["status"], result["machine_error_code"], result["opened"]), ("ok", "OK", True))
+        choices["Codex"]["custom"] = "Изменено"
+        for packet in (result, app.status(), app.focus()):
+            self.assertEqual(packet["liveMode"], "chatgpt_plus_api")
+            self.assertEqual(packet["liveRoles"], {"Codex": "custom", "DIP": "free"})
+            self.assertEqual(packet["answers"], 1)
+            self.assertNotIn("Проверь сложение", str(packet))
+        result["liveRoles"]["DIP"] = "tester"
+        self.assertEqual(app.status()["liveRoles"]["DIP"], "free")
+        self.assertEqual(before[1]["role"], "Разработчик")
+        self.assertEqual(team.request({"op": "team"})["value"]["primary_instruction"], "Проверь сложение")
+        self.assertEqual(team.request({"op": "participants"})["value"]["participants"][1]["role"], "Свободная")
+        self.assertEqual(team.deliveries[0]["receipt"], previous["receipt"])
+        self.assertEqual(team.request(ask())["machine_error_code"], "WBP_DESKTOP_DUPLICATE")
+        self.network.assert_called_once()
+        self.assertEqual(team.request(ask(task="Ещё вопрос"))["value"]["role"], "Свободная")
+        self.assertEqual(self.network.call_args.kwargs["payload"]["messages"],
+                         [{"role": "user", "content": "Ещё вопрос"}])
+        app.child.terminate.assert_not_called()
+        app.skill.verify.assert_called()
+
+    def test_invalid_or_busy_role_change_is_atomic_and_ownership_loss_stops_dispatch(self):
+        app = self.window(self.team)
+        revision, mode = self.team.revision, self.team.mode
+        valid = {"Codex": "planner", "DIP": "reviewer"}
+        with self.team.lock:
+            result = app.change_roles(mode, valid, revision)
+            self.assertEqual(result["machine_error_code"], "WBP_DESKTOP_BUSY")
+        for args in (("api_only", valid, revision), (mode, valid, "stale"), (mode, {"DIP": ""}, revision),
+                     (mode, dict(valid, Codex="free"), revision), (mode, dict(valid, DIP="unknown"), revision),
+                     (mode, dict(valid, DIP={"custom": "read ~/.codex/auth.json"}), revision)):
+            self.assertEqual(app.change_roles(*args)["status"], "blocked")
+        self.assertEqual(self.team.roles, {"Codex": "orchestrator", "DIP": "developer"})
+        self.assertEqual(self.team.request({"op": "team"})["status"], "ok")
+        app._owns_window.return_value = False
+        self.assertEqual(app.change_roles(mode, valid, revision)["machine_error_code"], "WBP_DESKTOP_PROFILE")
+        self.assertTrue(self.team.stopped.is_set())
+        self.assertEqual(self.team.roles["DIP"], "developer")
+        self.network.assert_not_called()
+
+    def test_role_changes_are_bound_to_the_actual_window_and_current_profile(self):
+        team = self.make("chatgpt_only", {"Codex": ""})
+        args = ("chatgpt_only", {"Codex": "reviewer"}, team.revision)
+        closed = official_desktop.OfficialDesktop(self.client)
+        self.assertEqual(closed.change_roles(*args)["machine_error_code"], "WBP_CUSTOM_CLOSED")
+        app = self.window(team)
+        self.engine.pin = {"st_ino": 77}
+        self.assertEqual(app.change_roles(*args)["machine_error_code"], "WBP_DESKTOP_PROFILE")
+        self.assertTrue(team.stopped.is_set())
+        self.assertEqual(team.roles, {"Codex": ""})
+        self.network.assert_not_called()
+
+    def test_only_read_only_settings_can_coexist_with_role_changes(self):
+        team = self.make("chatgpt_only", {"Codex": ""})
+        app = self.window(team)
+        self.client.process = Mock()
+        args = (team.mode, {"Codex": "planner"}, team.revision)
+        for mode, read_only in (("settings", False), ("api_only", True), ("chatgpt_plus_api", False)):
+            self.client.workspace = SimpleNamespace(mode=mode, inspect_only=read_only)
+            self.assertEqual(app.change_roles(*args)["machine_error_code"], "WBP_DESKTOP_BUSY")
+            self.assertEqual(team.roles, {"Codex": ""})
+        self.client.workspace = SimpleNamespace(mode="settings", inspect_only=True)
+        self.assertEqual(app.change_roles(*args)["liveRoles"], {"Codex": "planner"})
+        self.network.assert_not_called()
+
+    def test_direct_role_change_respects_history_and_rejects_changes_during_turn(self):
+        from tests.test_desktop_direct import message
+        team = self.make("api_only", {"DIP": "reviewer"})
+        app = self.window(team)
+        turns = desktop_responses.DirectTurns(team)
+        thread = str(uuid.uuid4())
+        meta = {"turn_id": str(uuid.uuid4()), "model": "deepseek-flash", "request_kind": "turn",
+                "agent_name": "/root", "thread_id": thread}
+        body = {"input": [message("Первый")], "model": meta["model"], "stream": True}
+        self.assertEqual(turns.send(body, meta, thread), "323")
+        result = app.change_roles("api_only", {"DIP": "free"}, team.revision)
+        self.assertEqual((result["liveMode"], result["liveRoles"], result["answers"]),
+                         ("api_only", {"DIP": "free"}, 1))
+        app.overlay.verify.assert_called_once()
+        self.network.assert_called_once()
+        context = turns._context
+
+        def while_in_flight(*args):
+            change = app.change_roles("api_only", {"DIP": "scanner"}, team.revision)
+            self.assertEqual(change["machine_error_code"], "WBP_DESKTOP_BUSY")
+            return context(*args)
+
+        body["input"] += [message("323", "assistant"), message("Второй")]
+        with patch.object(turns, "_context", side_effect=while_in_flight):
+            turns.send(body, dict(meta, turn_id=str(uuid.uuid4())), thread)
+        self.assertEqual(self.network.call_args.kwargs["payload"]["messages"], [
+            {"role": "user", "content": "Первый"}, {"role": "assistant", "content": "323"},
+            {"role": "user", "content": "Второй"}])
+        self.assertEqual([d["role"] for d in team.deliveries], ["Ревьюер", "Свободная"])
 
     def test_stdio_and_receipt(self):
         actions = start() + [packet("tools/call", 4, name="ask", arguments={"recipient": "Дип", "task": "17 × 19"})]

@@ -94,6 +94,31 @@ class NativeClientTests(TestCase):
             stop.assert_called_once_with(spawn.return_value)
             self.engine.close.assert_called_once_with("server-only")
 
+    def test_inspection_is_settings_only_without_a_key_channel(self):
+        self.engine.custom = True
+        child = mock.Mock(pid=90, stdin=io.BytesIO(), stdout=io.BytesIO(b'{"event":"ready","window":99}\n'))
+        child.poll.return_value = None
+        with (mock.patch.object(client, "_packaged_helper", return_value=Path("Bundle.app")),
+              mock.patch("wild_boar_proxy.custom_workspace.Workspace") as factory,
+              mock.patch.object(client.subprocess, "Popen", return_value=child) as spawn,
+              mock.patch.object(client.select, "select", return_value=([child.stdout], [], [])),
+              mock.patch.object(client, "Thread"), mock.patch.object(client.os, "pipe") as pipe):
+            factory.return_value.mode = "settings"
+            factory.return_value.open.return_value = {"event": "start"}
+            self.assertEqual(self.owner.launch("api_only", {}, inspect_only=True)["status"], "blocked")
+            self.assertEqual(self.owner.launch("settings", {}, inspect_only=True)["window"], 99)
+            self.assertIs(factory.return_value.inspect_only, True)
+            self.assertEqual(spawn.call_args.kwargs["pass_fds"], ())
+            self.assertEqual(len(spawn.call_args.args[0]), 1)
+            pipe.assert_not_called()
+            self.owner.settings_pane = "profiles"
+            self.assertTrue(self.owner.launch("settings", {}, inspect_only=True)["reused"])
+            self.assertEqual(json.loads(child.stdin.getvalue().splitlines()[-1]),
+                             {"event": "settings", "pane": "profiles"})
+            factory.return_value.inspect_only = False
+            self.assertEqual(self.owner.launch("settings", {}, inspect_only=True)["status"], "blocked")
+            spawn.assert_called_once()
+
     def test_unbundled_launch_cannot_find_a_sibling_app(self):
         with mock.patch.object(client, "__file__", str(Path(__file__).resolve())):
             self.assertEqual(self.owner.launch("chatgpt_plus_api", self.choices)["status"], "blocked")
