@@ -592,6 +592,10 @@ class ApiTransportAdapter:
         """Only an owning native worker can opt in, never a dispatch payload."""
         return None
 
+    def _completion_headers(self, route):
+        from .external_models.validate import _provider_headers
+        return _provider_headers(route, self._external_models_paths())
+
     def _live_dispatch(self, **kwargs: Any) -> dict[str, Any]:
         """B07_LIVE seam: real provider HTTP dispatch (credential-gated).
 
@@ -621,12 +625,9 @@ class ApiTransportAdapter:
             )
         try:
             from .external_models.http_client import request_json
-            from .external_models.validate import _provider_headers, _completion_url
+            from .external_models.validate import _completion_url
 
-            # _provider_headers requires paths — use the external models dir
-            # from the adapter instance.
-            paths = self._external_models_paths()
-            headers = _provider_headers(kwargs["route"], paths)
+            headers = self._completion_headers(kwargs["route"])
             completion_url = _completion_url(kwargs["route"])
         except Exception as exc:  # noqa: BLE001 - classified without exposing text
             return self._dispatch_failure_packet(
@@ -760,6 +761,8 @@ class ApiTransportAdapter:
 
     @staticmethod
     def _classify_live_error(exc: Exception) -> str:
+        if getattr(exc, "code", "") in ("WBP_KEY_MISSING", "WBP_KEY_ACCESS", "WBP_CUSTOM_KEY"):
+            return ERR_INVALID_CREDENTIAL
         machine_code = str(getattr(exc, "machine_error_code", "") or "").lower()
         message = str(exc).lower()
         combined = f"{machine_code} {message}"

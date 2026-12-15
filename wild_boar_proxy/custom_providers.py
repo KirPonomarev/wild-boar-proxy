@@ -24,6 +24,7 @@ from .custom_agent_bindings import default_agent_bindings, _has_mixed_confusable
 from .custom_local import check_text, directory, read_record, write_record
 from .deepseek_route_profile import build_deepseek_route_definition
 from .desktop_metrics import DesktopMetrics, NativeObservation
+from .desktop_connections import Connections
 from .external_models import credentials, routes
 from .external_models.contracts import ROUTE_SCHEMA_VERSION
 from .external_models.http_client import request_json
@@ -340,6 +341,7 @@ class DesktopProviders(ApiTransportAdapter):
 
     def __init__(self, root: Path, initial_registry: Callable[[], dict], *, allow_primary_only: bool = False):
         self.allow_primary_only = allow_primary_only
+        self.keys: Connections | None = None
         self._turn = local()
         self.metrics = DesktopMetrics(root)
         self.root = root
@@ -473,13 +475,36 @@ class DesktopProviders(ApiTransportAdapter):
         # _initial_route. Do not expand the general transport admission list.
         return provider_id in PROVIDERS
 
+    def use_keychain(self, base, store=None):
+        if self.keys is not None or not base.custom or base.root.parent != self.root:
+            raise ValueError("Invalid native connection scope")
+        self.keys = Connections(base, store)
+
+    def _slot_configured(self, slot):
+        if self.keys is None:
+            return self.has_key(slot["provider"])
+        base = _base(slot["provider"], slot["region"], slot["workspace"])
+        return self.keys.configured(slot["provider"], base)
+
     def _credential_presence(self, provider_id, route):
-        # This deployment has no ambient Keychain or environment fallback.
+        if self.keys is not None:
+            if provider_id == route.get("provider") and self.keys.configured(provider_id, route["base_url"]):
+                return True, "macos_keychain_reference"
+            return False, ""
         return (True, "external_models_broker") if self.has_key(provider_id) else (False, "")
+
+    def _completion_headers(self, route):
+        if self.keys is None:
+            return super()._completion_headers(route)
+        if route.get("enabled") is not True or route not in self.snapshot()[1]:
+            raise CompanionError("WBP_CUSTOM_REVISION", "Маршрут изменился. Обновите список подключений.")
+        return self.keys.headers(route["provider"], route["base_url"])
 
     def has_key(self, provider: str) -> bool:
         if provider not in PROVIDERS:
             return False
+        if self.keys is not None:
+            return self.keys.configured(provider)
         credentials.check_native_store(self.paths)
         return credentials.credential_status(self.paths, provider=provider)["credential_present"] is True
 
@@ -559,7 +584,7 @@ class DesktopProviders(ApiTransportAdapter):
         for slot in slots:
             if slot["transport"] == "cli" and not self.cli_ready(slot["provider"]):
                 raise CompanionError("WBP_CUSTOM_CLI", "Сначала подтвердите установку CLI и отдельный вход.")
-            if slot["transport"] == "api" and not self.has_key(slot["provider"]):
+            if slot["transport"] == "api" and not self._slot_configured(slot):
                 raise CompanionError("WBP_CUSTOM_KEY", "Сохраните ключ выбранного провайдера перед подключением.")
         write_record(self.path, data)
         # The transfer writer may undo only this exact local revision.
@@ -578,10 +603,12 @@ class DesktopProviders(ApiTransportAdapter):
 
         addresses = [{"alias": a["alias"], "names": sorted(_names(a))} for a in chat_actors(doc)] if doc else []
         owners = {key: key for key in PROVIDERS} | _RESERVED | _SHORTHAND | dict.fromkeys(_NATIVE, "primary")
-        return {"revision": doc.get("registry_revision", 0), "slots": slots, "defaults": self._reset_choice(),
+        keys = self.keys.summary(slots) if self.keys is not None else {}
+        return {**keys, "revision": doc.get("registry_revision", 0), "slots": slots, "defaults": self._reset_choice(),
                 "addresses": addresses, "nameOwners": owners,
                 "nameForms": {key: sorted(forms) for key, forms in _FORMS.items()},
                 "providers": [{"id": key, "label": spec.label, "regions": list(spec.regions), **catalogue_domains(key),
+                               **({"bases": spec.regions.copy()} if self.keys is not None else {}),
                                "models": list(spec.models), "key": self.has_key(key), "cli": key in CLI,
                                "cliReady": key in CLI and self.cli_ready(key)}
                               for key, spec in PROVIDERS.items()]}
@@ -590,6 +617,9 @@ class DesktopProviders(ApiTransportAdapter):
         base = _base(provider, region, workspace)
         if provider == "vercel":
             return self._models(provider, base, {"Accept": "application/json"}, "")
+        if self.keys is not None:
+            headers = self.keys.headers(provider, base)
+            return self._models(provider, base, headers, headers["Authorization"].removeprefix("Bearer "))
         if not self.has_key(provider):
             raise CompanionError("WBP_CUSTOM_KEY", "Сначала добавьте ключ этого провайдера.")
         try:
@@ -726,7 +756,7 @@ class DesktopProviders(ApiTransportAdapter):
             else:
                 record = next(r for r in records if r["route_id"] == identity)
                 state = ("disabled" if record["enabled"] is not True else
-                         "configured" if self.has_key(key) else "key_missing")
+                         "configured" if self._slot_configured(slot) else "key_missing")
                 ready = state == "configured"
             output.append({"alias": slot["alias"], "provider": key, "transport": slot["transport"],
                            "revision": doc["registry_revision"],

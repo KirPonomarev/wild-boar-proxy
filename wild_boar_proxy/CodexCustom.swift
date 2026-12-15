@@ -288,7 +288,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if busyNow {
             if busy == "discover" || busy == "settings" { return true }
-            if ["apply", "undo", "saveSlots", "resetSlots", "storeKey", "activate"].contains(busy) { return false }
+            if ["apply", "undo", "saveSlots", "resetSlots", "storeKey", "connectionKey", "activate"].contains(busy) { return false }
             return confirm("Остановить текущую задачу?", "Уже отправленный запрос может быть оплачен.", "Остановить и закрыть")
         }
         if let chat, !chat.project.s("change").isEmpty {

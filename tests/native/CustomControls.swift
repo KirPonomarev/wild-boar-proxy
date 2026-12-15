@@ -184,7 +184,8 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         if let action = menu.action, let target = menu.target {
             check(menu.sendAction(action, to: target), id, line: line)
         }
-        check(menu.indexOfSelectedItem == i || id == "context", id, line: line)
+        if id == "keyActions" { check(menu.indexOfSelectedItem == 0, id, line: line) }
+        else { check(menu.indexOfSelectedItem == i || id == "context", id, line: line) }
         ControlFixture.controls.insert(id)
         layout()
     }
@@ -885,6 +886,53 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
             click(v.links[1])
             if app.busyNow { expect("discover"); finish(["status":"blocked"]) }
             let selectedProvider = v.provider.indexOfSelectedItem
+            // A personal installation never lists models on a pane, service or region change.
+            let old = v.data
+            let oldConsent = ControlFixture.accept
+            let service = v.providers.firstIndex { $0.s("id") == "kimi" }!
+            var registered = v.providers
+            registered[service]["bases"] = ["Global":"https://api.moonshot.ai/v1", "China":"https://api.moonshot.cn/v1"]
+            v.data["providers"] = registered
+            v.data["keyRevision"] = "mock-revision"
+            v.data["keyBindings"] = [["provider":"kimi", "region":"Global", "workspace":"",
+                                      "base":"https://api.moonshot.ai/v1", "enabled":true, "affected":["Kim"]]]
+            v.populate(true)
+            choose(v.provider, service)
+            choose(v.region, 0)
+            check(v.providerIntro.stringValue.contains("Kim") && v.discover.isEnabled)
+            check(!v.keyActions.isHidden && !v.saveKey.isEnabled && !app.busyNow)
+            choose(v.region, 1)
+            check(!v.discover.isEnabled && v.keyActions.isHidden && !app.busyNow)
+            click(panel.profile)
+            click(v.links[1])
+            choose(v.region, 0)
+            check(ControlFixture.packets.isEmpty)
+            ControlFixture.accept = false
+            choose(v.keyActions, 3)
+            check(ControlFixture.packets.isEmpty && !app.busyNow)
+            ControlFixture.accept = true
+            for (index, operation) in [(1,"check"), (2,"disable"), (3,"delete")] {
+                choose(v.keyActions, index)
+                let action = expect("connectionKey")
+                check(action.s("operation") == operation && action.n("size") == 0)
+                check(action.s("revision") == "mock-revision" && action.s("region") == "Global")
+                check(action.s("base") == "https://api.moonshot.ai/v1" && action.count == 8)
+                finish()
+            }
+            v.data["keyBindings"] = [["provider":"kimi", "region":"Global", "workspace":"","enabled":false]]
+            v.refresh()
+            check(!v.discover.isEnabled)
+            choose(v.keyActions, 2)
+            check(expect("connectionKey").s("operation") == "enable")
+            finish()
+            ControlFixture.accept = oldConsent
+            v.data = old
+            v.populate(true)
+            choose(v.provider, selectedProvider)
+            if app.busyNow { expect("discover"); finish(["status":"blocked"]) }
+            click(panel.profile)
+            click(v.links[1])
+            if app.busyNow { expect("discover"); finish(["status":"blocked"]) }
             // Only synthetic input, with no credential pipe or provider.
             func pasteTestValue(_ value: String) {
                 v.secret.stringValue = value

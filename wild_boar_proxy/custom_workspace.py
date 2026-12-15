@@ -29,6 +29,7 @@ _FIELDS = {
     "settings": "", "saveSlots": "slots revision", "discover": "provider region workspace",
     "resetSlots": "revision defaults",
     "storeKey": "provider replace size", "enroll": "label", "activate": "profile", "reconnect": "",
+    "connectionKey": "provider region workspace base operation revision size",
     "openThread": "id", "fork": "thread revision id", "rename": "id title", "archive": "id archived",
     "project": "path", "closeProject": "", "files": "", "preview": "file", "attach": "files",
     "apply": "change", "discard": "change", "undo": "", "check": "recipe",
@@ -330,8 +331,29 @@ class Workspace:
         finally:
             self.state.writer_lock.release(fencing_token=str(grant["fencing_token"]))
 
+    def _key_action(self, data: dict, value: str) -> dict:
+        if self.inspect_only:
+            raise CompanionError("WBP_CUSTOM_INSPECT_ONLY", "Закройте Custom и заново откройте настройки.")
+        with self._writer():
+            self.require_profile()
+            if data["action"] == "connectionKey":
+                if self.providers.keys is None:
+                    raise ValueError("Unsupported key store")
+                team = self.providers.snapshot()[2]
+                message = self.providers.keys.change(data, value, team)
+            else:
+                if self.providers.keys is not None or not value:
+                    raise ValueError("File-based admission unavailable")
+                try:
+                    admit_native_credential(self.providers.paths, provider=data["provider"],
+                                            value=value, replace=data["replace"])
+                except (ValueError, KeyError):
+                    raise CompanionError("WBP_CUSTOM_KEY", "Ключ не сохранён. Проверьте формат и подтверждение замены.") from None
+                message = "Ключ сохранён локально. Проверьте список моделей."
+            return {**self.settings(), "message": message}
+
     def _preferences(self, action: str, data: dict, emit: Callable) -> dict:
-        if self._profile is not None and action != "storeKey":
+        if self._profile is not None:
             self.require_profile()
         if action == "discover":
             catalogue = self.providers.model_catalogue(data["provider"], data["region"], data["workspace"],
@@ -342,21 +364,6 @@ class Workspace:
             return {**catalogue, "provider": data["provider"],
                     "region": data["region"], "workspace": data["workspace"],
                     "message": message}
-        if action == "storeKey":
-            # Always drain this request's separate pipe before rejecting a stale
-            # window. Never let a later command consume the preceding secret.
-            value = _key_value(self.secure_fd, data["size"])
-            try:
-                with self._writer():
-                    if self._profile is not None:
-                        self.require_profile()
-                    admit_native_credential(self.providers.paths, provider=data["provider"],
-                                            value=value, replace=data["replace"])
-            except (ValueError, KeyError):
-                raise CompanionError("WBP_CUSTOM_KEY", "Ключ не сохранён. Проверьте формат и подтверждение замены.") from None
-            finally:
-                del value
-            return {**self.settings(), "message": "Ключ сохранён локально. Проверьте список моделей."}
         if action == "enroll":
             self.profiles.enroll(data["label"], emit, self.cancel)
             return {**self.settings(), "message": "Вход подтверждён. Выберите профиль и нажмите «Сделать активным»."}
@@ -642,7 +649,7 @@ class Workspace:
         if self.inspect_only and action not in ("settings", "discover"):
             raise CompanionError("WBP_CUSTOM_INSPECT_ONLY",
                                  "Чтобы внести изменения, закройте Custom и заново откройте настройки.")
-        if action in ("settings", "discover", "storeKey", "enroll", "activate", "saveSlots", "resetSlots"):
+        if action in ("settings", "discover", "enroll", "activate", "saveSlots", "resetSlots"):
             return self._preferences(action, data, emit)
         if self.mode == "settings":
             raise ValueError("Settings-only window")
@@ -713,15 +720,23 @@ class Workspace:
 
     def handle(self, data: dict, emit: Callable) -> dict:
         action = ""
+        value = ""
         try:
             action = _require(data)
+            key_action = action in ("storeKey", "connectionKey")
+            # Consume a valid frame before any profile/consent or writer check.
+            # Never let the next request consume a rejected window's draft.
+            if key_action and self.inspect_only and self.secure_fd < 0:
+                raise CompanionError("WBP_CUSTOM_INSPECT_ONLY", "Закройте Custom и заново откройте настройки.")
+            if key_action and (type(data["size"]) is not int or data["size"] != 0):
+                value = _key_value(self.secure_fd, data["size"])
             base = self.profiles.base
             if base.personal is not None:
                 from .personal_install import check
                 check(base)
                 if not base.personal.external or self.state.live_dispatch_authorized is not True:
                     raise CompanionError("WBP_SETUP_CONSENT", "Внешние API отключены в этом профиле.")
-            result = self._command(action, data, emit)
+            result = self._key_action(data, value) if key_action else self._command(action, data, emit)
             if self._profile is not None:
                 self.require_profile()
             return {"event": "result", "action": action, "status": "ok", **result}
@@ -732,6 +747,8 @@ class Workspace:
         except Exception:
             # Paths, model responses, RPC failures and credential inputs must never enter a UI error.
             error = _blocked("WBP_CUSTOM_INPUT", "Проверьте выбранные параметры и доступность данных.")
+        finally:
+            del value
         if self._profile is not None:
             try:
                 self.require_profile()

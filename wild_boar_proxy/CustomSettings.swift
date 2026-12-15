@@ -9,6 +9,17 @@ struct CatalogEndpoint: Equatable {
     let region: String
     let workspace: String
 
+    func binding(in spec: Packet) -> Packet? {
+        spec.rows("bindings").first {
+            $0.s("provider") == provider && $0.s("region") == region && $0.s("workspace") == workspace
+        }
+    }
+
+    func connected(_ spec: Packet) -> Bool {
+        if spec["bindings"] == nil { return spec.b("key") }
+        return binding(in: spec)?.b("enabled") == true
+    }
+
     var request: Packet {
         ["action": "discover", "provider": provider, "region": region, "workspace": workspace]
     }
@@ -271,9 +282,9 @@ final class Slot: Surface, NSComboBoxDelegate {
             hint.stringValue = selected.b("cliReady") ? "Одноразовый CLI с отдельным входом. Без доступа к проекту." :
                 "CLI недоступен. Нужны проверенная установка и отдельный вход через WBP."
             if !selected.b("cliReady") { hint.textColor = .systemOrange }
-        } else if isGateway && selected.b("key") {
+        } else if isGateway && endpoint.connected(selected) {
             hint.stringValue = "Задайте ID исполнителя или оставьте выбор Vercel. Списание зависит от настроек Gateway."
-        } else if selected.b("key") {
+        } else if endpoint.connected(selected) {
             hint.stringValue = discoveredAt == endpoint ?
                 "Каталог загружен. Доступ к модели подтвердит ответ." :
                 "Ключ сохранён. Выберите модель или введите её ID."
@@ -310,7 +321,16 @@ final class Settings: Surface, NSTextFieldDelegate {
     var panel: SettingsPanel?
     var index = 0
     var loaded = false
-    var providers: [Packet] { data.rows("providers") }
+    var personalKeys: Bool { !data.s("keyRevision").isEmpty }
+    var providers: [Packet] {
+        guard personalKeys else { return data.rows("providers") }
+        let bindings = data.rows("keyBindings")
+        return data.rows("providers").map { info in
+            var row = info
+            row["bindings"] = bindings.filter { $0.s("provider") == info.s("id") }
+            return row
+        }
+    }
     var profiles: [Packet] { data.rows("profiles") }
     private var pending: (endpoint: CatalogEndpoint, slot: Int?)?
     private var lastProbe: CatalogEndpoint?
@@ -329,11 +349,12 @@ final class Settings: Surface, NSTextFieldDelegate {
     }
     private var destination: String {
         let target = endpoint
+        if personalKeys && target.workspace.isEmpty { return spec.p("bases").s(target.region) }
         if target.workspace.isEmpty { return spec.p("domains").s(target.region) }
         let suffix = spec.p("workspaceDomains").s(target.region)
         guard !suffix.isEmpty, target.workspace.range(of: "^[a-z0-9][a-z0-9-]{0,58}$",
                                                       options: .regularExpression) != nil else { return "" }
-        return target.workspace + "." + suffix
+        return (personalKeys ? "https://" : "") + target.workspace + "." + suffix
     }
     private var endpoint: CatalogEndpoint {
         CatalogEndpoint(provider: spec.s("id"), region: region.titleOfSelectedItem ?? "",
@@ -357,10 +378,11 @@ final class Settings: Surface, NSTextFieldDelegate {
     let secret = entry("credential", "Вставьте ключ API", secure: true)
     let workspace = entry("workspace", "ID пространства Qwen, если нужен")
     let keyStatus = label("", 13, .medium, accent)
-    let credentialHeading = label("Ключ доступа", 17, .semibold, .labelColor)
+    let credentialHeading = label("Подключить сервис по ключу", 17, .semibold, .labelColor)
     let catalogHeading = label("Модели", 17, .semibold, .labelColor)
     let providerIntro = wrap("Ключ хранится в локальном хранилище WBP. Он не передаётся в чат, браузер или другим провайдерам.")
     let saveKey = Click("Сохранить ключ", "storeKey", primary: true)
+    let keyActions = popup("keyActions", "Действия с подключением")
     let discover = Click("Загрузить модели", "discover", symbol: "arrow.clockwise")
     let list = NSComboBox()
     let catalogInfo = wrap("Загружаются модели, доступные с вашим ключом. До проверки в списке показаны примеры ID.")
@@ -392,7 +414,10 @@ final class Settings: Surface, NSTextFieldDelegate {
         }
         panes[0].add(teamIntro, apply, restore)
         panes[1].add(column, right)
-        column.add(credentialHeading, provider, region, workspace, secret, keyStatus, providerIntro, saveKey)
+        column.add(credentialHeading, provider, region, workspace, secret, keyStatus, providerIntro, saveKey, keyActions)
+        keyActions.isHidden = true
+        keyActions.target = self
+        keyActions.action = #selector(manageKey)
         right.add(catalogHeading, list, discover, catalogInfo)
         panes[2].add(accountHeading, chosen, current, activate, addTitle, loginName, login, notice, deviceText)
         back.bind { [weak self] in
@@ -429,7 +454,7 @@ final class Settings: Surface, NSTextFieldDelegate {
             use[i].bind { [weak self] in self?.assign(i) }
             slot.changed = { [weak self] in
                 self?.refresh()
-                self?.loadModels(slot: i)
+                if self?.personalKeys == false { self?.loadModels(slot: i) }
             }
         }
         if config.b("settingsOnly") {
@@ -478,6 +503,7 @@ final class Settings: Surface, NSTextFieldDelegate {
         keyStatus.rect(22, 189, half - 44, 23)
         providerIntro.rect(22, 224, half - 44, 79)
         saveKey.rect(15, 321, 189, 36)
+        keyActions.rect(208, 321, half - 222, 36)
         catalogHeading.rect(21, y, half - 44, 26)
         list.rect(20, 68, half - 40, 30)
         discover.rect(15, 108, 210, 35)
@@ -501,7 +527,7 @@ final class Settings: Surface, NSTextFieldDelegate {
         for (j, pane) in panes.enumerated() { pane.isHidden = i != j }
         refresh()
         panel?.updateVisibility()
-        if i == 1 && lastProbe != endpoint { loadModels() }
+        if i == 1 && !personalKeys && lastProbe != endpoint { loadModels() }
     }
     func populate(_ keep: Bool) {
         let list = data.rows("slots")
@@ -566,7 +592,7 @@ final class Settings: Surface, NSTextFieldDelegate {
         configureProvider(keepingDraft: true)
         manualProvider = spec.s("id")
         refresh()
-        if secret.stringValue.isEmpty { loadModels() }
+        if !personalKeys && secret.stringValue.isEmpty { loadModels() }
     }
     @objc func chooseModel() { chosenModel = true }
     private func clearKeyDraft() {
@@ -581,11 +607,25 @@ final class Settings: Surface, NSTextFieldDelegate {
         let known = suggestedProvider == selected
         let explicit = manualProvider == selected
         let ready = loaded && !app.busyNow
-        discover.isEnabled = ready && !draft && (spec.b("key") || selected == "vercel")
-        saveKey.isEnabled = ready && !inspectOnly && (!draft || ((known || explicit) && !destination.isEmpty))
-        saveKey.emphasize(spec.b("key") ? "Заменить ключ" : "Сохранить ключ")
+        let binding = endpoint.binding(in: spec)
+        let saved = personalKeys ? binding != nil : spec.b("key")
+        discover.isEnabled = ready && !draft && (endpoint.connected(spec) || selected == "vercel")
+        saveKey.isEnabled = ready && !inspectOnly && ((!personalKeys && !draft) ||
+            (draft && (known || explicit) && !destination.isEmpty))
+        saveKey.emphasize(saved ? "Заменить ключ" : "Сохранить ключ")
+        keyActions.isHidden = binding == nil || inspectOnly
+        keyActions.isEnabled = ready && !draft && !keyActions.isHidden
+        keyActions.options(["Действия", "Проверить на Mac",
+                            binding?.b("enabled") == true ? "Отключить" : "Включить", "Удалить ключ"], value: "Действия")
         keyStatus.textColor = .secondaryLabelColor
-        if !draft {
+        if personalKeys && !draft {
+            keyStatus.stringValue = saved ? (endpoint.connected(spec) ? "Подключение сохранено" : "Подключение отключено") :
+                "Ключ не добавлен"
+            let note = selected == "vercel" ? "Публичный каталог не проверяет ключ." :
+                (saved ? affectedNames : "Вставьте ключ из кабинета сервиса. Хранение в Связке ключей Mac.")
+            providerIntro.stringValue = destination.isEmpty ? "Проверьте регион и ID пространства." :
+                "\(destination)\n\(note)"
+        } else if !draft {
             keyStatus.stringValue = spec.b("key") ? "Есть локальный ключ" : "Ключ не добавлен"
             providerIntro.stringValue = selected == "vercel" ?
                 "Один ключ для участников Vercel. Маршрут и списание зависят от настроек Gateway. Прямые ключи хранятся отдельно." :
@@ -599,6 +639,7 @@ final class Settings: Surface, NSTextFieldDelegate {
             keyStatus.stringValue = known ? "По формату · \(label)" : "Выбрано вручную · \(label)"
             let note: String
             if selected == "vercel" { note = "Публичный каталог не проверяет ключ." }
+            else if personalKeys { note = "Только для этого адреса." }
             else if region.numberOfItems > 1 { note = "Один ключ на все регионы этого провайдера." }
             else { note = "Доступ ещё не проверен." }
             providerIntro.stringValue = destination.isEmpty ? "Проверьте регион и ID рабочего пространства." :
@@ -624,7 +665,7 @@ final class Settings: Surface, NSTextFieldDelegate {
     @objc func changeEndpoint() {
         resetCatalog()
         updateKeyPreview()
-        if secret.stringValue.isEmpty { loadModels() }
+        if !personalKeys && secret.stringValue.isEmpty { loadModels() }
     }
     func controlTextDidChange(_ notification: Notification) {
         if notification.object as? NSTextField === secret {
@@ -677,11 +718,11 @@ final class Settings: Surface, NSTextFieldDelegate {
         let requested: CatalogEndpoint
         if let slot {
             let target = slots[slot]
-            guard target.active, !target.isCLI, target.selected.b("key") || target.isGateway else { return }
+            guard target.active, !target.isCLI, target.endpoint.connected(target.selected) || target.isGateway else { return }
             requested = target.endpoint
         } else {
             guard secret.stringValue.isEmpty else { return }
-            guard spec.b("key") || spec.s("id") == "vercel" else { return }
+            guard secret.stringValue.isEmpty, endpoint.connected(spec) || spec.s("id") == "vercel" else { return }
             requested = endpoint
             lastProbe = requested
         }
@@ -713,12 +754,40 @@ final class Settings: Surface, NSTextFieldDelegate {
             }
         }
     }
+    private var affectedNames: String {
+        let names = endpoint.binding(in: spec)?.strings("affected") ?? []
+        return names.isEmpty ? "Нет подключённых участников." : "Участники · " + names.joined(separator: ", ")
+    }
+
+    private func keyRequest(_ operation: String, size: Int = 0) -> Packet {
+        ["action":"connectionKey", "provider":endpoint.provider, "region":endpoint.region,
+         "workspace":endpoint.workspace, "base":destination, "operation":operation,
+         "revision":data.s("keyRevision"), "size":size]
+    }
+
+    @objc func manageKey() {
+        let index = keyActions.indexOfSelectedItem
+        keyActions.selectItem(at: 0)
+        guard self.index == 1, app.settings === self, app.page === self, !app.busyNow,
+              !inspectOnly, personalKeys, secret.stringValue.isEmpty, let item = endpoint.binding(in: spec),
+              !destination.isEmpty, (1...3).contains(index) else { return }
+        let operation = ["", "check", item.b("enabled") ? "disable" : "enable", "delete"][index]
+        let packet = keyRequest(operation)
+        if operation != "check" {
+            let title = keyActions.itemTitle(at: index)
+            let note = "\(endpoint.region) · \(destination)\n\(affectedNames)"
+            guard app.confirm("\(title) · \(spec.s("label"))?", note, title, cancelFirst: true) else { return }
+        }
+        app.request(packet)
+    }
+
     func storeKey() {
         guard !app.busyNow, !inspectOnly, index == 1, app.settings === self, app.page === self else { return }
         updateKeyPreview()
         guard saveKey.isEnabled else { return }
         let hint = suggestedProvider
-        let bytes = Data(secret.stringValue.clean.utf8)
+        var bytes = Data(secret.stringValue.clean.utf8)
+        defer { bytes.resetBytes(in: 0..<bytes.count) }
         clearKeyDraft()
         updateKeyPreview()
         guard bytes.count >= 8, bytes.count <= 2048, CommandLine.arguments.count == 2,
@@ -728,16 +797,24 @@ final class Settings: Surface, NSTextFieldDelegate {
             return
         }
         let mismatch = hint.flatMap { value in providers.first { $0.s("id") == value && value != spec.s("id") } }
-        if spec.b("key") || mismatch != nil {
-            let verb = spec.b("key") ? "Заменить" : "Сохранить"
+        let saved = personalKeys ? endpoint.binding(in: spec) != nil : spec.b("key")
+        let packet: Packet = personalKeys ? keyRequest(saved ? "replace" : "add", size: bytes.count) :
+            ["action":"storeKey", "provider":spec.s("id"), "replace":saved, "size":bytes.count]
+        if personalKeys || saved || mismatch != nil {
+            let verb = saved ? "Заменить" : "Сохранить"
             var note = mismatch.map { "Формат похож на \($0.s("label")). Вы выбрали другой сервис.\n" } ?? ""
-            note += destination
-            if spec.b("key") { note += "\nЗамена затронет всех участников с этим провайдером." }
+            if personalKeys {
+                note += "\(endpoint.region) · \(destination)\nСвязка ключей macOS. Запрос к сервису не отправляется."
+                if saved { note += "\n" + affectedNames }
+            } else {
+                note += destination
+                if saved { note += "\nЗамена затронет всех участников с этим провайдером." }
+            }
             if !app.confirm("\(verb) ключ \(spec.s("label"))?", note, verb) { return }
         }
         do {
             try FileHandle(fileDescriptor: fd, closeOnDealloc: false).write(contentsOf: bytes)
-            app.request(["action": "storeKey", "provider": spec.s("id"), "replace": spec.b("key"), "size": bytes.count])
+            app.request(packet)
         } catch {
             status.textColor = .systemRed
             status.stringValue = "Защищённый канал недоступен. Откройте настройки заново."
@@ -794,7 +871,7 @@ final class Settings: Surface, NSTextFieldDelegate {
         }
         if reply.s("action") == "discover" { receiveCatalog(reply) }
         refresh()
-        if reply.s("action") == "storeKey", reply.s("status") == "ok" {
+        if ["storeKey","connectionKey"].contains(reply.s("action")), reply.s("status") == "ok" {
             for slot in slots where slot.selected.s("id") == spec.s("id") { slot.resetCatalog() }
             resetCatalog()
             lastProbe = endpoint

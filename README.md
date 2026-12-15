@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.17**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.18**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.17 · Graphite Compact for macOS.** Keep an existing approved
+**0.9.18 · Graphite Compact for macOS.** Keep an existing approved
 deployment on its original separate profile. On a clean test Mac the new
 native setup flow can provision separate personal profiles. The official
 client supplies its interface, model selector, reasoning controls, project
@@ -412,22 +412,31 @@ separate WBP workspace.
 
 #### Selecting an external chat model
 
-In **Настройки → Провайдеры**, paste a key into the secure field or select
-the service manually first. As of 15 December 2026, local suggestions use
+In the native app open **Настройки → Провайдеры → Подключить сервис по ключу**.
+Use a key issued by the model service or gateway. You can paste it into the
+secure field or select the service first. Local suggestions use
 public examples from [Vercel Labs](https://github.com/vercel-labs/deepsec/blob/main/docs/vercel-setup.md),
 [OpenRouter](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-key)
 and [Groq](https://console.groq.com/docs/production-readiness/security-onboarding).
 WBP cannot verify a key from its format. Other formats require an explicit
 selection. Confirm the displayed domain, region and any Qwen workspace
-before saving. One saved key is shared across that provider's participants
-and regions. Switching panes clears the draft. Editing the key suspends
-catalogue loading. **Сохранить ключ** writes locally, and **Загрузить модели**
+before saving. Participants using that connection share a key. Other
+regions and Qwen workspaces need their own confirmation and key. Changing
+panes clears the draft. **Сохранить ключ** uses the personal macOS Keychain.
+**Действия** checks local access, disables, enables or removes a binding.
+After a local build update macOS may ask for access again. Cancelling leaves
+the previous item untouched. Earlier provider files stay in place for
+rollback and are never imported or used as fallback by this native build.
+Obtain a fresh key from the service before enabling API use. Replace any
+previously disclosed key there and save the new one only in the secure field.
+Use the previous build only with separately verified credentials.
+The settings view makes no automatic discovery calls. **Загрузить модели**
 requests the selected catalogue. Choose an ID, assign it to a slot
 and save the participants. A catalogue lookup makes no chat request.
 Only a completed reply confirms access. WBP keeps saved choices and
 supports manual ID entry when a catalogue is unavailable.
 
-**Vercel AI Gateway.** Selecting this connection retrieves the
+**Vercel AI Gateway.** **Загрузить модели** retrieves the
 [public catalogue](https://vercel.com/docs/ai-gateway/models-and-providers)
 without a key. Only language models with compatible text input and output
 are offered. On failure, a previously cached list is labelled with its UTC

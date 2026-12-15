@@ -491,3 +491,14 @@ Schema migration and legacy import must use one transaction model:
 5. rollback
 
 No migration is considered successful if old and new state are partially mixed.
+
+### Native personal connections
+
+Version 1 connection metadata lives separately from the team in the private
+desktop directory. Its profile-scoped record holds a revision, opaque item
+identifiers, approved destinations and enabled flags. The only secret is a
+generic password in the user's macOS Keychain. Its lookup is scoped to WBP,
+the separate profile, item and approved destination. Neither the item nor
+its reference belongs in a transferable preset. Missing access, endpoint
+drift or cancelled authorization cannot trigger an alternate credential
+source. Existing file-based deployments are left intact for rollback.

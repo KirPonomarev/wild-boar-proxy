@@ -496,7 +496,9 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         v.catalogInfo.rect(0, 121, half, 51)
         v.providerIntro.rect(0, 148, half, 68)
         v.workspace.rect(0, 222, half, 32)
-        v.saveKey.rect(0, v.workspace.isHidden ? 222 : 266, half, 38)
+        let actionY: CGFloat = v.workspace.isHidden ? 222 : 266
+        v.saveKey.rect(0, actionY, v.keyActions.isHidden ? half : half - 122, 38)
+        v.keyActions.rect(half - 112, actionY, 112, 38)
         v.discover.rect(0, 178, half, 32)
         for (i, b) in v.use.enumerated() { b.rect(0, 222 + CGFloat(i) * 40, half, 32) }
 

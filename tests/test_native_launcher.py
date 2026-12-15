@@ -499,12 +499,23 @@ class ControllerIntegrationTests(unittest.TestCase):
             send.assert_called_once()
 
     def test_private_status_roundtrip_uses_only_fixture_team_and_no_dispatch(self):
+        from tests.test_desktop_connections import MemoryItems
         from tests.test_custom_workspace import WorkspaceTests
         fixture = WorkspaceTests()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
+        # A legacy provider file cannot authorize native dispatch. Add an
+        # approved destination explicitly, then reopen with no key reads.
+        with patch("wild_boar_proxy.mac_credentials.MacKeychain.read", side_effect=AssertionError):
+            fixture.providers.use_keychain(fixture.base, MemoryItems())
+            self.assertFalse(fixture.providers.connections()[0]["ready"])
+            options = fixture.providers.catalogue()
+            fixture.providers.keys.change(dict(provider="deepseek", region="Global", workspace="",
+                                               base="https://api.deepseek.com", operation="add",
+                                               revision=options["keyRevision"]), "fixture-service-key", options["slots"])
         with (patch.object(panel, "owner_authorization_phrase_present", return_value=True),
               patch.object(fixture.base, "_verify_profile"),
+              patch("wild_boar_proxy.mac_credentials.MacKeychain.read", side_effect=AssertionError) as read_key,
               patch.object(panel.NativeClient, "launch") as start):
             root = fixture.base.root.parent
             read, write = os.pipe()
@@ -517,6 +528,8 @@ class ControllerIntegrationTests(unittest.TestCase):
                 reply = json.loads(replies.readline())
                 self.assertEqual(reply["status"], "ok")
                 self.assertTrue(reply["primaryReady"] and reply["apiReady"])
+                read_key.assert_not_called()
+                self.assertNotIn("fixture-service-key", str(reply))
                 self.assertEqual([a["alias"] for a in reply["actors"]], ["Codex", "DIP"])
                 self.assertNotIn("unit-value-only", str(reply))
                 self.assertNotIn(fixture.base.account_sha256, str(reply))

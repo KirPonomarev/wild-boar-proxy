@@ -2673,3 +2673,15 @@ core command packet wrapping the proof summary. Every scenario packet passes
 key value (`sk-...`) appears in any packet body.
 
 Live exact-response proof is reserved for W13.
+
+### Personal desktop connection settings
+
+The private AppKit pipe accepts `connectionKey` with exactly `provider`,
+`region`, `workspace`, `base`, `operation`, `revision` and `size`. Add and
+replace use a separate bounded descriptor. Check, disable, enable and delete
+have size zero. The server verifies the displayed destination, current profile
+and team revision under the writer lock. These actions have no network effect.
+The settings reply exposes destination, enabled state and affected names.
+Presence of a reference does not prove access or a successful model call.
+Model listing and generation use the exact same approved destination.
+Legacy file admission is unavailable on this channel in Keychain mode.

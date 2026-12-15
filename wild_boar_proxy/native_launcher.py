@@ -399,6 +399,7 @@ def run(root: Path, companion, authorization: str | None, source: BinaryIO, sink
         return 2
     managed = root / "managed"
     providers = DesktopProviders.for_native(root)
+    providers.use_keychain(companion)
     state = WorkflowControlState(
         registry_loader=providers.registry, adapter=providers,
         lease_root=managed / "workflow-leases", live_dispatch_authorized=personal is None or personal.external,
