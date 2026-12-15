@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.26**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.27**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.26 · Graphite Compact for macOS.** The Apple Silicon DMG targets
+**0.9.27 · Graphite Compact for macOS.** The Apple Silicon DMG targets
 macOS 14.0 for both WBP interfaces. This is a compilation target.
 The separately installed official Codex client has its own requirements.
 Keep an existing approved
@@ -196,7 +196,9 @@ unsent role instructions after it verifies the same profile, team and
 permissions. DeepSeek keeps separate choices for **Codex + API** and
 **Только API**. Reconnecting never resends a launch request. The draft
 exists only in that panel's memory. Switching profiles, changing the team
-or closing WBP discards it. This applies only to the role fields in WBP.
+or closing WBP discards it. Replacing an active key invalidates the draft
+even when the displayed participant name and readiness stay the same.
+This applies only to the role fields in WBP.
 
 To erase a signed-out profile, click its name and choose **Удалить локальный
 профиль…**. Check the number and confirm only after saving any work you need
@@ -374,7 +376,8 @@ The bundled guide explains this shorthand to the current Codex model.
 The model interprets the text. An isolated tool test can verify the route
 and the outgoing fields, but cannot prove what a particular model will
 interpret in the official client. In **Только API** use the launcher's
-role picker. Returning to 0.9.14 removes the one-step instruction field.
+role picker for the default and an addressed command for one task.
+Returning to 0.9.14 removes the one-step instruction field.
 
 #### Direct API in Codex
 
@@ -388,6 +391,19 @@ model before addressing a different participant by name. When two agents
 use the same provider, use their individual names. WBP checks a leading
 address against the current roster before sending. A shared name, missing
 task, conflicting selection or list of recipients stops the request.
+
+Starting in 0.9.27, if the client passes the command through to WBP,
+`$wbp /team`, `$wbp /status`, `$wbp /model`, `$wbp /roles` and
+`$wbp /help` show local information without a model request. Earlier
+versions can send these strings as paid tasks. Check the version first.
+
+With DIP selected, try `$wbp /review @Дип проверь 17 × 19 = 323` for one
+review, `$wbp /free @Дип назови столицу Италии` for one free-form turn or
+`$wbp /custom @Дип «Ответь числом» Сколько будет 17 × 19?` for a one-time
+instruction. Each complete task can cost one API request. Include everything
+needed for that task. WBP sends it without previous turns and starts fresh
+with the saved role on the next ordinary message. **Свободная** removes
+the role instructions. Provider charges and profile protections still apply.
 
 In 0.9.20, a retired name followed by a comma could send the message to
 the current picker selection. Use 0.9.21 or later for this check. WBP
@@ -827,8 +843,11 @@ Free-form instructions can contain personal details the checks cannot detect.
    to leave the roster unchanged. A change of profile invalidates the preview.
 3. **Применить** adds new API participants to the local roster. Existing
    connections stay in place. If names collide, check the suggested suffix
-   before accepting. A full roster or an unresolved conflict blocks the
-   change. WBP checks the resulting team before accepting its roles and
+   before accepting. If the combined team would exceed three places,
+   select which participants to keep and which to add. For a missing named
+   service, connect it first or explicitly select the available subset.
+   Review every removal and changed number. A final confirmation is required.
+   WBP checks the resulting team before accepting its roles and
    graph settings. If that check fails it reverts its own write, preserving
    any subsequent edit. Refresh the status if recovery cannot be confirmed.
    Check each local connection before opening Custom.
@@ -843,8 +862,17 @@ in the import preview. Schema 2 stores a digest of the address, omitting
 the URL. Earlier versions cannot import schema 2. CLI slots, Qwen workspace
 overrides and gateway pins require manual configuration. Standard API slots use the preset for the
 specified region and start with thinking off. A previous 0.9.16 build
-can read the saved team. It has no import menu. Import merges participants.
-It cannot restore a previous login or remove later entries.
+can read the saved team. It has no import menu. Import never restores a login.
+
+For a local rollback in 0.9.27, use **Файл → Создать копию для отката…**.
+Verify the instructions before saving. The private copy also remembers
+reasoning levels and automatic naming. **Файл → Восстановить из копии…**
+lists up to 50 recent copies for this profile on this Mac. Review the
+replacement roster, roles and graph options before confirming. Reconnect
+missing services separately. This operation keeps your current key store.
+To return to 0.9.26, first restore your preferred team in 0.9.27, save
+drafts, close Custom and WBP, and reinstall the previous local app. The
+previous launcher cannot read the local rollback menu.
 
 ### Manual WBP updates on Apple Silicon
 

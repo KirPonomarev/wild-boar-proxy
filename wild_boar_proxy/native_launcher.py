@@ -8,6 +8,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 from typing import BinaryIO
 import uuid
@@ -83,7 +84,12 @@ class Launcher:
         if personal is not None:
             from .personal_install import options
             choices = options(self.client.companion)
-        binding, registry, connections, revision = self.client._launch_snapshot()
+        selection = None
+        if self._draft_key:
+            snapshot, selection = self.client._launch_with_selection()
+        else:
+            snapshot = self.client._launch_snapshot()
+        binding, registry, connections, revision = snapshot
         selected, engine = Profiles(self.client.companion).capture()
         if binding != selected:
             raise CompanionError("WBP_CUSTOM_LAUNCH_CHANGED", _CHANGED)
@@ -157,7 +163,12 @@ class Launcher:
         desktop = {}
         if self.official is not None and (self.client.process is None or self.official.opened):
             desktop = self.official.status()
-        if self._draft_key and desktop.get("desktopState") == "ready" and not public["opened"]:
+        # A new controller has a new launch key. Compare only verified native
+        # bindings, including the generation of every active destination.
+        bound = coherent and (not external or (desktop_supported and isinstance(selection, str)
+                                               and re.fullmatch("[0-9a-f]{64}", selection) is not None))
+        if (self._draft_key and bound and public["primaryReady"]
+                and desktop.get("desktopState") == "ready" and not public["opened"]):
             # A local equality hint for restoring text on this panel only.
             # No serialized binding crosses the pipe. Launches still require
             # the controller's independently keyed and freshly issued revision.
@@ -170,7 +181,7 @@ class Launcher:
                     {k: v for k, v in row.items() if k not in ("created_at", "updated_at")}
                     for row in registry.get("slot_bindings", [])
                 ]
-            identity = [str(engine.root), binding, roster, connections,
+            identity = [str(engine.root), binding, roster, connections, selection,
                         [personal.receipt, personal.workspace] if personal else None,
                         {k: v for k, v in public.items() if k != "graph"}, desktop.get("desktopVersion")]
             data = json.dumps(identity, sort_keys=True, allow_nan=False).encode()
@@ -268,7 +279,8 @@ class Launcher:
                                               or request.get("mode", "chatgpt_only") != "chatgpt_only"):
                     return _blocked("WBP_SETUP_CONSENT", "Разрешите внешние API в настройках профиля.")
             if isinstance(request, dict) and request.get("action") in (
-                    "settings_export", "settings_preview", "settings_apply", "settings_cancel"):
+                    "settings_export", "settings_preview", "settings_apply", "settings_cancel",
+                    "settings_select", "settings_backup", "settings_backups", "settings_restore"):
                 from .settings_transfer import handle
                 return handle(self, request, pending)
             if (isinstance(request, dict) and request.keys() == {"action", "revision", "version"}

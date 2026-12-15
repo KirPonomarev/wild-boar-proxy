@@ -7,6 +7,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 import re
 import uuid
 
@@ -15,6 +16,7 @@ from .custom_client import API_ROLES, _options
 from .custom_local import check_text, read_record, write_record
 from .custom_providers import _configuration
 from .desktop_team import roster_names
+from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
 from .web_workflow_control import chat_actors
 from .workflow_companion import CompanionError, MAX_EXTERNAL_ACTORS, _blocked
 
@@ -61,11 +63,13 @@ def _roster_destinations(slots):
     return list(by_name.values())
 
 
-def _local_destinations(people, bindings):
+def _local_destinations(people, bindings, unavailable):
     """Resolve hints against a local allowlist. Never accept a URL from a file."""
+    eligible = []
     for row in people:
         _check(type(row) is dict and "service" not in row)
         if "connection" not in row:
+            eligible.append(row)
             continue
         hint = row.pop("connection")
         _check(type(hint) is dict and hint.keys() == {"name", "base_sha256"}
@@ -75,10 +79,22 @@ def _local_destinations(people, bindings):
         _check(re.fullmatch(r"[^\W_][\w .-]{0,35}", name) and name == hint["name"])
         matches = [b for b in bindings if b["provider"] == row["provider"]
                    and b["region"] == row["region"] and _reference(b) == hint]
+        if not matches and unavailable is not None:
+            _slot(row)
+            unavailable.append(name)
+            continue
         if len(matches) != 1:
-            raise CompanionError("WBP_TRANSFER_CONNECTION", f"Сначала подключите «{name}» в разделе «Провайдеры» "
-                                 "на этом Mac. Сверьте название, адрес и регион с исходным Mac.")
+            raise _unavailable(name)
         row["service"] = {k: matches[0][k] for k in ("name", "base")}
+        eligible.append(row)
+    if not eligible and unavailable:
+        raise _unavailable(unavailable[0])
+    return eligible
+
+
+def _unavailable(name):
+    return CompanionError("WBP_TRANSFER_CONNECTION", f"Сначала подключите «{name}» в разделе «Провайдеры» "
+                          "на этом Mac. Сверьте название, адрес и регион с исходным Mac.")
 
 
 def _slot(actor):
@@ -99,7 +115,7 @@ def _validate(slots: list) -> list:
     return actors
 
 
-def decode(raw: str, *, bindings=()) -> dict:
+def decode(raw: str, *, bindings=(), unavailable=None) -> dict:
     _check(isinstance(raw, str) and len(raw.encode("utf-8")) <= _LIMIT)
     data = json.loads(raw, object_pairs_hook=_unique)
     _check(isinstance(data, dict) and data.keys() == {"format", "schema", "graph", "codex", "participants"})
@@ -109,7 +125,7 @@ def decode(raw: str, *, bindings=()) -> dict:
     _check(isinstance(people, list) and len(people) <= MAX_EXTERNAL_ACTORS)
     _check(all(type(p) is dict for p in people))
     _check((data["schema"] == 2) == any("connection" in p for p in people))
-    _local_destinations(people, bindings)
+    people = data["participants"] = _local_destinations(people, bindings, unavailable)
     team = _validate([_slot(p) for p in people])
     _options(team, dict(zip([a["alias"] for a in team],
                             [data["codex"], *(p["role"] for p in people)], strict=True)), allow_free=True)
@@ -208,6 +224,115 @@ class Proposal:
     data: dict
     summary: str
     key_revision: str | None
+    kind: str = "merge"
+    keep: tuple[int, ...] | None = None
+    backup: dict | None = None
+    copy_scope: str | None = None
+
+
+def _backup_scope(client):
+    """Local only. No path, profile ID or credential in a copy or on the pipe."""
+    binding = client._launch_snapshot()[0]
+    parent = client.state.adapter.path.parent
+    _check(binding.account and binding.profile)
+    # The OS can assign another device number after reboot.
+    scope = [str(parent.resolve(strict=True)), parent.stat().st_ino, binding.account, binding.profile]
+    return parent, hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+
+
+def _backup_id(scope, doc):
+    return hashlib.sha256(json.dumps([scope, doc], sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def _caption(doc):
+    _check(doc.keys() == {"version", "created", "settings", "options"}
+           and re.fullmatch(r"\d+\.\d+\.\d+", doc["version"])
+           and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z", doc["created"]))
+    return f"WBP {doc['version']} · {doc['created'][:19].replace('T', ' ')} UTC"
+
+
+def _copy_path(parent, scope, ident):
+    _check(isinstance(ident, str) and re.fullmatch("[0-9a-f]{64}", ident))
+    return parent / f"rollback-{scope}-{ident}.json"
+
+
+def _read_copy(client, ident):
+    parent, scope = _backup_scope(client)
+    doc = read_record(_copy_path(parent, scope, ident), _LIMIT + 4096)
+    _check(ident == _backup_id(scope, doc))
+    _caption(doc)
+    return doc
+
+
+def _copies(client):
+    parent, scope = _backup_scope(client)
+    entries = []
+    for path in parent.glob(f"rollback-{scope}-*.json"):
+        ident = path.stem.rsplit("-", 1)[-1]
+        try:
+            doc = read_record(path, _LIMIT + 4096)
+            _check(path == _copy_path(parent, scope, ident) and ident == _backup_id(scope, doc))
+            entries.append((doc["created"], {"id": ident, "caption": _caption(doc)}))
+        except (ValueError, KeyError, TypeError, RecursionError, OSError, CompanionError):
+            continue
+    return [entry for _, entry in sorted(entries, key=lambda x: x[0], reverse=True)[:50]]
+
+
+def _indices(numbers, size):
+    _check(isinstance(numbers, list) and len(numbers) <= size
+           and all(type(n) is int and 0 <= n < size for n in numbers)
+           and numbers == sorted(set(numbers)))
+    return tuple(numbers)
+
+
+def _choice(row):
+    target = row.get("service", {}).get("name") or row["provider"]
+    return f"{row['alias']} · {target} · {row['model'] or row.get('transport', '')}"
+
+
+def _details(row):
+    if row["transport"] != "api":
+        return _choice(row)
+    naming = "автоимя" if row.get("automaticName") else "имя вручную"
+    return f"{_choice(row)} · {row['region']} · рассуждение {row['thinking']} · {naming}"
+
+
+def _plan(slots, data, keep=None, backup=None):
+    people = data["participants"]
+    if backup is not None:
+        # A local restore preserves order and options. A portable import
+        # never accepts these extra fields from the user-selected file.
+        options = backup["options"]
+        _check(type(options) is list and len(options) == len(people))
+        merged, changes = [], []
+        for p, option in zip(people, options):
+            _check(type(option) is dict and option.keys() <= {"automaticName", "thinking"}
+                   and type(option.get("automaticName", False)) is bool)
+            saved = {**_slot(p), **option}
+            if not saved["nicknames"]:
+                del saved["nicknames"]
+            merged.append(saved)
+            changes.append((p, p["alias"], False))
+        _validate(merged)
+    else:
+        base = slots if keep is None else [slots[i] for i in keep]
+        merged, changes = _merge(base, people)
+        if people and any(row["transport"] != "api" for row in merged):
+            raise CompanionError("WBP_TRANSFER_CLI", "Для работы в Codex оставьте в команде только участников API.")
+    lines = []
+    if backup is not None:
+        lines.append("Восстановление на этом Mac · " + _caption(backup))
+    if backup is not None or keep is not None:
+        for i, current in enumerate(slots):
+            new = next((j for j, row in enumerate(merged) if row == current), None)
+            if new is None:
+                lines.append(f"Убрать из команды @{i + 2} · {_details(current)}")
+            elif new != i:
+                lines.append(f"{current['alias']} · @{i + 2} → @{new + 2} · agent_{i + 1} → agent_{new + 1}")
+        lines.append("Итоговый состав\n" + ("\n".join(f"@{i+2} · {_details(row)}"
+                                                     for i, row in enumerate(merged)) or "Только Codex"))
+    lines.append(describe(data, changes))
+    return merged, changes, "\n\n".join(lines)
 
 
 def _local_keys(adapter):
@@ -271,40 +396,95 @@ def handle(launcher, request, pending):
                    and pending.revision == rev and request["confirm"] == pending.acknowledgement)
             return ok
         version, slots = _ready(launcher, rev)
-        if action == "settings_export":
+        if action == "settings_backups":
+            _check(request.keys() == {"action", "revision"})
+            return {**ok, "backups": _copies(client)}
+        if action in ("settings_export", "settings_backup"):
             _check(request.keys() == {"action", "revision", "roles", "graph"})
             if any(not _readable(s) for s in slots):
                 raise CompanionError("WBP_TRANSFER_ENDPOINT", "Для CLI, рабочих пространств и закреплённых шлюзов нужна ручная настройка.")
             raw = export(slots, request["roles"], request["graph"])
             data = decode(raw, bindings=_roster_destinations(slots))
-            return {**ok, "contents": raw, "summary": describe(data, [(p, p["alias"], False) for p in data["participants"]])}
-        if action == "settings_preview":
-            _check(request.keys() == {"action", "revision", "contents"})
-            bindings, key_revision = _local_keys(client.state.adapter)
-            data = decode(request["contents"], bindings=bindings)
-            _, changes = _merge(slots, data["participants"])
+            preview = describe(data, [(p, p["alias"], False) for p in data["participants"]])
+            if action == "settings_export":
+                return {**ok, "contents": raw, "summary": preview}
+            doc = {"version": WORKFLOW_DESKTOP_RELEASE_VERSION, "created": utc_now(), "settings": json.loads(raw),
+                   "options": [{k: s[k] for k in ("thinking", "automaticName") if k in s} for s in slots]}
+            scope = _backup_scope(client)[1]
             stamp = uuid.uuid4().hex
-            preview = describe(data, changes)
-            launcher.proposal = Proposal(rev, stamp, data, preview, key_revision)
+            preview += "".join("\n\n" + _details(s) for s in slots)
+            launcher.proposal = Proposal(rev, stamp, data, preview, None, "backup", backup=doc, copy_scope=scope)
+            return {**ok, "confirm": stamp, "summary": _caption(doc) + "\n\n" + preview}
+        if action in ("settings_preview", "settings_select", "settings_restore"):
+            bindings, key_revision = _local_keys(client.state.adapter)
+            keep, backup = None, None
+            unavailable = []
+            stamp = uuid.uuid4().hex
+            if action == "settings_restore":
+                _check(request.keys() == {"action", "revision", "backup"})
+                backup = _read_copy(client, request["backup"])
+                data = decode(json.dumps(backup["settings"], ensure_ascii=False), bindings=bindings)
+            elif action == "settings_select":
+                _check(request.keys() == {"action", "revision", "confirm", "keep", "take"}
+                       and pending is not None and pending.kind == "choose" and pending.revision == rev
+                       and request["confirm"] == pending.acknowledgement and key_revision == pending.key_revision)
+                keep = _indices(request["keep"], len(slots))
+                people = pending.data["participants"]
+                take = _indices(request["take"], len(people))
+                _check(take and len(keep) + len(take) <= MAX_EXTERNAL_ACTORS)
+                data = {**pending.data, "participants": [people[i] for i in take]}
+            else:
+                _check(request.keys() - {"interactive"} == {"action", "revision", "contents"}
+                       and type(request.get("interactive", False)) is bool)
+                data = decode(request["contents"], bindings=bindings,
+                              unavailable=unavailable if request.get("interactive") else None)
+            choose = bool(unavailable)
+            try:
+                if not choose:
+                    _, _, preview = _plan(slots, data, keep, backup)
+            except CompanionError as error:
+                if error.code not in ("WBP_TRANSFER_FULL", "WBP_TRANSFER_CLI") or not request.get("interactive"):
+                    raise
+                choose = True
+            if choose:
+                launcher.proposal = Proposal(rev, stamp, data, "", key_revision, "choose")
+                return {**ok, "confirm": stamp, "unavailable": unavailable, "localChoices": [_choice(s) for s in slots],
+                        "importChoices": [_choice(p) for p in data["participants"]]}
+            launcher.proposal = Proposal(rev, stamp, data, preview, key_revision,
+                                         "restore" if backup else "merge", keep, backup)
             return {**ok, "confirm": stamp, "summary": preview}
         _check(action == "settings_apply" and request.keys() == {"action", "revision", "confirm"}
-               and pending is not None and pending.revision == rev and request["confirm"] == pending.acknowledgement)
+               and pending is not None and pending.kind in ("backup", "restore", "merge")
+               and pending.revision == rev and request["confirm"] == pending.acknowledgement)
         state = client.state
         data = pending.data
-        if data["participants"] and state.live_dispatch_authorized is not True:
+        if pending.kind != "backup" and data["participants"] and state.live_dispatch_authorized is not True:
             raise CompanionError("WBP_TRANSFER_CONSENT", "Сначала настройте подключения API на этом Mac.")
         grant = state.writer_lock.acquire("custom-settings")
         if grant.get("status") != "ok":
             raise CompanionError("WBP_TRANSFER_BUSY", "Настройки заняты. Повторите просмотр.")
         try:
             _check(_ready(launcher, rev) == (version, slots))
+            if pending.kind == "backup":
+                doc = pending.backup
+                parent, scope = _backup_scope(client)
+                _check(pending.copy_scope == scope)
+                ident = _backup_id(scope, doc)
+                path = _copy_path(parent, scope, ident)
+                _check(not os.path.lexists(path))
+                write_record(path, doc)
+                _check(_read_copy(client, ident) == doc)
+                return {**ok, "backupSaved": True, "caption": _caption(doc)}
+            if pending.kind == "restore":
+                ident = _backup_id(_backup_scope(client)[1], pending.backup)
+                _check(_read_copy(client, ident) == pending.backup)
             _check(_local_keys(state.adapter)[1] == pending.key_revision)
             selected = client._launch_snapshot()[0]
-            merged, changes = _merge(slots, data["participants"])
-            _check(describe(data, changes) == pending.summary)
+            merged, changes, summary = _plan(slots, data, pending.keep, pending.backup)
+            _check(summary == pending.summary)
             roles = {"Codex": data["codex"], **{alias: row["role"] for row, alias, _ in changes}}
             transaction = (_import_team(state.adapter, merged, version)
-                           if len(merged) != len(slots) else nullcontext())
+                           if merged != slots else nullcontext())
             with transaction:
                 checking = True
                 launcher.presented = ""
@@ -315,6 +495,9 @@ def handle(launcher, request, pending):
                 _check(not changes or state.live_dispatch_authorized is True)
                 _check(_local_keys(state.adapter)[1] == pending.key_revision)
                 _check([a["alias"] for a in current["actors"]] == ["Codex", *(s["alias"] for s in merged)])
+                available = {r["id"] for r in current["roles"]}
+                _check(all(isinstance(value, dict) or value in available for value in roles.values()))
+                _check(not changes or current["desktopTeamSupported"] is True)
                 connections = {p["alias"]: p for p in current["actors"] if not p["primary"]}
                 for person, alias, _ in changes:
                     actual = connections[alias]

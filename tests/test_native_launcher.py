@@ -118,6 +118,7 @@ class NativeStartTests(unittest.TestCase):
 
         self.binding = ProfileBinding("example", "Local", "free", "a" * 64, ())
         self.capture.return_value = self.binding, self.engine
+        self.client._launch_with_selection.side_effect = lambda: (self.client._launch_snapshot(), "b" * 64)
         desktop = Mock(opened=False)
         desktop.status.return_value = {"desktopState": "ready", "desktopVersion": "1.2.3"}
         app = panel.Launcher(self.client, desktop, draft_window="fe21c8e3-d369-4260-8d35-dc52338a9572")
@@ -138,6 +139,47 @@ class NativeStartTests(unittest.TestCase):
         desktop.status.return_value = {"desktopState": "ready"}
         desktop.opened = True
         self.assertIsNone(tag())
+
+    def test_draft_scope_follows_the_active_binding_in_the_launch_snapshot(self):
+        from wild_boar_proxy.custom_profiles import ProfileBinding
+        from wild_boar_proxy.custom_providers import DesktopProviders
+
+        binding = ProfileBinding("example", "Local", "free", "a" * 64, ())
+        self.capture.return_value = binding, self.engine
+        adapter = Mock(spec=DesktopProviders)
+        adapter.keys = Mock()
+        adapter.public_connections.return_value = self.connections
+        adapter.snapshot.return_value = ({}, [], [{"alias": "DIP"}])
+        state = Mock(live_dispatch_authorized=True, adapter=adapter)
+        state.registry_document.return_value = self.registry
+        desktop = Mock(opened=False)
+        desktop.status.return_value = {"desktopState": "ready", "desktopVersion": "1.2.3"}
+        app = panel.Launcher(panel.NativeClient(self.engine, state), desktop,
+                             draft_window="fe21c8e3-d369-4260-8d35-dc52338a9572")
+
+        def status():
+            with patch("wild_boar_proxy.custom_profiles.Profiles") as profiles:
+                profiles.return_value.capture.return_value = binding, self.engine
+                reply = app.handle({"action": "status"})
+            self.assertEqual(reply["status"], "ok", reply)
+            return reply
+
+        # A key replacement leaves the displayed name, model and readiness unchanged.
+        adapter.keys.selection.side_effect = ["b" * 64, "b" * 64, "c" * 64]
+        first, same, replaced = status(), status(), status()
+        self.assertEqual(adapter.keys.selection.call_count, 3)
+        self.assertEqual(first["draftScope"], same["draftScope"])
+        self.assertNotEqual(first["revision"], replaced["revision"])
+        self.assertNotEqual(first["draftScope"], replaced["draftScope"])
+        self.assertNotIn("c" * 64, json.dumps(replaced))
+        adapter.keys = None
+        self.assertNotIn("draftScope", status())
+        adapter.keys = Mock()
+        adapter.keys.selection.return_value = "incomplete"
+        self.assertNotIn("draftScope", status())
+        adapter.keys.selection.return_value = "b" * 64
+        self.connections[0]["transport"] = self.actors[1]["transport"] = "cli"
+        self.assertNotIn("draftScope", status())
 
     def test_idle_status_and_all_roles(self):
         self.assertEqual(self.panel.handle(self.request)["status"], "blocked")

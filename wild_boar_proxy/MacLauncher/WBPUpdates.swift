@@ -6,6 +6,11 @@ import UniformTypeIdentifiers
 
 // Manual handoff only. Never mount, execute, replace or upload the selected file.
 enum WBPUpdates {
+    private static let beforeReplacement =
+        "Перед заменой завершите запросы, сохраните черновики и закройте Custom. " +
+        "В WBP выберите «Файл → Создать копию для отката…». Убедитесь, что копия сохранена на этом Mac, " +
+        "затем закройте WBP. Оставьте прежний DMG для возврата."
+
     enum Channel: String, CaseIterable {
         case stable, beta
         var title: String { self == .stable ? "Стабильный" : "Тестовый" }
@@ -80,7 +85,7 @@ enum WBPUpdates {
         guard window.attachedSheet == nil else { return }
         let alert = NSAlert()
         alert.messageText = "Обновления WBP"
-        alert.informativeText = "Установлена версия \(current) · Apple Silicon\n\nЗагрузите DMG из GitHub Releases. Для тестовой версии выберите выпуск с пометкой Pre-release. Перед заменой завершите запросы и сохраните черновики. Для копии команды выберите «Файл → Сохранить настройки команды…»."
+        alert.informativeText = "Установлена версия \(current) · Apple Silicon\n\nЗагрузите DMG из GitHub Releases. Для тестовой версии выберите выпуск с пометкой Pre-release.\n\n" + beforeReplacement
         let choice = NSSegmentedControl(labels: Channel.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
         choice.selectedSegment = 0
         choice.sizeToFit()
@@ -136,7 +141,7 @@ enum WBPUpdates {
                 let ok = image.matches(expected)
                 DispatchQueue.main.async {
                     if ok {
-                        notice(window, "SHA-256 совпадает", "\(image.url.lastPathComponent)\n\nПодпись локальная. Проверяйте источник загрузки. Перед заменой завершите запросы, сохраните черновики, закройте Custom и WBP. Оставьте прежний DMG для возврата.")
+                        notice(window, "SHA-256 совпадает", "\(image.url.lastPathComponent)\n\nПодпись локальная. Проверяйте источник загрузки.\n\n" + beforeReplacement)
                     } else {
                         notice(window, "Проверка не пройдена", "Файл недоступен или его SHA-256 отличается. Не устанавливайте этот образ.")
                     }

@@ -243,6 +243,185 @@ class SettingsTransferTests(unittest.TestCase):
             with self.assertRaises((ValueError, CompanionError)):
                 example(actor)
 
+    def test_choose_part_of_a_full_roster_requires_new_confirmation(self):
+        self.providers.save([slot("Альфа"), slot("Бета", "kimi"), slot("Гамма", "glm")], 1)
+        self.refresh()
+        before = self.providers.path.read_bytes()
+        raw = example(slot("Дельта"), slot("Эпсилон", "kimi"))
+        prompt = self.ask("preview", contents=raw, interactive=True)
+        self.assertEqual(prompt["status"], "ok", prompt)
+        self.assertEqual((len(prompt["localChoices"]), len(prompt["importChoices"])), (3, 2))
+        self.assertIn("Бета", prompt["localChoices"][1])
+        self.assertIn("Эпсилон", prompt["importChoices"][1])
+        self.assertEqual(self.ask("apply", confirm=prompt["confirm"])["status"], "blocked")
+        for keep, take in (([0, 1, 2], [1]), ([], []), ([False], [0]), ([2, 0], [1]),
+                           ([1, 1], [1]), ([3], [0]), ([1], [-1]), ([1], [0, 0]), ("0", [1])):
+            prompt = self.ask("preview", contents=raw, interactive=True)
+            self.assertEqual(self.ask("select", confirm=prompt["confirm"], keep=keep, take=take)["status"],
+                             "blocked", (keep, take))
+        self.assertEqual(self.providers.path.read_bytes(), before)
+        for action in ("cancel", "apply"):
+            prompt = self.ask("preview", contents=raw, interactive=True)
+            check = self.ask("select", confirm=prompt["confirm"], keep=[0, 2], take=[1])
+            self.assertEqual(check["status"], "ok", check)
+            self.assertNotEqual(check["confirm"], prompt["confirm"])
+            self.assertIn("Бета", check["summary"])
+            self.assertIn("Гамма", check["summary"])
+            self.assertIn("Эпсилон", check["summary"])
+            self.assertNotIn("Дельта", check["summary"])
+            self.assertEqual(self.providers.path.read_bytes(), before)
+            self.assertEqual(self.ask(action, confirm=check["confirm"])["status"], "ok")
+        self.assertEqual([x["alias"] for x in self.providers.snapshot()[2]], ["Альфа", "Гамма", "Эпсилон"])
+        self.assertEqual(self.ask("apply", confirm=check["confirm"])["status"], "blocked")
+
+    def test_missing_service_can_only_be_omitted_by_an_explicit_choice(self):
+        extra = slot("Лес", "kimi")
+        extra["service"] = {"name": "Рабочий", "base": providers._base("kimi", extra["region"], "")}
+        raw = example(extra, slot("Сова"))
+        self.assertEqual(self.ask("preview", contents=raw)["machine_error_code"], "WBP_TRANSFER_CONNECTION")
+        self.assertEqual(self.ask("preview", contents=example(extra), interactive=True)["status"], "blocked")
+        prompt = self.ask("preview", contents=raw, interactive=True)
+        self.assertEqual(prompt["unavailable"], ["Рабочий"])
+        self.assertEqual(prompt["localChoices"], [])
+        self.assertEqual(len(prompt["importChoices"]), 1)
+        self.assertIn("Сова", prompt["importChoices"][0])
+        self.assertNotIn("summary", prompt)
+        self.assertEqual(self.ask("apply", confirm=prompt["confirm"])["status"], "blocked")
+        self.assertFalse(self.providers.path.exists())
+        prompt = self.ask("preview", contents=raw, interactive=True)
+        result = self.ask("select", confirm=prompt["confirm"], keep=[], take=[0])
+        self.assertNotIn("Лес", result["summary"])
+        self.assertTrue(result["confirm"] != prompt["confirm"])
+        self.assertEqual(self.ask("apply", confirm=result["confirm"])["status"], "ok")
+        self.assertEqual(self.providers.snapshot()[2], [slot("Сова")])
+
+    def test_selection_rejects_mixed_cli_and_api_without_losing_anyone(self):
+        cli = slot("Moon", "kimi", transport="cli", region="", model="", thinking="")
+        with patch.object(self.providers, "cli_ready", return_value=True):
+            self.providers.save([cli, slot("Alpha"), slot("Gamma")], 1)
+            self.refresh()
+            before = self.providers.path.read_bytes()
+            raw = example(slot("Сова"))
+            prompt = self.ask("preview", contents=raw, interactive=True)
+            bad = self.ask("select", confirm=prompt["confirm"], keep=[0, 1], take=[0])
+            self.assertEqual(bad["machine_error_code"], "WBP_TRANSFER_CLI")
+            self.assertEqual(before, self.providers.path.read_bytes())
+            prompt = self.ask("preview", contents=raw, interactive=True)
+            preview = self.ask("select", confirm=prompt["confirm"], keep=[1, 2], take=[0])
+            self.assertIn("Moon", preview["summary"])
+            result = self.ask("apply", confirm=preview["confirm"])
+            self.assertTrue(result["desktopTeamSupported"])
+            self.assertEqual(result["importedRoles"]["Сова"], "free")
+
+    def test_local_copy_explains_changed_reasoning_and_name_mode(self):
+        self.profile.profile = "fixture"
+        self.profile.account = "a" * 64
+        self.providers.save([slot("Сова", thinking="max", automaticName=True)], 1)
+        self.refresh()
+        preview = self.ask("backup", roles={"Codex": "", "Сова": "free"}, graph=0)
+        self.assertIn("max", preview["summary"])
+        self.assertTrue(self.ask("apply", confirm=preview["confirm"])["backupSaved"])
+        ident = self.ask("backups")["backups"][0]["id"]
+        self.providers.save([slot("Сова", thinking="high")], 2)
+        self.refresh()
+        preview = self.ask("restore", backup=ident)
+        for token in ("max", "high", "автоимя"):
+            self.assertIn(token, preview["summary"])
+        self.assertEqual(self.ask("apply", confirm=preview["confirm"])["status"], "ok")
+        restored = self.providers.snapshot()[2][0]
+        self.assertEqual(restored["thinking"], "max")
+        self.assertTrue(restored["automaticName"])
+
+    def test_local_restore_replaces_only_after_review_and_checks_origin(self):
+        self.profile.profile = "fixture"
+        self.profile.account = "a" * 64
+        self.assertEqual(self.ask("backups")["backups"], [])
+        self.providers.save([slot("Сова", nicknames=["Owl"], automaticName=True)], 1)
+        self.refresh()
+        source = self.providers.snapshot()[2]
+        initial = self.providers.path.read_bytes()
+        choices = {"Codex": "reviewer", "Сова": {"custom": "Проверь сумму"}}
+        preview = self.ask("backup", roles=choices, graph=17)
+        self.assertEqual(preview["status"], "ok", preview)
+        self.assertNotIn("contents", preview)
+        self.assertIn("Проверь сумму", preview["summary"])
+        self.assertEqual(self.ask("cancel", confirm=preview["confirm"])["status"], "ok")
+        self.assertEqual(self.ask("backups")["backups"], [])
+        for graph in (17, 18):
+            preview = self.ask("backup", roles=choices, graph=graph)
+            saved = self.ask("apply", confirm=preview["confirm"])
+            self.assertIs(saved["backupSaved"], True)
+            self.assertEqual(self.ask("apply", confirm=preview["confirm"])["status"], "blocked")
+        self.assertEqual(self.providers.path.read_bytes(), initial)
+        copies = self.ask("backups")["backups"]
+        self.assertEqual(len(copies), 2)
+        self.assertNotIn("Проверь сумму", str(copies))
+        self.assertNotIn("Private account", str(copies))
+        self.assertIn("WBP", copies[0]["caption"])
+        ident = copies[-1]["id"]
+        self.assertEqual(self.ask("restore", backup="../actors.json")["status"], "blocked")
+        self.profile.account = "b" * 64
+        self.assertEqual(self.ask("backups")["backups"], [])
+        self.assertEqual(self.ask("restore", backup=ident)["status"], "blocked")
+        self.profile.account = "a" * 64
+        self.providers.save([slot("Другой", "kimi")], 2)
+        self.refresh()
+        current = self.providers.path.read_bytes()
+        for action in ("cancel", "apply"):
+            preview = self.ask("restore", backup=ident)
+            self.assertEqual(preview["status"], "ok", preview)
+            for name in ("Сова", "Owl", "Другой", "Проверь сумму"):
+                self.assertIn(name, preview["summary"])
+            self.assertEqual(current, self.providers.path.read_bytes())
+            reply = self.ask(action, confirm=preview["confirm"])
+            self.assertEqual(reply["status"], "ok", reply)
+        self.assertEqual(reply["importedRoles"], choices)
+        self.assertEqual(reply["importedGraph"], 17)
+        self.assertEqual(self.providers.snapshot()[2], source)
+
+    def test_restore_refuses_modified_file_key_loss_and_changed_profile(self):
+        self.profile.profile = "fixture"
+        self.profile.account = "a" * 64
+        self.providers.save([slot("Сова")], 1)
+        self.refresh()
+        args = dict(roles={"Codex": "", "Сова": "free"}, graph=0)
+        preview = self.ask("backup", **args)
+        self.profile.account = "b" * 64
+        self.assertEqual(self.ask("apply", confirm=preview["confirm"])["status"], "blocked")
+        self.assertEqual(self.ask("backups")["backups"], [])
+        self.profile.account = "a" * 64
+        preview = self.ask("backup", **args)
+        self.selection = "B"
+        self.assertEqual(self.ask("apply", confirm=preview["confirm"])["status"], "blocked")
+        self.refresh()
+        self.assertEqual(self.ask("backups")["backups"], [])
+        preview = self.ask("backup", **args)
+        self.assertEqual(self.ask("apply", confirm=preview["confirm"])["status"], "ok")
+        ident = self.ask("backups")["backups"][0]["id"]
+        original = self.providers.path.read_bytes()
+        preview = self.ask("restore", backup=ident)
+        self.assertNotIn("Убрать из команды", preview["summary"])
+        self.assertEqual(self.ask("apply", confirm=preview["confirm"])["status"], "ok")
+        self.assertEqual(self.providers.path.read_bytes(), original)
+        self.providers.save([], 2)
+        self.refresh()
+        current = self.providers.path.read_bytes()
+        preview = self.ask("restore", backup=ident)
+        self.key.return_value = False
+        self.assertEqual(self.ask("apply", confirm=preview["confirm"])["status"], "blocked")
+        self.key.return_value = True
+        self.refresh()
+        preview = self.ask("restore", backup=ident)
+        file, = self.providers.path.parent.rglob("*" + ident + ".json")
+        self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+        original = file.read_text()
+        for private in (self.profile.label, self.profile.account, str(self.providers.root), "auth.json", "route_id"):
+            self.assertNotIn(private, original)
+        file.write_text(original.replace("Сова", "Ворон"))
+        self.assertEqual(self.ask("apply", confirm=preview["confirm"])["status"], "blocked")
+        self.assertEqual(self.ask("restore", backup=ident)["status"], "blocked")
+        self.assertEqual(current, self.providers.path.read_bytes())
+
     def test_free_text_only_on_explicit_export_preview(self):
         role = {"custom": "Только проверь арифметику."}
         raw = self.ask("export", roles={"Codex": role}, graph=31)

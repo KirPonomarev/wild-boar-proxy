@@ -210,6 +210,11 @@ class NativeClient:
                 return {**empty, "stale": True}
 
     def _launch_snapshot(self):
+        snapshot, _ = self._launch_with_selection()
+        return snapshot
+
+    def _launch_with_selection(self):
+        """Return the snapshot and the active binding digest used in its revision."""
         from .custom_profiles import Profiles
         from .custom_providers import DesktopProviders
         binding, _ = Profiles(self.companion).capture()
@@ -220,13 +225,15 @@ class NativeClient:
         personal = getattr(self.companion, "personal", None)
         consent = [personal.receipt, personal.external] if personal is not None else []
         adapter = self.state.adapter
+        selection = None
         if connections and isinstance(adapter, DesktopProviders) and adapter.keys is not None:
             # A replacement may leave every public field (including "ready")
             # unchanged. Bind the private launch revision to active items only.
-            consent.append(adapter.keys.selection(adapter.snapshot()[2]))
+            selection = adapter.keys.selection(adapter.snapshot()[2])
+            consent.append(selection)
         data = json.dumps([binding, registry, connections, consent], sort_keys=True).encode()
         revision = hmac.new(self._revision_key, data, "sha256").hexdigest()
-        return binding, registry, connections, revision
+        return (binding, registry, connections, revision), selection
 
     def desktop_metadata(self) -> dict:
         from .web_workflow_control import chat_actors

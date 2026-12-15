@@ -591,6 +591,174 @@ struct StartChecks {
         require(sent.isEmpty && !window.isKeyWindow)
     }
 
+    static func checkProfileGraph(_ status: Packet) {
+        let panel = BoarPanel(frame: NSRect(x: 0, y: 0, width: 1180, height: 620))
+        var sent = [Packet]()
+        panel.deliver = { sent.append($0) }
+        panel.check()
+        require(sent.removeFirst().s("action") == "status")
+        panel.receive(status)
+        let graph = panel.monitor
+        graph.apply(GraphOptions(0))
+        graph.optionsChanged()
+        let previous = panel.metricRequest!
+        let data: Packet = ["status": "ok", "metrics": graphData(0)]
+        panel.receiveMetrics(data, for: previous)
+        require(previous.n("hours") == 6 && graph.plot.total == 5)
+        panel.send(["action": "profile_switch", "selection": "first", "revision": status.s("revision"), "position": 1])
+        require(sent.removeFirst().s("action") == "profile_switch")
+        panel.receive(["status": "ok", "machine_error_code": "OK", "changeProfile": "profile_switch"])
+        require(sent.removeFirst().s("action") == "status" && panel.metricRequest == nil)
+        require(graph.plot.samples.isEmpty && graph.plot.options == GraphOptions(), "old profile chart retained")
+        var next = status
+        next["revision"] = "second-profile"
+        panel.receive(next)
+        panel.receiveMetrics(data, for: previous)
+        require(graph.plot.samples.isEmpty && graph.periods.selectedSegment == 3 && panel.metricRequest?.n("hours") == 48)
+        panel.settings()
+        require(sent.count == 1 && sent[0].s("action") == "settings")
+        require((sent[0]["graph"] as? Int ?? 31) == graph.plot.options.bits)
+    }
+
+    static func checkTransferChoices(_ status: Packet) {
+        let host = StartApplication(URL(fileURLWithPath: "/unused"))
+        let panel = host.area, window = host.window
+        window.contentView = panel
+        window.alphaValue = 0
+        var sent = [Packet]()
+        panel.deliver = { sent.append($0) }
+        let revision = status.s("revision")
+        func expect(_ action: String) -> Packet {
+            require(sent.count == 1 && sent.first?.s("action") == action, "expected " + action)
+            let request = sent.removeFirst()
+            require(action == "status" || request.s("revision") == revision, "transfer revision")
+            return request
+        }
+        func receive(_ data: Packet = [:]) {
+            panel.receive(data.merging(["status":"ok","machine_error_code":"OK"]) { _, rhs in rhs })
+        }
+        func wait(_ done: () -> Bool) {
+            let end = Date().addingTimeInterval(4)
+            while !done() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+            require(done(), "settings sheet")
+        }
+        func nodes(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(nodes) }
+        func fields() -> [NSView] {
+            wait { window.attachedSheet != nil }
+            return nodes(window.attachedSheet!.contentView!)
+        }
+        func button(_ title: String) -> NSButton {
+            let item = fields().compactMap { $0 as? NSButton }.first { $0.title == title }
+            require(item != nil, title)
+            return item!
+        }
+        func click(_ title: String) {
+            require(button(title).isEnabled, title)
+            button(title).performClick(nil)
+            wait { window.attachedSheet == nil }
+        }
+        panel.check()
+        _ = expect("status")
+        receive(status)
+        let revisionBefore = panel.snapshot.s("revision")
+        let row = panel.rows[1]
+        row.roleMenu.selectItem(at: row.ids.count)
+        row.select()
+        row.instruction.stringValue = "Расчёт"
+        for include in [false, true] {
+            host.backupTeam()
+            click(include ? "Включить и проверить" : "Без текста")
+            let draft = expect("settings_backup")
+            require(draft.n("graph") == panel.monitor.plot.options.bits)
+            require(draft.p("roles").p(row.alias).s("custom") == (include ? "Расчёт" : ""))
+            if !include { require(draft.p("roles")[row.alias] as? String == "") }
+            receive(["summary": "Проверка копии", "confirm":"backup"])
+            require(sent.isEmpty && !panel.refreshOnActivation)
+            click(include ? "Создать копию" : "Отмена")
+            require(expect(include ? "settings_apply" : "settings_cancel").s("confirm") == "backup")
+            if include {
+                receive(["backupSaved":true, "caption":"Тестовая версия"])
+                require(panel.info.stringValue.contains("Тестовая версия"))
+                require(panel.snapshot.s("revision") == revisionBefore && row.instruction.stringValue == "Расчёт")
+            } else { receive() }
+        }
+        host.restoreTeam()
+        require(expect("settings_backups").count == 2)
+        receive(["backups":[Packet]()])
+        require(panel.info.stringValue.contains("нет копий") && window.attachedSheet == nil)
+        for restore in [false, true] {
+            host.restoreTeam()
+            _ = expect("settings_backups")
+            receive(["backups":[["id":"one","caption":"Версия"],["id":"two","caption":"Версия"]]])
+            let picker = fields().compactMap { $0 as? NSPopUpButton }.first!
+            picker.selectItem(at: 1)
+            click(restore ? "Посмотреть" : "Отмена")
+            if !restore { require(sent.isEmpty); continue }
+            require(expect("settings_restore").s("backup") == "two")
+            receive(["summary":"Замена текущей команды", "confirm":"restore"])
+            require(sent.isEmpty)
+            click("Отмена")
+            require(expect("settings_cancel").s("confirm") == "restore")
+            receive()
+        }
+        panel.previewSettings("{}", revision: "stale")
+        require(sent.isEmpty)
+        panel.previewSettings("{}", revision: revision)
+        _ = expect("settings_preview")
+        receive(["localChoices":[String](), "importChoices":["Сова"], "unavailable":["Рабочий"], "confirm":"part"])
+        require(fields().compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("Рабочий") })
+        require(!button("Посмотреть").isEnabled)
+        button("Сова").performClick(nil)
+        require(button("Посмотреть").isEnabled)
+        click("Отмена")
+        require(expect("settings_cancel").s("confirm") == "part")
+        receive()
+        for select in [false, true] {
+            panel.previewSettings("{}", revision: revision)
+            let preview = expect("settings_preview")
+            require(preview.b("interactive") && preview.s("contents") == "{}")
+            receive(["localChoices":["Лев","Ким","Сова"], "importChoices":["Рой","Шерлок"], "confirm":"choice"])
+            require(button("Лев").state == .on && button("Ким").state == .on && button("Сова").state == .on)
+            require(button("Рой").state == .off && button("Шерлок").state == .off)
+            require(!button("Посмотреть").isEnabled)
+            button("Шерлок").performClick(nil)
+            require(!button("Посмотреть").isEnabled)
+            button("Ким").performClick(nil)
+            require(button("Посмотреть").isEnabled)
+            require(sent.isEmpty && !panel.refreshOnActivation)
+            let request = panel.metricRequest!
+            panel.receiveMetrics(["status":"ok", "metrics":graphData(3)], for:request)
+            click(select ? "Посмотреть" : "Отмена")
+            let choice = expect(select ? "settings_select" : "settings_cancel")
+            require(choice.s("confirm") == "choice")
+            if !select { receive(); continue }
+            require(choice["keep"] as? [Int] == [0,2] && choice["take"] as? [Int] == [1])
+            let summary = "Ким будет отключён\nСова @4 → @3\nШерлок · example.invalid"
+            receive(["summary":summary, "confirm":"final"])
+            require(fields().compactMap { $0 as? NSTextView }.contains { $0.string == summary })
+            require(sent.isEmpty)
+            click("Применить")
+            require(expect("settings_apply").s("confirm") == "final")
+            receive(status.merging(["importedRoles":Packet(), "importedGraph":19]) { _, rhs in rhs })
+            require(panel.monitor.plot.options.bits == 19)
+        }
+        // A later profile or an open Custom must invalidate an old approval.
+        host.restoreTeam()
+        _ = expect("settings_backups")
+        receive(["backups":[["id":"one","caption":"Test"]]])
+        click("Посмотреть")
+        _ = expect("settings_restore")
+        receive(["summary":"Прежняя команда", "confirm":"stale"])
+        _ = button("Восстановить")
+        panel.check()
+        _ = expect("status")
+        receive(status.merging(["revision":"changed","opened":true]) { _, rhs in rhs })
+        click("Восстановить")
+        host.backupTeam()
+        host.restoreTeam()
+        require(sent.isEmpty && !window.isKeyWindow && window.attachedSheet == nil)
+    }
+
     static func main() throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let args = CommandLine.arguments
@@ -841,15 +1009,28 @@ struct StartChecks {
         settings["roles"] = config.rows("roles") + [["id": "free", "title": "Свободная"]]
         var saved = settings
         saved["machine_error_code"] = "OK"
+        saved["opened"] = false
         saved["draftScope"] = String(repeating: "a", count: 64)
         saved["revision"] = "initial-worker"
         refresh(saved)
         select(0)
-        let draftRow = view.rows[1]
+        var draftRow = view.rows[1]
         choose(draftRow.roleMenu, draftRow.ids.count)
         typeDraft(draftRow, "Задание от Codex")
         select(2)
         choose(draftRow.roleMenu, draftRow.ids.count)
+        typeDraft(draftRow, "Мой прямой запрос")
+        // A dead worker between polls can be replaced by the very next status.
+        // No intermediate WBP_LAUNCHER_OFFLINE is guaranteed.
+        saved["revision"] = "silent-restart"
+        refresh(saved)
+        require(view.directAPI && view.rows[1].custom && view.rows[1].instruction.stringValue == "Мой прямой запрос",
+                "draft lost on a successful controller restart")
+        require(view.snapshot.s("revision") == "silent-restart" && packets.isEmpty && draftRow.instruction.stringValue.isEmpty)
+        draftRow = view.rows[1]
+        select(0)
+        require(draftRow.custom && draftRow.instruction.stringValue == "Задание от Codex")
+        select(2)
         typeDraft(draftRow, "Мой прямой запрос")
         refresh(unavailable)
         require(view.rows.isEmpty && !view.start.isEnabled && draftRow.instruction.stringValue.isEmpty)
@@ -861,21 +1042,24 @@ struct StartChecks {
         require(view.rows[1].custom && view.rows[1].instruction.stringValue == "Задание от Codex")
         select(2)
         require(view.rows[1].instruction.stringValue == "Мой прямой запрос" && packets.isEmpty)
-        for reason in ["different", "missing", "malformed", "different-name", "busy", "unverified"] {
+        for reason in ["different", "missing", "malformed", "different-name", "busy", "unverified",
+                       "silent-key", "silent-profile", "silent-service", "silent-model", "silent-cli"] {
             refresh(saved)
             let row = view.rows[1]
             choose(row.roleMenu, row.ids.count)
             typeDraft(row, "Личный текст")
-            refresh(unavailable)
+            if !reason.hasPrefix("silent-") { refresh(unavailable) }
             var other = saved
             other["revision"] = "replacement"
             switch reason {
-            case "different": other["draftScope"] = String(repeating: "b", count: 64)
+            case "different", "silent-key": other["draftScope"] = String(repeating: "b", count: 64)
+            case "silent-profile": other["profile"] = "Другой"
             case "missing": other["draftScope"] = nil
             case "malformed": other["draftScope"] = "invalid"
-            case "different-name":
+            case "different-name", "silent-service", "silent-model", "silent-cli":
                 var contacts = other.rows("actors")
-                contacts[1]["alias"] = "Другой"
+                let field = ["silent-service":"serviceName", "silent-model":"model", "silent-cli":"transport"][reason] ?? "alias"
+                contacts[1][field] = reason == "silent-cli" ? "cli" : "Другой"
                 other["actors"] = contacts
             case "busy": refresh(["status":"blocked","machine_error_code":"WBP_CONTROLLER_BUSY"])
             default: other["desktopState"] = "update"
@@ -886,6 +1070,8 @@ struct StartChecks {
             require(view.rows[1].instruction.stringValue.isEmpty && packets.isEmpty, reason)
             select(2)
         }
+        checkProfileGraph(settings)
+        checkTransferChoices(saved)
         refresh(settings)
         let directDIP = view.rows[1]
         require(directDIP.choice as? String == "free", "direct DeepSeek must start free")

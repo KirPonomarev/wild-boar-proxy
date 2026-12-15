@@ -233,7 +233,13 @@ final class BoarPanel: Surface {
     private var profileMessage: String?
     private var offerFolder = false
     private(set) var rows = [RoleRow]()
-    private var suspendedRoles: (scope: String, mode: Int, choices: [RoleRow.Draft])?
+    private struct DraftScope: Equatable {
+        let tag: String
+        let profile: String
+        let actors: NSArray
+    }
+    private typealias RoleDraft = (scope: DraftScope, mode: Int, choices: [RoleRow.Draft])
+    private var suspendedRoles: RoleDraft?
     private(set) var snapshot = Packet()
     private(set) var waiting = ""
     private(set) var opened = false
@@ -245,6 +251,8 @@ final class BoarPanel: Surface {
     private var checkedAt = ""
     private var refreshedAt: TimeInterval?
     var refreshOnActivation: Bool {
+        // A status request would consume a pending settings confirmation.
+        if window?.attachedSheet != nil { return false }
         if opened && !live && !settingsOpen { return true }
         guard snapshot.b("official"), !editingInstruction else { return false }
         // An activation is also the first mouse-down or shortcut. Avoid
@@ -592,21 +600,20 @@ final class BoarPanel: Surface {
         valid && waiting.isEmpty && !opened && officialState == "ready" && !snapshot.s("revision").isEmpty
     }
 
-    func transfer(exporting: Bool) {
+    private var transferRequest: (revision: String, confirm: String)?
+
+    func transfer(_ operation: SettingsTransfer.Operation) {
         guard let window, window.attachedSheet == nil else { return }
         guard canTransfer else {
             show("Закройте окно Custom и настройки. Проверьте статус отдельного профиля.", error: true)
             return
         }
         let revision = snapshot.s("revision")
-        if !exporting {
+        if operation == .restore {
+            send(["action": "settings_backups", "revision": revision])
+        } else if operation == .importFile {
             SettingsTransfer.choose(in: window) { [weak self] text in
-                guard let self, self.canTransfer, self.snapshot.s("revision") == revision else { return }
-                guard let text else {
-                    self.show("Выберите небольшой файл JSON, сохранённый в WBP.", error: true)
-                    return
-                }
-                self.send(["action": "settings_preview", "revision": revision, "contents": text])
+                self?.previewSettings(text, revision: revision)
             }
         } else if rows.contains(where: { $0.custom }) {
             let alert = NSAlert()
@@ -618,30 +625,107 @@ final class BoarPanel: Surface {
             alert.beginSheetModal(for: window) { [weak self] response in
                 guard let self, self.canTransfer, self.snapshot.s("revision") == revision,
                       response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else { return }
-                self.exportSettings(instructions: response == .alertSecondButtonReturn)
+                self.exportSettings(operation, instructions: response == .alertSecondButtonReturn)
             }
         } else {
-            exportSettings(instructions: false)
+            exportSettings(operation, instructions: false)
         }
     }
 
-    private func exportSettings(instructions: Bool) {
+    func previewSettings(_ text: String?, revision: String) {
+        guard canTransfer, snapshot.s("revision") == revision else { return }
+        guard let text else {
+            show("Выберите небольшой файл JSON, сохранённый в WBP.", error: true)
+            return
+        }
+        send(["action": "settings_preview", "revision": revision, "contents": text, "interactive": true])
+    }
+
+    private func exportSettings(_ operation: SettingsTransfer.Operation, instructions: Bool) {
         var roles = Packet()
         for row in rows {
             if row.custom && row.instruction.currentEditor() != nil { row.instruction.validateEditing() }
             roles[row.alias] = row.custom && !instructions ? "" : row.choice
         }
-        send(["action": "settings_export", "revision": snapshot.s("revision"),
+        send(["action": operation == .backup ? "settings_backup" : "settings_export", "revision": snapshot.s("revision"),
               "graph": monitor.plot.options.bits, "roles": roles])
     }
 
-    private func reviewTransfer(_ result: Packet, exporting: Bool) {
+    private func reviewTransfer(_ result: Packet, request: String) {
         show("")
-        guard let window, canTransfer, !result.s("summary").isEmpty else { return }
-        let revision = snapshot.s("revision")
-        SettingsTransfer.review(in: window, summary: result.s("summary"), exporting: exporting) { [weak self] accepted in
-            guard let self, self.canTransfer, self.snapshot.s("revision") == revision else { return }
-            if exporting {
+        guard let window, canTransfer, let transferRequest, transferRequest.revision == snapshot.s("revision") else {
+            show("Профиль изменился. Откройте настройки заново.", error: true)
+            return
+        }
+        let revision = transferRequest.revision, confirm = result.s("confirm"), generation = focusRevision
+        let invalid = "Не удалось проверить настройки. Обновите статус и повторите просмотр."
+        if request == "settings_cancel" { show("Действие отменено."); return }
+        if request == "settings_apply" {
+            if result.b("backupSaved") && !result.s("caption").isEmpty {
+                show("Копия сохранена на этом Mac · " + result.s("caption"))
+            } else if result["importedRoles"] is Packet && result["importedGraph"] is Int {
+                transferred(result)
+            } else { show(invalid, error: true) }
+            return
+        }
+        if request == "settings_backups" {
+            guard let copies = result["backups"] as? [Packet],
+                  copies.allSatisfy({ !$0.s("id").isEmpty && !$0.s("caption").isEmpty }) else {
+                show(invalid, error: true)
+                return
+            }
+            guard !copies.isEmpty else { show("В этом профиле пока нет копий для отката."); return }
+            SettingsTransfer.chooseBackup(in: window, backups: copies) { [weak self] id in
+                guard let self, self.canTransfer, self.snapshot.s("revision") == revision,
+                      self.focusRevision == generation else { return }
+                self.send(["action": "settings_restore", "revision": revision, "backup": id])
+            }
+            return
+        }
+        guard request == "settings_export" || (!confirm.isEmpty && confirm != transferRequest.confirm) else {
+            show(invalid, error: true)
+            return
+        }
+        if request == "settings_preview", result["localChoices"] != nil || result["importChoices"] != nil {
+            let local = result.strings("localChoices"), incoming = result.strings("importChoices")
+            let unavailable = result.strings("unavailable")
+            guard result["localChoices"] is [String], (0...3).contains(local.count),
+                  !local.isEmpty || !unavailable.isEmpty, !incoming.isEmpty,
+                  incoming.count + unavailable.count <= 3,
+                  (local + incoming + unavailable).allSatisfy({ !$0.clean.isEmpty }) else {
+                show(invalid, error: true)
+                return
+            }
+            SettingsTransfer.chooseTeam(in: window, local: local, incoming: incoming,
+                                        unavailable: unavailable) { [weak self] selection in
+                guard let self, self.canTransfer, self.snapshot.s("revision") == revision,
+                      self.focusRevision == generation else { return }
+                if let (keep, take) = selection {
+                    self.send(["action": "settings_select", "revision": revision, "confirm": confirm,
+                               "keep": keep, "take": take])
+                } else {
+                    self.send(["action": "settings_cancel", "revision": revision, "confirm": confirm])
+                }
+            }
+            return
+        }
+        let operation: SettingsTransfer.Operation
+        switch request {
+        case "settings_export": operation = .exportFile
+        case "settings_backup": operation = .backup
+        case "settings_restore": operation = .restore
+        case "settings_preview", "settings_select": operation = .importFile
+        default: show(invalid, error: true); return
+        }
+        guard !result.s("summary").clean.isEmpty,
+              operation != .exportFile || !result.s("contents").isEmpty else {
+            show(invalid, error: true)
+            return
+        }
+        SettingsTransfer.review(in: window, summary: result.s("summary"), operation: operation) { [weak self] accepted in
+            guard let self, self.canTransfer, self.snapshot.s("revision") == revision,
+                  self.focusRevision == generation else { return }
+            if operation == .exportFile {
                 guard accepted else { return }
                 SettingsTransfer.save(in: window, contents: result.s("contents")) { [weak self] ok in
                     self?.show(ok ? "Копия настроек сохранена." : "Не удалось сохранить. Выберите новое имя файла.", error: !ok)
@@ -686,6 +770,7 @@ final class BoarPanel: Surface {
         focusRevision &+= 1
         offerFolder = false
         waiting = packet.s("action")
+        transferRequest = waiting.hasPrefix("settings_") ? (packet.s("revision"), packet.s("confirm")) : nil
         bootPhase = ""
         note = ""
         update()
@@ -946,13 +1031,20 @@ final class BoarPanel: Surface {
     }
     // Store values only, never views or the packet that allowed a previous
     // launch. The new controller still has to issue a fresh revision.
-    private func draftScope(_ packet: Packet) -> String? {
+    private func draftScope(_ packet: Packet) -> DraftScope? {
         let scope = packet.s("draftScope")
+        let actors = packet.rows("actors")
         guard packet.s("status") == "ok", packet.s("machine_error_code") == "OK",
-              packet.b("official"), packet.s("desktopState") == "ready", !packet.b("opened"),
+              packet.b("official"), packet.s("desktopState") == "ready", packet["opened"] as? Bool == false,
+              !packet.s("profile").isEmpty, packet.b("primaryReady"), actors.first?.b("primary") == true,
+              actors.dropFirst().allSatisfy({ !$0.b("primary") && $0.s("transport") == "api" }),
               !packet.s("revision").isEmpty, scope.utf8.count == 64,
               scope.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
-        return scope
+        return DraftScope(tag: scope, profile: packet.s("profile"), actors: NSArray(array: actors))
+    }
+    private func currentDraft() -> RoleDraft? {
+        guard valid, !opened, let scope = draftScope(snapshot) else { return nil }
+        return (scope, mode.selectedSegment, rows.map { $0.draft() })
     }
 
     private func reset(keepHistory: Bool = false, loadingGraph: Bool = false) {
@@ -985,6 +1077,9 @@ final class BoarPanel: Surface {
             profile.toolTip = profile.stringValue
             mode.selectedSegment = 1
             plotChoice = nil
+            // A fresh controller starts with the default interval until it
+            // supplies preferences for this profile.
+            monitor.apply(GraphOptions())
             awaitingPreferences = true
             guard result.s("status") == "ok", result.s("machine_error_code") == "OK",
                   result.s("changeProfile") == request else {
@@ -1037,8 +1132,8 @@ final class BoarPanel: Surface {
                 valid = false
                 profile.stringValue = "Обновите статус"
             }
-            if code == "WBP_LAUNCHER_OFFLINE", !opened, valid, let scope = draftScope(snapshot) {
-                suspendedRoles = (scope, mode.selectedSegment, rows.map { $0.draft() })
+            if code == "WBP_LAUNCHER_OFFLINE", let draft = currentDraft() {
+                suspendedRoles = draft
             }
             if code == "WBP_LAUNCHER_OFFLINE" || code == "WBP_CONTROLLER_BUSY" { opened = false }
             if request == "status" || request == "restore_profile" || code == "WBP_CUSTOM_LAUNCH_CHANGED" || code == "WBP_LAUNCHER_PROFILE"
@@ -1061,12 +1156,10 @@ final class BoarPanel: Surface {
                  : result.s("human_message"), error: true)
             return
         }
-        if request == "settings_preview" || request == "settings_export" {
-            reviewTransfer(result, exporting: request == "settings_export")
+        if request.hasPrefix("settings_") {
+            reviewTransfer(result, request: request)
             return
         }
-        if request == "settings_cancel" { show("Импорт отменён."); return }
-        if request == "settings_apply" { transferred(result); return }
         if request == "status", !result.s("accountState").isEmpty {
             applyOffline(result)
             return
@@ -1146,7 +1239,9 @@ final class BoarPanel: Surface {
                 || !NSArray(array: snapshot.rows("actors")).isEqual(to: actors)
                 || !NSArray(array: snapshot.rows("roles")).isEqual(to: roles))))
         if changed || rows.isEmpty {
-            let draft = suspendedRoles
+            // A replacement worker can answer the first status successfully.
+            // Capture the active editor before reset even without an offline reply.
+            let draft = suspendedRoles ?? currentDraft()
             reset(loadingGraph: !restricted)
             for (i, actor) in actors.enumerated() {
                 let row = RoleRow(actor, roles, i)

@@ -2717,6 +2717,22 @@ the same connection selection as the preview, including for services
 outside the current team. Cancellation, changed bindings and missing
 access never create a service, reveal a credential or dispatch a prompt.
 
+An interactive `settings_preview` can offer `localChoices`, `importChoices`
+and an `unavailable` list when a team exceeds capacity, includes CLI
+participants or lacks a local service. A named destination with no binding
+is excluded from the selectable rows. This proposal cannot be applied.
+`settings_select` consumes its confirmation and accepts sorted, unique,
+zero-based `keep` and `take` lists for the respective visible rows. Select
+at least one incoming actor and at most three in total. Review the new
+summary and use its fresh confirmation for `settings_apply` or `settings_cancel`.
+
+`settings_backup` takes the same fields as `settings_export` and returns
+a preview. A matching `settings_apply` writes a private, versioned copy
+for this profile. `settings_backups` lists opaque identifiers and dates.
+`settings_restore` takes one identifier in `backup` and previews a complete
+roster replacement. It accepts no path. Recheck the local copy, account,
+roster, key revision and available roles before committing a restore.
+
 ### Single recipient in the API-only desktop window
 
 The Responses picker selects a single participant. A leading address is
@@ -2732,6 +2748,14 @@ A missing name returns WBP_DIRECT_UNKNOWN and a different participant
 returns WBP_DIRECT_DIFFERENT. The local HTTP response is 400 and the
 adapter receives no request. The user can correct the name or selection
 and send one task. Preserve the accepted message exactly in free mode.
+
+The direct bridge handles standalone `/team`, `/status`, `/model`, `/roles`
+and `/help` locally with an optional `$wbp` prefix. These replies have no
+provider receipt or billing event. For one step use a roster role command,
+`@name` and the task. For `/custom` place a JSON string or a single pair
+of «» or “” quotes around the instruction before the task. A missing task
+or an ambiguous recipient stops before dispatch. One-step turns never
+change the saved role or enter later provider context.
 
 ### Provider errors in the desktop chat
 
