@@ -578,9 +578,9 @@ final class Settings: Surface, NSTextFieldDelegate {
         for (i, slot) in slots.enumerated() {
             slot.on = editable
             slot.update()
-            // External positions are contiguous. Never renumber a later participant silently.
+            // Only the single-participant editor confirms changes to numbered addresses.
             let previous = i == 0 || slots[i - 1].active
-            let next = i + 1 < slots.count && slots[i + 1].active
+            let next = panel?.editing != i && i + 1 < slots.count && slots[i + 1].active
             slot.enabled.isEnabled = editable && previous && !next
             slot.enabled.toolTip = !previous ? "Сначала подключите предыдущего участника." :
                 next ? "Сначала отключите следующего участника." : nil
@@ -979,10 +979,30 @@ final class Settings: Surface, NSTextFieldDelegate {
         app.request(["action": "activate", "profile": profiles[i].s("id")])
     }
     func saveSlots() {
-        guard loaded, !inspectOnly else { return }
-        if let panel, !panel.previewEditor() { return }
-        app.request(["action": "saveSlots", "slots": slots.filter { $0.active }.map { $0.payload() },
-                     "revision": data.n("revision")])
+        guard loaded, !inspectOnly, !app.busyNow else { return }
+        if let panel, panel.editing == nil || !panel.previewEditor() { return }
+        let revision = data.n("revision")
+        var proposed: [Packet]
+        if let position = panel?.editing, !slots[position].active {
+            // Hidden controls can round-trip differently from a saved connection.
+            // Drop exactly this participant from the displayed revision.
+            proposed = data.rows("slots")
+            guard proposed.indices.contains(position) else { return }
+            let removed = proposed.remove(at: position)
+            if position < proposed.count {
+                let changes = (position..<proposed.count).map { i in
+                    "\(proposed[i].s("alias"))    @\(i + 3) → @\(i + 2)    agent_\(i + 2) → agent_\(i + 1)"
+                }.joined(separator: "\n")
+                guard app.confirm("Отключить участника «\(removed.s("alias"))»?",
+                        "Имена и подключения остальных сохранятся. Номера агентов изменятся.\n\n" + changes,
+                        "Отключить", cancelFirst: true),
+                      app.settings === self, app.page === self, panel?.editing == position,
+                      data.n("revision") == revision, !slots[position].active else { return }
+            }
+        } else {
+            proposed = slots.filter { $0.active }.map { $0.payload() }
+        }
+        app.request(["action": "saveSlots", "slots": proposed, "revision": revision])
     }
     func restoreSlots() {
         let defaults = data.p("defaults")

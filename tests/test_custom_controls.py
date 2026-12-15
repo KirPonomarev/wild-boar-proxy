@@ -76,6 +76,18 @@ def run_suite(binary, data):
 class NativeControlTests(TestCase):
     def test_synthetic_native_controls_and_single_recipient_role_matrix(self):
         data = control_inputs()
+        first, second, _ = data["settings"]["slots"]
+        service = {"name": "Second", "base": custom_providers.PROVIDERS["kimi"].regions["China"]}
+        slots = [first, dict(second, region="China", service=service, thinking="high", nicknames=["ЛунаКим"]),
+                 dict(first, alias="KIM-V", provider="vercel", model="moonshotai/kimi-k2.6",
+                      gatewayOnly="moonshotai", automaticName=True, nicknames=["Сова", "Owl"])]
+        named = dict(data["settings"]["providers"][1], name=service["name"], label="Second · Kimi",
+                     regions=["China"], bases={"China": service["base"]}, cli=False)
+        bindings = [dict(provider=s["provider"], region=s["region"], workspace="", enabled=True,
+                         **s.get("service", {})) for s in slots]
+        data["removal"] = dict(data["settings"], slots=slots, revision=2, settingsOnly=True,
+                               providers=[*data["settings"]["providers"], named],
+                               keyBindings=bindings, keyRevision="synthetic")
         with tempfile.TemporaryDirectory() as tmp:
             executable = Path(tmp) / "native-tests"
             compile_suite(Path(custom_providers.__file__).parent, executable)
@@ -86,6 +98,18 @@ class NativeControlTests(TestCase):
         self.assertGreater(report["targets"], 580)
         self.assertEqual(set(report["offered"]), set(report["controls"]))
         self.assertGreaterEqual(report["confirmations"], 9)
+        self.assertEqual(len(report["removals"]), 2)
+        for removed, packet in enumerate(report["removals"]):
+            with self.subTest(removed=removed), tempfile.TemporaryDirectory() as root:
+                broker = custom_providers.DesktopProviders.for_native(Path(root).resolve())
+                broker.keys = mock.Mock()
+                broker.keys.configured.return_value = True
+                broker.save(slots, 1)
+                missing = slots[removed]["provider"]
+                broker.keys.configured.side_effect = lambda provider, *_: provider != missing
+                self.assertEqual(custom_workspace._require(packet), "saveSlots")
+                broker.save(packet["slots"], packet["revision"])
+                self.assertEqual(broker.snapshot()[2], slots[:removed] + slots[removed + 1:])
         states = {f"{index}/{key}/{region}" for index in range(3)
                   for key, provider in custom_providers.PROVIDERS.items() for region in provider.regions}
         self.assertEqual(set(report["catalogues"]), states)

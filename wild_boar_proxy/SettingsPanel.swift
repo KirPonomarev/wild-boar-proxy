@@ -318,7 +318,12 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
     func previewEditor() -> Bool {
         guard let i = editing else { return true }
         let slot = host.slots[i]
+        let saved = host.data.rows("slots")
         var problem = nameProblem()
+        if !slot.active, !saved.indices.contains(i) || saved[i].s("alias").isEmpty
+            || active.map(\.position) != saved.indices.filter({ $0 != i }) {
+            problem = "Состав команды изменился. Отмените правку и проверьте участников."
+        }
         if problem == nil && slot.active && slot.isGateway {
             let only = slot.workspace.stringValue.clean
             if !only.isEmpty && only.range(of: "^[a-z][a-z0-9-]{0,62}$", options: .regularExpression) == nil {
@@ -328,11 +333,12 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         if let problem {
             subtitle.stringValue = problem
         } else if slot.active {
-            let saved = host.data.rows("slots")
             let previous = saved.indices.contains(i) ? saved[i].s("alias") : ""
             let source = !previous.isEmpty && previous != slot.draftName ? "\(previous) → \(slot.draftName)" :
                 (slot.alias.stringValue.clean.isEmpty ? "Автоимя" : "Имя в чате")
             subtitle.stringValue = "\(source)   ·   «\(slot.draftName), проверь расчёт»"
+        } else if i + 1 < saved.count {
+            subtitle.stringValue = "После отключения изменятся номера следующих участников."
         } else {
             subtitle.stringValue = "После сохранения участник перестанет получать задания."
         }

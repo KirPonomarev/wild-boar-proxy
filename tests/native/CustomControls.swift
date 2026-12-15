@@ -71,13 +71,14 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         tests.catalogueControls()
         tests.modes()
         tests.panelControls()
+        let removals = tests.removalControls()
         tests.inspectPanelControls()
         check(!host.window.isVisible)
         check(ControlFixture.packets.isEmpty)
         let report: Packet = ["controls":ControlFixture.controls.sorted(), "clicks":ControlFixture.clicks,
                               "offered":ControlFixture.offered.sorted(), "targets":ControlFixture.targets,
                               "turns":ControlFixture.turns, "confirmations":ControlFixture.confirmations.count,
-                              "catalogues":ControlFixture.catalogues,
+                              "catalogues":ControlFixture.catalogues, "removals":removals,
                               "visible":host.window.isVisible, "displays":ControlFixture.displays]
         FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: report))
     }
@@ -1212,8 +1213,9 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         click(panel.actions[1])
         click(v.slots[0].enabled)
         check(v.apply.title.contains("Отключить") && !v.slots[0].alias.isEnabled)
+        let confirmations = ControlFixture.confirmations.count
         click(v.apply)
-        check(expect("saveSlots").rows("slots").isEmpty)
+        check(expect("saveSlots").rows("slots").isEmpty && ControlFixture.confirmations.count == confirmations)
         var solo = edited
         solo["slots"] = [Packet]()
         solo["addresses"] = [["alias":"Codex","names":["codex"]]]
@@ -1237,6 +1239,68 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         check(panel.ids.last!.frame.maxY < panel.findLabel.frame.minY)
         reachable(panel.lookup,line:#line)
         reachable(v.restore,line:#line)
+    }
+
+    func removalControls() -> [Packet] {
+        var sent = [Packet]()
+        for removed in [0, 1] {
+            var config = initial.p("removal")
+            var saved = config.rows("slots")
+            let missing = saved[removed].s("provider")
+            config["keyBindings"] = config.rows("keyBindings").filter { $0.s("provider") != missing }
+            app.setup = config
+            let v = Settings(app, config)
+            app.settings = v
+            app.display(v)
+            let panel = v.panel!
+            click(panel.actions[removed + 1])
+            let slot = v.slots[removed]
+            check(slot.enabled.isEnabled, "cannot disconnect an unavailable participant before another")
+            click(slot.enabled)
+            check(v.apply.isEnabled && panel.subtitle.stringValue.contains("номер"))
+            let before = ControlFixture.confirmations.count
+            // A second missing row must never be treated as part of this removal.
+            v.slots[2].enabled.state = .off
+            v.refresh()
+            check(!v.apply.isEnabled)
+            v.saveSlots()
+            check(ControlFixture.confirmations.count == before && ControlFixture.packets.isEmpty)
+            v.slots[2].enabled.state = .on
+            let names = v.slots[2].shortNames
+            let original = names.stringValue
+            names.stringValue = saved[2].s("alias")
+            v.refresh()
+            check(!v.apply.isEnabled)
+            v.saveSlots()
+            check(ControlFixture.confirmations.count == before && ControlFixture.packets.isEmpty)
+            names.stringValue = original
+            v.refresh()
+            ControlFixture.accept = false
+            click(v.apply)
+            check(ControlFixture.confirmations.count == before + 1 && ControlFixture.packets.isEmpty)
+            check(ControlFixture.confirmations.last!.contains(saved[removed].s("alias")))
+            click(panel.cancel)
+            check(slot.active && panel.editing == nil)
+
+            click(panel.actions[removed + 1])
+            click(slot.enabled)
+            ControlFixture.accept = true
+            click(v.apply)
+            check(ControlFixture.confirmations.count == before + 2)
+            let packet = expect("saveSlots")
+            saved.remove(at: removed)
+            check(NSArray(array: saved).isEqual(to: packet.rows("slots")))
+            sent.append(packet)
+            config["slots"] = saved
+            config["revision"] = config.n("revision") + 1
+            finish(config)
+            check(panel.editing == nil && !panel.add.isHidden)
+            for (i, row) in saved.enumerated() {
+                check(panel.names[i + 1].stringValue == row.s("alias"))
+                check(v.slots[i].payload().strings("nicknames") == row.strings("nicknames"))
+            }
+        }
+        return sent
     }
 
     func inspectPanelControls() {
