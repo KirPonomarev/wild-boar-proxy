@@ -93,6 +93,17 @@ _RESERVED = {"дип": "deepseek", "дипсик": "deepseek", "кими": "kimi
 _SHORTHAND = {"deep": "deepseek", "дипа": "deepseek", "дипу": "deepseek",
               "дипсика": "deepseek", "дипсику": "deepseek", "глм": "glm",
               "квена": "qwen", "квену": "qwen"}
+_GATEWAY_FAMILIES = {"moonshotai/kimi-": "kimi", "google/gemini-": "gemini",
+                     "qwen/qwen": "qwen", "z-ai/glm-": "glm", "zai/glm-": "glm"}
+
+
+def gateway_family(provider: str, model: str) -> str:
+    """Allow only explicitly chosen family spellings. Never select a route by model name."""
+    if provider in ("vercel", "openrouter"):
+        for prefix, owner in _GATEWAY_FAMILIES.items():
+            if model.startswith(prefix) and len(model) > len(prefix) and "/" not in model[len(prefix):]:
+                return owner
+    return ""
 
 
 def _base(provider: str, region: str, workspace: str) -> str:
@@ -297,6 +308,7 @@ def _configuration(slots: list, revision: int, timestamp: str, *, editing: bool 
                 or slot["transport"] not in ("api", "cli")):
             raise ValueError("Invalid desktop slot")
         key, alias = slot["provider"], slot["alias"]
+        allowed_names = {key, gateway_family(key, slot["model"])}
         if "gatewayOnly" in slot:
             only = slot["gatewayOnly"]
             if (key != "vercel" or not isinstance(only, str)
@@ -309,13 +321,13 @@ def _configuration(slots: list, revision: int, timestamp: str, *, editing: bool 
         for position, name in enumerate([alias, *extra]):
             folded = name.casefold()
             if (normalize_chat_name(name) != name
-                    or folded in names or _RESERVED.get(folded, key) != key
-                    or (folded in PROVIDERS and key != folded and (editing or folded != "vercel"))):
-                raise CompanionError("WBP_CUSTOM_ALIAS", "Укажите разные имена. DIP закреплено за DeepSeek.")
+                    or folded in names or _RESERVED.get(folded, key) not in allowed_names
+                    or (folded in PROVIDERS and folded not in allowed_names and (editing or folded != "vercel"))):
+                raise CompanionError("WBP_CUSTOM_ALIAS", "Укажите разные имена и проверьте соответствие модели.")
             # Keep older rosters readable. New names cannot shadow a profile address or slot.
             numbered = r"(?:agent|агент)[ _-]?\d+" if editing else r"agent_\d+"
             if (editing or position) and (folded in {"primary", "gpt", "гпт"} or folded.startswith("gpt-")
-                    or re.fullmatch(numbered, folded) or _SHORTHAND.get(folded, key) != key):
+                    or re.fullmatch(numbered, folded) or _SHORTHAND.get(folded, key) not in allowed_names):
                 raise CompanionError("WBP_CUSTOM_ALIAS", "Имя занято адресом участника. Выберите другое имя.")
             names.add(folded)
         if slot["transport"] == "cli":
@@ -651,7 +663,7 @@ class DesktopProviders(ApiTransportAdapter):
         actors = chat_actors(doc)
         if len(actors) != len(slots) + 1:
             raise ValueError("Invalid team")
-        _, ambiguous = roster_names(actors)
+        _, ambiguous = roster_names(actors, {s["alias"]: s for s in slots})
         if any(n.casefold() in ambiguous for s in slots for n in [s["alias"], *s.get("nicknames", [])]):
             raise CompanionError("WBP_CUSTOM_ALIAS", "Имя совпадает с обращением к другому участнику. Выберите другое.")
         nicknames = [slot.pop("nicknames", []) for slot in data["slots"]]
@@ -684,7 +696,9 @@ class DesktopProviders(ApiTransportAdapter):
         from .desktop_team import _FORMS, _NATIVE, _names
         from .web_workflow_control import chat_actors
 
-        addresses = [{"alias": a["alias"], "names": sorted(_names(a))} for a in chat_actors(doc)] if doc else []
+        by_name = {s["alias"]: s for s in slots}
+        addresses = [{"alias": a["alias"], "names": sorted(_names(a, by_name))}
+                     for a in chat_actors(doc)] if doc else []
         owners = {key: key for key in PROVIDERS} | _RESERVED | _SHORTHAND | dict.fromkeys(_NATIVE, "primary")
         keys = self.keys.summary(slots) if self.keys is not None else {}
         named = []
@@ -700,6 +714,7 @@ class DesktopProviders(ApiTransportAdapter):
                           "key":row["enabled"], "cli":False, "cliReady":False})
         return {**keys, "revision": doc.get("registry_revision", 0), "slots": slots, "defaults": self._reset_choice(),
                 "addresses": addresses, "nameOwners": owners,
+                "gatewayFamilies": _GATEWAY_FAMILIES.copy(),
                 "nameForms": {key: sorted(forms) for key, forms in _FORMS.items()},
                 "providers": [{"id": key, "label": spec.label, "regions": list(spec.regions), **catalogue_domains(key),
                                **({"bases": spec.regions.copy()} if self.keys is not None else {}),

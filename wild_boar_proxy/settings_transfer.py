@@ -126,7 +126,7 @@ def _validate(slots: list) -> list:
     doc, _ = _configuration(clean, 1, utc_now(), editing=True, named=True)
     actors = chat_actors(doc)
     _check(len(actors) == len(slots) + 1 and actors[0]["primary"])
-    _, ambiguous = roster_names(actors)
+    _, ambiguous = roster_names(actors, {s["alias"]: s for s in slots})
     names = [_name_key(n) for row in slots for n in [row["alias"], *row.get("nicknames", [])]]
     _check(len(names) == len(set(names)) and not ambiguous.intersection(names))
     return actors

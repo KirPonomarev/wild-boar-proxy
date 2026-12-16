@@ -40,14 +40,18 @@ def _fold(value: str) -> str:
     return _canonical_alias_key(value).removeprefix("@").strip()
 
 
-def _names(actor: dict) -> set[str]:
+def _names(actor: dict, routes: dict | None = None) -> set[str]:
     """Only configured aliases establish an identity. Never assign a vacant nickname."""
+    from .custom_providers import gateway_family
+
     key, slot = actor["provider"], actor["slot"]
+    route = (routes or {}).get(actor["alias"], {})
+    family = gateway_family(key, route.get("model", ""))
     result = set()
     for alias in actor["aliases"]:
         name = _fold(check_text(alias, 80))
         if (not name or name in _NATIVE or name.startswith("gpt-") or re.fullmatch("agent_[0-9]+", name)
-                or any(name in values and provider != key for provider, values in _PROVIDER.items())):
+                or any(name in values and provider not in (key, family) for provider, values in _PROVIDER.items())):
             continue
         if n := re.fullmatch(r"(?:agent|агент) ([1-4])", name):
             result.update((f"агент {n[1]}", f"agent {n[1]}", n[1]))
@@ -67,9 +71,9 @@ def _role(choice) -> str:
     return "Своя инструкция" if isinstance(choice, dict) else API_ROLES[choice][0]
 
 
-def roster_names(actors: list[dict]) -> tuple[list[set[str]], set[str]]:
+def roster_names(actors: list[dict], routes: dict | None = None) -> tuple[list[set[str]], set[str]]:
     """Names shared by multiple agents must not select a provider by accident."""
-    groups = [_names(actor) for actor in actors]
+    groups = [_names(actor, routes) for actor in actors]
     counts = Counter(name for group in groups for name in group)
     return groups, {name for name, count in counts.items() if count > 1}
 
@@ -116,7 +120,7 @@ class DesktopTeam:
         if mode != "chatgpt_only" and (len(members) <= 1 or any(a["primary"] for a in members[1:])
                 or len(self.routes) != len(connections) or len(self.routes) != len(members) - 1):
             raise ValueError("No API team")
-        names, self.ambiguous_names = roster_names(self.actors)
+        names, self.ambiguous_names = roster_names(self.actors, self.routes)
         self.targets: dict[str, dict] = {}
         self.descriptions = []
         for actor, group in zip(self.actors, names):

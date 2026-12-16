@@ -20,7 +20,7 @@ from wild_boar_proxy.custom_client import API_ROLES, NativeClient, ROLES
 from wild_boar_proxy.custom_providers import DesktopProviders
 from wild_boar_proxy.external_models import credentials, http_client
 from wild_boar_proxy.web_workflow_control import WorkflowControlState
-from wild_boar_proxy.workflow_companion import WorkflowCompanion
+from wild_boar_proxy.workflow_companion import CompanionError, WorkflowCompanion
 from tests.test_custom_workspace import api_actor
 
 
@@ -369,6 +369,34 @@ class TeamTests(unittest.TestCase):
                 self.assertEqual(current[1]["role"], result["role"])
                 self.assertEqual(current[0]["role"], ROLES[primary][0] if isinstance(primary, str) else "Своя инструкция")
         self.assertEqual(self.network.call_count, 110)
+
+    def test_gateway_family_names_are_explicit_bound_and_collision_checked(self):
+        from tests.test_custom_providers import slot
+        from wild_boar_proxy import settings_transfer
+        for key in ("vercel", "kimi"):
+            credentials.admit_native_credential(self.providers.paths, provider=key, value="only-in-fixture", replace=False)
+        actor = slot("vercel", "Ким", nicknames=["Кими", "Kimi", "KIM"])
+        self.providers.save([actor], 1)
+        roles = {"Codex": "orchestrator", "Ким": "free"}
+        team = self.make(choices=roles)
+        direct = self.make("api_only", {"Ким": "free"})
+        for name in ("Кими", "Kimi", "Киму", "@KIM"):
+            self.assertEqual(direct.resolve(name)["alias"], "Ким")
+            value = team.request(ask(name, "Проверь " + name))["value"]
+            self.assertEqual((value["recipient"], value["provider"], value["model"]),
+                             ("Ким", "vercel", actor["model"]))
+        self.assertIn("кими", self.providers.catalogue()["addresses"][1]["names"])
+        self.assertEqual(settings_transfer._validate([actor])[1]["alias"], "Ким")
+        for group in ([dict(actor, model="another/kimi-k2.6")],
+                      [dict(actor, model="moonshotai/other")],
+                      [actor, slot("kimi", "Лиса")],
+                      [dict(actor, nicknames=["Codex"])],
+                      [dict(actor, nicknames=["DIP"])]):
+            with self.assertRaises((ValueError, CompanionError)):
+                self.providers.save(group, 2)
+        self.assertEqual(self.network.call_count, 4)
+        self.providers.save([dict(actor, nicknames=[])], 2)
+        self.assertIsNone(self.make(choices=roles).resolve("Кими"))
 
     def test_duplicate_provider_requires_explicit_target(self):
         self.providers.save([api_actor("One"), api_actor("Two"), api_actor("Three")], 1)

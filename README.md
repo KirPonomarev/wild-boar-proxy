@@ -573,6 +573,13 @@ with that service and region selected. Assign the model and a chat name
 to a participant and save the team. The limit of three applies to active
 external participants. Removing a participant keeps its connection.
 
+On Vercel and OpenRouter you can explicitly name a matching
+`moonshotai/kimi-…` participant **Кими** or give it the nickname **Kimi**.
+The same rule applies to matching Gemini, Qwen and GLM model families.
+An address never switches services. With a direct connection and a
+gateway model in the same team, choose distinct names such as **Ким V**
+and **Ким М**. Remove gateway family aliases before reverting to 0.9.36.
+
 In this local candidate **Только API** opens for an explicit acceptance
 test. Check a fresh conversation and a named one against the provider's
 usage before normal use. Close Custom and remove named bindings from the

@@ -287,10 +287,15 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
     private func nameProblem() -> String? {
         let owners = host.data.p("nameOwners")
         let forms = host.data.p("nameForms")
+        let families = host.data.p("gatewayFamilies")
         var declared = Set<String>()
         var spokenBy = [String: Int]()
         for entry in active {
             let row = entry.payload()
+            let provider = row.s("provider"), model = row.s("model")
+            let family = ["vercel", "openrouter"].contains(provider) ? families.keys.first(where: {
+                model.hasPrefix($0) && model.count > $0.count && !model.dropFirst($0.count).contains("/")
+            }).map { families.s($0) } : nil
             let extra = row.strings("nicknames")
             if extra.count > 3 { return "Можно указать до трёх дополнительных имён." }
             for name in [row.s("alias")] + extra {
@@ -303,7 +308,8 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
                     return "В одном слове используйте буквы одного алфавита."
                 }
                 let key = ChatName.key(name)
-                if ChatName.reserved(key, provider: row.s("provider"), owners: owners) {
+                if ChatName.reserved(key, provider: provider, owners: owners) &&
+                    (family == nil || family != owners.s(key)) {
                     return "Имя уже закреплено за другим участником."
                 }
                 if !declared.insert(key).inserted {
