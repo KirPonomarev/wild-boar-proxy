@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.34**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.35**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.34 · Graphite Compact for macOS.** The Apple Silicon DMG targets
+**0.9.35 · Graphite Compact for macOS.** The Apple Silicon DMG targets
 macOS 14.0 for both WBP interfaces. This is a compilation target.
 The separately installed official Codex client has its own requirements.
 Keep an existing approved
@@ -399,6 +399,9 @@ with a separate `instruction` of up to 4,096 characters. Both the instruction
 and task go to the chosen provider in one paid request. The next request
 uses the role selected in WBP again. The tool rejects an incomplete pair
 and keeps its duplicate check across role changes.
+For the configured role, send just `recipient` and `task`. If a client sets
+`role=free` and repeats the exact task in `instruction`, the MCP adapter
+discards the duplicate field. A different instruction still requires `role=custom`.
 
 If **Команда WBP** is available in the thread, choose the API participant,
 select **Своя инструкция** under **Роль на этот шаг**, and enter the text.

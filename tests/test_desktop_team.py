@@ -447,6 +447,29 @@ class TeamTests(unittest.TestCase):
                              [{"role": "user", "content": "Проверь ещё раз"}])
         self.assertEqual(self.network.call_count, 3)
 
+    def test_free_mcp_exact_echo_is_one_task_and_keeps_replay_guards(self):
+        server = desktop_mcp.Stdio(self.team.request)
+        for frame in start():
+            server.reply(frame)
+        task = "Сколько будет 43 × 29? Ответь одним числом"
+        args = dict(recipient="DIP", task=task, role="free", instruction=task)
+        for i, change in enumerate((dict(instruction=task + " "), dict(instruction="Иная роль"),
+                                    dict(role="developer"), dict(extra=True), dict(instruction=None))):
+            reply = server.reply(packet("tools/call", 60 + i, name="ask", arguments={**args, **change}))
+            self.assertEqual(reply["error"]["code"], -32602)
+        self.network.assert_not_called()
+        frame = packet("tools/call", 71, name="ask", arguments=args)
+        reply = server.reply(frame)
+        self.assertIn("result", reply)
+        self.assertFalse(reply["result"]["isError"])
+        self.assertEqual(args["instruction"], task)
+        self.assertEqual(self.network.call_args.kwargs["payload"]["messages"],
+                         [{"role": "user", "content": task}])
+        self.assertEqual(server.reply(frame)["error"]["code"], -32600)
+        again = server.reply(packet("tools/call", 72, name="ask", arguments={"recipient": "DIP", "task": task}))
+        self.assertTrue(again["result"]["isError"])
+        self.network.assert_called_once()
+
     def test_custom_step_needs_a_complete_explicit_pair_at_both_boundaries(self):
         server = desktop_mcp.Stdio(self.team.request)
         for frame in start():

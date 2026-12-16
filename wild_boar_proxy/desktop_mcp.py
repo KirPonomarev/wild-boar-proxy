@@ -137,6 +137,13 @@ class Stdio:
         if method != "tools/call":
             return error(-32601, "Method not found")
         name, args = params.get("name"), params.get("arguments", {})
+        # Some clients repeat the complete task in the optional instruction.
+        # Only an exact echo in free mode is redundant. Never merge texts,
+        # relax a custom role, or send a second request to recover.
+        if (name == "ask" and isinstance(args, dict) and args.get("role") == "free"
+                and isinstance(args.get("task"), str) and 0 < len(args["task"]) <= 4096
+                and args.get("instruction") == args["task"]):
+            args = {key: value for key, value in args.items() if key != "instruction"}
         fields = {"team": (set(),), "participants": (set(),), "mentions": ({"query"},),
                   "ask": ({"recipient", "task"}, {"recipient", "task", "role"},
                           {"recipient", "task", "role", "instruction"})}
