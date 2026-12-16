@@ -296,6 +296,26 @@ class NativeStartTests(unittest.TestCase):
         self.assertEqual(self.panel.handle(self.request)["status"], "blocked")
         self.client.launch.assert_not_called()
 
+    def test_interrupted_team_confirmation_only_recovers_never_launches(self):
+        desktop = Mock(opened=False, problem=False)
+        self.client.companion = self.engine
+        self.engine._verify_profile.side_effect = CompanionError("WBP_COMPANION_PROFILE_UNAVAILABLE", "private")
+        launcher = panel.Launcher(self.client, desktop)
+        with patch("wild_boar_proxy.desktop_direct.InterruptedDirect.inspect", side_effect=ValueError), \
+                patch("wild_boar_proxy.desktop_skill.InterruptedTeam.inspect") as probe:
+            offer = launcher.handle({"action": "status"})
+            self.assertEqual(offer["status"], "blocked")
+            self.assertTrue(offer["preview"]["canRestore"])
+            self.assertFalse(offer["preview"]["primaryReady"] or offer["preview"]["apiReady"])
+            self.assertNotIn("revision", offer)
+            probe.return_value.restore.assert_not_called()
+            self.assertTrue(launcher.handle({"action": "restore_profile"})["restored"])
+            probe.return_value.restore.assert_called_once()
+            self.assertEqual(launcher.handle({"action": "restore_profile"})["status"], "blocked")
+            self.assertFalse(launcher.presented)
+            desktop.launch.assert_not_called()
+            self.client.launch.assert_not_called()
+
     def test_restricted_preview_is_fresh_and_cannot_authorize_launch(self):
         desktop = Mock(opened=False, problem=False)
         self.client.companion = self.engine

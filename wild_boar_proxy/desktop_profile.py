@@ -578,7 +578,7 @@ def _swap(path: Path, before: bytes, after: bytes):
 class Overlay:
     """Only add and remove our own sections. Never replace a vendor's concurrent edit."""
 
-    def __init__(self, base, workspace: str, endpoint: Path | None):
+    def __init__(self, base, workspace: str, endpoint: Path | None, *, previous_pid: int | None = None):
         if str(uuid.UUID(workspace)) != workspace or base._desktop_config is not None:
             refuse()
         self.base = base
@@ -595,7 +595,8 @@ class Overlay:
             return
         self.header += ('default_permissions = "wbp-project"\n'
                         f'developer_instructions = {json.dumps(_GUIDE, ensure_ascii=False)}\n{_END}\n')
-        args = ["-I", "-S", "-B", str(Path(desktop_mcp.__file__).resolve()), str(endpoint), str(os.getpid())]
+        pid = os.getpid() if previous_pid is None else previous_pid
+        args = ["-I", "-S", "-B", str(Path(desktop_mcp.__file__).resolve()), str(endpoint), str(pid)]
         self.tail = (
             f'\n{_MCP}\n[permissions.wbp-project.filesystem]\n":minimal" = "read"\n'
             f'{json.dumps(str(base.root.parent), ensure_ascii=False)} = "deny"\n'

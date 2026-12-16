@@ -309,7 +309,7 @@ final class BoarPanel: Surface {
         confirmRestore = { [weak self] reply in
             guard let window = self?.window else { reply(false); return }
             let alert = NSAlert()
-            alert.messageText = "Завершить прошлый сеанс «Только API»?"
+            alert.messageText = "Завершить прерванный сеанс WBP?"
             alert.informativeText = "WBP уберёт свои временные настройки из отдельного профиля и заново проверит его. Вход и история сохранятся. Codex останется закрытым."
             alert.addButton(withTitle: "Восстановить")
             alert.addButton(withTitle: "Отмена")
@@ -513,7 +513,7 @@ final class BoarPanel: Surface {
         } else {
             progress.stopAnimation(nil)
             if preview && !opened {
-                info.stringValue = canRestore ? "Сеанс API не завершён" : "Профиль не подтверждён"
+                info.stringValue = canRestore ? "Сеанс WBP не завершён" : "Профиль не подтверждён"
                 info.textColor = .systemRed
             } else if !note.isEmpty {
                 info.stringValue = note

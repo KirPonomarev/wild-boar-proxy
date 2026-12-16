@@ -238,10 +238,15 @@ Use it to check participants, names, profiles and the catalog or adjust the
 response graph. To change the team, credentials or active profile, close the
 viewer and the dedicated client, then reopen settings.
 
-**Восстановить** is available only for a recognized interrupted API-only
-window. After confirmation WBP verifies the inactive dedicated profile, signed
-application, pinned workspace and picker catalog again. It removes only its
-exact temporary configuration blocks and preserves the desktop preferences.
+If the disk was disconnected during a session, reconnect it, close the
+dedicated client and restart WBP. **Восстановить** appears only for a
+recognized interrupted session. After confirmation WBP verifies the inactive
+dedicated profile, signed application and pinned workspace again. In API-only
+mode it also checks the picker catalog. For a team session it checks that the
+previous controller and socket are gone, then preserves the original config
+and any matching temporary WBP skill under the profile's private
+`runtime/wbp-recovered-…` directory. It removes only its exact temporary
+configuration blocks and preserves the desktop preferences.
 It refuses ambiguous settings, including a saved model without its in-memory
 record. Recovery keeps the login and history in place. A signed forward update
 still requires **Проверить обновление** before opening the dedicated client.

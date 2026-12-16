@@ -552,6 +552,63 @@ class AdmissionTests(unittest.TestCase):
                 self.cfg.write_text('service_tier = "fast"\n' + invalid + "\n" + baseline)
                 self.base._verify_profile()
 
+    def test_interrupted_team_is_offered_only_for_an_exact_idle_lease(self):
+        from wild_boar_proxy import desktop_skill
+
+        before = self.cfg.read_bytes()
+        endpoint = Path("/private/tmp/wbp-team-1234abcd/bridge.sock")
+        overlay = profile.Overlay(self.base, WORKSPACE, endpoint)
+        overlay.install()
+        lease = SkillLease(self.base)
+        lease.install()
+        self.base._desktop_config = None  # a freshly started WBP controller
+        interrupted = self.cfg.read_bytes()
+        proof = profile.Inspection({"version": 3, "workspace": hashlib.sha256(WORKSPACE.encode()).hexdigest(),
+                                    "number": 125}, "digest", "26.1", "fixture", 125, False, "", 3, "key")
+        probe = desktop_skill.InterruptedTeam.inspect
+        with patch.object(profile, "inspection", return_value=proof) as inspect, \
+                patch.object(profile, "check_window", return_value=True) as idle, \
+                patch.object(os, "kill", return_value=None) as pid:
+            with self.assertRaises(CompanionError):
+                probe(self.base, [])  # controller still running
+            pid.side_effect = ProcessLookupError
+            ticket = probe(self.base, [])
+            self.assertNotIn(WORKSPACE, repr(ticket))
+            self.assertIsNone(self.base._desktop_config)
+            self.assertEqual(self.cfg.read_bytes(), interrupted)
+            idle.return_value = False
+            with self.assertRaises(CompanionError):
+                ticket.restore(self.base, [])
+            idle.return_value = True
+            for other in (interrupted + b"# concurrent edit\n", interrupted.replace(b"wbp-team-", b"other-"),
+                          interrupted.replace(b"startup_timeout_sec = 10", b"startup_timeout_sec = 11")):
+                self.cfg.write_bytes(other)
+                with self.assertRaises(CompanionError):
+                    ticket.restore(self.base, [])
+                self.assertEqual(self.cfg.read_bytes(), other)
+            self.cfg.write_bytes(interrupted)
+            original = lease.path.read_bytes()
+            lease.path.write_bytes(b"other guide")
+            with self.assertRaises(CompanionError):
+                ticket.restore(self.base, [])
+            self.assertEqual(lease.path.read_bytes(), b"other guide")
+            lease.path.write_bytes(original)
+            ticket = probe(self.base, [])
+            inspect.side_effect = [proof, ValueError()]
+            with self.assertRaises(ValueError):
+                ticket.restore(self.base, [])
+            self.assertEqual(self.cfg.read_bytes(), interrupted)
+            self.assertEqual(lease.path.read_bytes(), original)
+            inspect.side_effect = None
+            probe(self.base, []).restore(self.base, [])
+            self.assertEqual(self.cfg.read_bytes(), before)
+            self.assertFalse(lease.directory.exists())
+            archived = list((self.root / "runtime").glob("wbp-recovered-*/wbp/SKILL.md"))
+            self.assertEqual(len(archived), 1)
+            self.assertEqual(archived[0].read_bytes(), original)
+            self.assertEqual((archived[0].parents[1] / "config.toml").read_bytes(), interrupted)
+            self.assertIsNone(self.base._desktop_config)
+
     def test_temporary_skill_only_in_dedicated_home_and_preserves_neighbor(self):
         lease = SkillLease(self.base)
         lease.install()

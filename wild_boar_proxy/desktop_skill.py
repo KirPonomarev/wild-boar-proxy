@@ -3,10 +3,16 @@
 """Expose the bundled $wbp guide only during an owned desktop launch."""
 from __future__ import annotations
 
+from copy import copy
+from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 import stat
+import tempfile
+import tomllib
 
+from . import desktop_profile as profile
 from .workflow_companion import _private_directory, _private_file
 
 _SOURCE = Path(__file__).with_name("desktop_skills") / "wbp/SKILL.md"
@@ -79,3 +85,92 @@ class SkillLease:
                 if not any(path.iterdir()):
                     path.rmdir()
                 self.created.pop(path)
+
+
+@dataclass(frozen=True, repr=False)
+class InterruptedTeam:
+    """A closed, signed desktop left its exact WBP configuration on this Mac."""
+
+    before: bytes
+    after: bytes
+    proof: profile.Inspection
+    skill: tuple | None
+
+    @staticmethod
+    def _guide(lease):
+        if not os.path.lexists(lease.skills):
+            return None
+        info = lease.skills.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            profile.refuse()
+        if not os.path.lexists(lease.directory):
+            return None
+        if (not _private_directory(lease.directory) or list(lease.directory.iterdir()) != [lease.path]
+                or _SOURCE.is_symlink() or _private_file(lease.path, _LIMIT) != _SOURCE.read_bytes()):
+            profile.refuse()
+        return tuple((s.st_dev, s.st_ino, s.st_mtime_ns) for s in (lease.directory.stat(), lease.path.lstat()))
+
+    @classmethod
+    def inspect(cls, base, actors):
+        # A previous controller must have exited. Never connect to the socket
+        # or execute a command taken from a configuration file.
+        if (base.custom is not True or base._desktop_config is not None
+                or base.root.resolve(strict=True) != base.root or not _private_directory(base.root / "codex-home")
+                or not profile.check_window(base.root)):
+            profile.refuse()
+        if base.personal is not None:
+            from .personal_install import check
+            check(base)
+        before = _private_file(base.root / "codex-home/config.toml", 65536)
+        text = before.decode()
+        config = tomllib.loads(text)
+        args = config.get("mcp_servers", {}).get("wbp", {}).get("args")
+        if (not isinstance(args, list) or len(args) != 6 or not all(isinstance(a, str) for a in args)
+                or not re.fullmatch(r"/private/tmp/wbp-team-[a-z0-9_]{8}/bridge\.sock", args[4])
+                or not re.fullmatch(r"[1-9][0-9]{0,9}", args[5]) or not 1 < int(args[5]) < 2**31
+                or os.path.lexists(args[4])):
+            profile.refuse()
+        pid = int(args[5])
+        workspace = config.get("forced_chatgpt_workspace_id")
+        probe = copy(base)
+        layout = profile.Overlay(probe, workspace, Path(args[4]), previous_pid=pid)
+        after = layout.plain(text).encode()
+        probe._desktop_config = layout.plain
+        proof = profile.inspection(probe)
+        if (proof.record["version"] != (2 if base.personal else 3) or "workspace" not in proof.record
+                or (proof.changed and proof.number <= proof.record["number"])):
+            profile.refuse()
+        proof.check_workspace(workspace)
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return cls(before, after, proof, cls._guide(SkillLease(base)))
+        profile.refuse()
+
+    def restore(self, base, actors):
+        if self != self.inspect(base, actors) or not profile.check_window(base.root):
+            profile.refuse()
+        lease = SkillLease(base)
+        path = lease.home / "config.toml"
+        backup = Path(tempfile.mkdtemp(prefix="wbp-recovered-", dir=base.root / "runtime"))
+        with (backup / "config.toml").open("xb") as out:
+            os.fchmod(out.fileno(), 0o600)
+            out.write(self.before)
+            out.flush()
+            os.fsync(out.fileno())
+        if (_private_file(backup / "config.toml", 65536) != self.before
+                or not profile.check_window(base.root) or self._guide(lease) != self.skill):
+            profile.refuse()
+        profile._swap(path, self.before, self.after)
+        try:
+            if (profile.inspection(base) != self.proof or not profile.check_window(base.root)
+                    or self._guide(lease) != self.skill):
+                profile.refuse()
+            # Never unlink a directory inherited from another process. Keep
+            # the entire matching lease beside the original private config.
+            if self.skill is not None:
+                lease.directory.rename(backup / "wbp")
+        except Exception:
+            if profile.check_window(base.root):
+                profile._swap(path, self.after, self.before)
+            raise

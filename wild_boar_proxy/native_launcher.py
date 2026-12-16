@@ -148,17 +148,21 @@ class Launcher:
             # Fresh, public, editable selections only. No launch revision, no
             # identity claim and no fallback to another desktop or API window.
             from .desktop_direct import InterruptedDirect
+            from .desktop_skill import InterruptedTeam
             if (self.client.process is None and engine is self.client.companion
-                    and desktop_supported and not self.official.problem):
-                try:
-                    pending = InterruptedDirect.inspect(engine, team)
-                except _CHECK_ERRORS:
-                    pass
-                else:
+                    and not self.official.problem):
+                for kind in (InterruptedDirect, InterruptedTeam):
+                    if kind is InterruptedDirect and not desktop_supported:
+                        continue
+                    try:
+                        pending = kind.inspect(engine, team)
+                    except _CHECK_ERRORS:
+                        continue
                     self.recovery = revision, pending, team
                     public.update(canRestore=True, profile=binding.label)
+                    break
             public.update(primaryReady=False, apiReady=False)
-            message = ("Остались временные настройки WBP после режима «Только API»."
+            message = ("Остались временные настройки прошлого сеанса WBP."
                        if self.recovery else "Отдельный профиль недоступен. Закройте окно Custom и повторите проверку.")
             return {**_blocked("WBP_LAUNCHER_PROFILE", message), "preview": public}
         desktop = {}
