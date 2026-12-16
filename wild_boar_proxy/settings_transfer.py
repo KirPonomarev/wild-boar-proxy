@@ -114,11 +114,18 @@ def _unavailable(name):
 
 
 def _slot(actor):
-    _check(type(actor) is dict and actor.keys() - {"service"} == {*_FIELDS, "nicknames", "role"})
+    extra = {"directRole", "thinking", "automaticName"} if "directRole" in actor else set()
+    _check(type(actor) is dict and actor.keys() - {"service"} == {*_FIELDS, "nicknames", "role", *extra})
     model = actor["model"]
     _check(isinstance(model, str) and not _PRIVATE.search("/" + model)
            and not any(c in model for c in ("\\", "//", ":/")))
-    return {**_portable(actor), "transport": "api", "workspace": "", "thinking": "off"}
+    slot = {**_portable(actor), "transport": "api", "workspace": "", "thinking": "off"}
+    if extra:
+        _check(type(actor["automaticName"]) is bool and actor["thinking"] in ("off", "high", "max"))
+        slot["thinking"] = actor["thinking"]
+        if actor["automaticName"]:
+            slot["automaticName"] = True
+    return slot
 
 
 def _validate(slots: list) -> list:
@@ -136,7 +143,7 @@ def decode(raw: str, *, bindings=(), unavailable=None) -> dict:
     _check(isinstance(raw, str) and len(raw.encode("utf-8")) <= _LIMIT)
     data = json.loads(raw, object_pairs_hook=_unique)
     _check(isinstance(data, dict) and data.keys() == {"format", "schema", "graph", "codex", "participants"})
-    _check(data["format"] == _PRODUCT and type(data["schema"]) is int and data["schema"] in (1, 2)
+    _check(data["format"] == _PRODUCT and type(data["schema"]) is int and data["schema"] in (1, 2, 3)
            and type(data["graph"]) is int and 0 <= data["graph"] < 32)
     people = data["participants"]
     _check(isinstance(people, list) and len(people) <= MAX_EXTERNAL_ACTORS)
@@ -144,14 +151,19 @@ def decode(raw: str, *, bindings=(), unavailable=None) -> dict:
     # document, including its spelling and any older Unicode representation.
     for person in people:
         _check(type(person) is dict and type(person.get("nicknames")) is list)
+        _check(("directRole" in person) == (data["schema"] == 3))
         person["alias"] = normalize_chat_name(person["alias"])
         person["nicknames"] = [normalize_chat_name(n) for n in person["nicknames"]]
-    _check((data["schema"] == 2) == any("connection" in p for p in people))
+    if data["schema"] != 3:
+        _check((data["schema"] == 2) == any("connection" in p for p in people))
     people = data["participants"] = _local_destinations(people, bindings, unavailable)
     team = _validate([_slot(p) for p in people])
     _options(team, dict(zip([a["alias"] for a in team],
                             [data["codex"], *(p["role"] for p in people)], strict=True)), allow_free=True)
-    for value in [data["codex"], *(p["role"] for p in people)]:
+    direct = {p["alias"]: p["directRole"] for p in people if "directRole" in p}
+    if data["schema"] == 3:
+        _options(team[1:], direct, allow_free=True)
+    for value in [data["codex"], *(p["role"] for p in people), *direct.values()]:
         if isinstance(value, dict):
             _check(not _PRIVATE.search(value["custom"]))
     # Reject unpaired Unicode escapes, including inside instructions.
@@ -159,15 +171,21 @@ def decode(raw: str, *, bindings=(), unavailable=None) -> dict:
     return data
 
 
-def export(slots, roles, graph):
+def export(slots, roles, graph, direct=None):
     _check(isinstance(roles, dict) and all(_readable(s) for s in slots))
     _check(roles.keys() == {"Codex", *(s["alias"] for s in slots)})
     payload = {"format": _PRODUCT, "schema": 1, "graph": graph, "codex": roles["Codex"],
                "participants": [{**_portable(s), "role": roles[s["alias"]]} for s in slots]}
-    for row in payload["participants"]:
+    if direct is not None:
+        _check(isinstance(direct, dict) and direct.keys() == {s["alias"] for s in slots})
+    for row, slot in zip(payload["participants"], slots, strict=True):
         if "service" in row:
             payload["schema"] = 2
             row["connection"] = _reference(row.pop("service"))
+        if direct is not None:
+            payload["schema"] = 3
+            row.update(directRole=direct[row["alias"]], thinking=slot["thinking"],
+                       automaticName=slot.get("automaticName", False))
     text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     decode(text, bindings=_roster_destinations(slots))
     return text
@@ -201,6 +219,9 @@ def _merge(existing, people):
                 # Match names canonically but require the same public destination.
                 # Preserve the local spelling and never assign two roles to one slot.
                 if key not in applied and _readable(match) and _identity(match) == _identity(candidate):
+                    if "directRole" in person:
+                        person = {**person, "thinking": match["thinking"],
+                                  "automaticName": match.get("automaticName", False)}
                     changes.append(({**person, "nicknames": match.get("nicknames", [])}, match["alias"], False))
                     break
                 continue
@@ -232,7 +253,11 @@ def describe(data, changes):
         change = row["alias"] + " → " if name != row["alias"] else ""
         names = ", ".join([change + name, *row["nicknames"]])
         prefix = "+ " if new else ""
-        lines.append(f"{prefix}{names} · {row['provider']} · {row['region']} · {row['model']}\n{_title(row['role'])}")
+        role = _title(row["role"])
+        if "directRole" in row:
+            role = f"Codex + API · {role}\nТолько API · {_title(row['directRole'])}"
+            role += f"\nРассуждение · {row['thinking']} · " + ("автоимя" if row["automaticName"] else "имя вручную")
+        lines.append(f"{prefix}{names} · {row['provider']} · {row['region']} · {row['model']}\n{role}")
         if "service" in row:
             lines.append(f"Проверьте подключение «{row['service']['name']}» на этом Mac\n{row['service']['base']}")
     bits = data["graph"]
@@ -324,8 +349,8 @@ def _details(row):
 def _plan(slots, data, keep=None, backup=None):
     people = data["participants"]
     if backup is not None:
-        # A local restore preserves order and options. A portable import
-        # never accepts these extra fields from the user-selected file.
+        # A local restore preserves order and options, including old copies
+        # from before the portable schema supported separate role choices.
         options = backup["options"]
         _check(type(options) is list and len(options) == len(people))
         merged, changes = [], []
@@ -424,10 +449,11 @@ def handle(launcher, request, pending):
             _check(request.keys() == {"action", "revision"})
             return {**ok, "backups": _copies(client)}
         if action in ("settings_export", "settings_backup"):
-            _check(request.keys() == {"action", "revision", "roles", "graph"})
+            _check(request.keys() - {"directRoles"} == {"action", "revision", "roles", "graph"})
+            _check(isinstance(request.get("directRoles", {}), dict))
             if any(not _readable(s) for s in slots):
                 raise CompanionError("WBP_TRANSFER_ENDPOINT", "Для CLI, рабочих пространств и закреплённых шлюзов нужна ручная настройка.")
-            raw = export(slots, request["roles"], request["graph"])
+            raw = export(slots, request["roles"], request["graph"], request.get("directRoles"))
             data = decode(raw, bindings=_roster_destinations(slots))
             preview = describe(data, [(p, p["alias"], False) for p in data["participants"]])
             if action == "settings_export":
@@ -507,6 +533,7 @@ def handle(launcher, request, pending):
             merged, changes, summary = _plan(slots, data, pending.keep, pending.backup)
             _check(summary == pending.summary)
             roles = {"Codex": data["codex"], **{alias: row["role"] for row, alias, _ in changes}}
+            direct = {alias: row["directRole"] for row, alias, _ in changes if "directRole" in row}
             transaction = (_import_team(state.adapter, merged, version)
                            if merged != slots else nullcontext())
             with transaction:
@@ -520,7 +547,7 @@ def handle(launcher, request, pending):
                 _check(_local_keys(state.adapter)[1] == pending.key_revision)
                 _check([a["alias"] for a in current["actors"]] == ["Codex", *(s["alias"] for s in merged)])
                 available = {r["id"] for r in current["roles"]}
-                _check(all(isinstance(value, dict) or value in available for value in roles.values()))
+                _check(all(isinstance(value, dict) or value in available for value in [*roles.values(), *direct.values()]))
                 _check(not changes or current["desktopTeamSupported"] is True)
                 connections = {p["alias"]: p for p in current["actors"] if not p["primary"]}
                 for person, alias, _ in changes:
@@ -531,7 +558,8 @@ def handle(launcher, request, pending):
         finally:
             state.writer_lock.release(fencing_token=str(grant["fencing_token"]))
         launcher.presented = current["revision"]
-        return {**current, "importedRoles": roles, "importedGraph": data["graph"]}
+        return {**current, "importedRoles": roles, "importedGraph": data["graph"],
+                **({"importedDirectRoles": direct} if data["schema"] == 3 else {})}
     except CompanionError as error:
         if error.code.startswith("WBP_TRANSFER_") or (not checking and error.code in ("WBP_CUSTOM_KEY", "WBP_CUSTOM_CLI")):
             return _blocked(error.code, str(error))

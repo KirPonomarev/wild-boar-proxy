@@ -538,6 +538,32 @@ class SettingsTransferTests(unittest.TestCase):
         self.assertEqual(self.ask("restore", backup=ident)["status"], "blocked")
         self.assertEqual(current, self.providers.path.read_bytes())
 
+    def test_each_mode_keeps_its_role_after_preview_and_import(self):
+        source = slot("Сова", nicknames=["Owl"], thinking="max", automaticName=True)
+        custom = {"custom": "Проверь сумму"}
+        raw = transfer.export([source], {"Codex": "orchestrator", "Сова": "free"}, 17,
+                              {"Сова": custom})
+        doc = json.loads(raw)
+        self.assertEqual(doc["schema"], 3)
+        preview = self.ask("preview", contents=raw)
+        self.assertIn("Проверь сумму", preview["summary"])
+        self.assertIn("Только API", preview["summary"])
+        result = self.ask("apply", confirm=preview["confirm"])
+        self.assertEqual(result["status"], "ok", result.get("human_message"))
+        self.assertEqual(result["importedRoles"]["Сова"], "free")
+        self.assertEqual(result["importedDirectRoles"], {"Сова": custom})
+        self.assertEqual(result["importedGraph"], 17)
+        self.assertEqual(self.providers.snapshot()[2], [source])
+        self.refresh()
+        exported = self.ask("export", roles=result["importedRoles"], graph=17, directRoles={"Сова": "tester"})
+        self.assertEqual(json.loads(exported["contents"])["participants"][0]["directRole"], "tester")
+        for field in ({"directRole": {"custom": "/Users/me/private"}}, {"directRole": "unknown"},
+                      {"automaticName": 1}, {"thinking": "auto"}, {"gatewayOnly": "hidden"}):
+            change = dict(doc, participants=[dict(doc["participants"][0], **field)])
+            self.assertEqual(self.ask("preview", contents=json.dumps(change))["status"], "blocked")
+        self.assertEqual(self.ask("preview", contents=json.dumps(dict(doc, schema=1)))["status"], "blocked")
+        self.assertEqual(self.providers.snapshot()[2], [source])
+
     def test_free_text_only_on_explicit_export_preview(self):
         role = {"custom": "Только проверь арифметику."}
         raw = self.ask("export", roles={"Codex": role}, graph=31)

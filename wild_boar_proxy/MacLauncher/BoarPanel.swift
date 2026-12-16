@@ -27,6 +27,37 @@ final class RoleRow: Surface, NSTextFieldDelegate {
         return ids.indices.contains(roleMenu.indexOfSelectedItem) ? ids[roleMenu.indexOfSelectedItem] : ""
     }
 
+    var hasCustomChoice: Bool { custom || otherMode?.index == ids.count }
+
+    func transferChoice(directAPI: Bool, includeText: Bool) -> Any {
+        if directAPI == direct { return custom && !includeText ? "" : choice }
+        let selection = otherMode ?? (index: defaultIndex, text: "")
+        if ids.indices.contains(selection.index) { return ids[selection.index] }
+        if includeText { return ["custom": selection.text.clean] }
+        return ""
+    }
+
+    func importChoices(_ joint: Any, directAPI: Any?) {
+        func selectChoice(_ value: Any) {
+            let custom = (value as? Packet)?.s("custom")
+            guard let index = custom == nil ? ids.firstIndex(of: value as? String ?? "-") : ids.count else { return }
+            roleMenu.selectItem(at: index)
+            instruction.stringValue = custom ?? ""
+            instruction.isHidden = custom == nil
+            needsLayout = true
+        }
+        if let directAPI, ids.contains("free") {
+            let wasDirect = direct
+            useDirectRole(false)
+            selectChoice(joint)
+            useDirectRole(true)
+            selectChoice(directAPI)
+            useDirectRole(wasDirect)
+        } else {
+            selectChoice(joint)
+        }
+    }
+
     init(_ actor: Packet, _ available: [Packet], _ number: Int) {
         self.actor = actor
         let roles = available.filter {
@@ -296,6 +327,7 @@ final class BoarPanel: Surface {
         monitor.optionsChanged = { [weak self] in
             guard let self else { return }
             self.plotChoice = self.monitor.plot.options.bits
+            self.saveGraph()
             self.refreshMetrics()
         }
         profileButton.style(.field,"person.crop.circle")
@@ -636,7 +668,7 @@ final class BoarPanel: Surface {
             SettingsTransfer.choose(in: window) { [weak self] text in
                 self?.previewSettings(text, revision: revision)
             }
-        } else if rows.contains(where: { $0.custom }) {
+        } else if rows.contains(where: { $0.hasCustomChoice }) {
             let alert = NSAlert()
             alert.messageText = "Сохранить свои инструкции?"
             alert.informativeText = "В них могут быть личные сведения. Без текста для этих участников сохранится «Без роли». Перед записью вы увидите содержимое."
@@ -663,13 +695,16 @@ final class BoarPanel: Surface {
     }
 
     private func exportSettings(_ operation: SettingsTransfer.Operation, instructions: Bool) {
-        var roles = Packet()
+        var roles = Packet(), directRoles = Packet()
         for row in rows {
             if row.custom && row.instruction.currentEditor() != nil { row.instruction.validateEditing() }
-            roles[row.alias] = row.custom && !instructions ? "" : row.choice
+            roles[row.alias] = row.transferChoice(directAPI: false, includeText: instructions)
+            if !row.actor.b("primary") {
+                directRoles[row.alias] = row.transferChoice(directAPI: true, includeText: instructions)
+            }
         }
         send(["action": operation == .backup ? "settings_backup" : "settings_export", "revision": snapshot.s("revision"),
-              "graph": monitor.plot.options.bits, "roles": roles])
+              "graph": monitor.plot.options.bits, "roles": roles, "directRoles": directRoles])
     }
 
     private func reviewTransfer(_ result: Packet, request: String) {
@@ -760,29 +795,31 @@ final class BoarPanel: Surface {
 
     private func transferred(_ result: Packet) {
         let choices = result.p("importedRoles")
+        let directChoices = result.p("importedDirectRoles")
         let kept = rows.map { $0.draft() }
         var status = result
         status.removeValue(forKey: "importedRoles")
+        status.removeValue(forKey: "importedDirectRoles")
         status.removeValue(forKey: "importedGraph")
         applyTeam(status, request: "settings_apply", restricted: false)
         guard canTransfer, let bits = result["importedGraph"] as? Int, (0...31).contains(bits) else { return }
         for row in rows {
             if let value = choices[row.alias] {
-                let custom = (value as? Packet)?.s("custom")
-                guard let index = custom == nil ? row.ids.firstIndex(of: value as? String ?? "-") : row.ids.count
-                else { continue }
-                row.clearDraft()
-                row.roleMenu.selectItem(at: index)
-                row.instruction.stringValue = custom ?? ""
-                row.instruction.isHidden = custom == nil
-                row.needsLayout = true
+                row.importChoices(value, directAPI: directChoices[row.alias])
             } else if let saved = kept.first(where: { $0.alias == row.alias && $0.ids == row.ids }) {
                 row.restore(saved)
             }
         }
         monitor.apply(GraphOptions(bits))
         monitor.optionsChanged()
-        show("Проверьте роли и подключения перед запуском. Роли и график выбраны для текущего пульта.")
+        updatePreferences { record in
+            for (i, row) in rows.enumerated() where choices[row.alias] != nil {
+                let key = (directAPI && !row.actor.b("primary") && directChoices[row.alias] == nil ? "direct" : "joint")
+                record[key + String(i)] = choices[row.alias] as? String
+                if let role = directChoices[row.alias] { record["direct" + String(i)] = role as? String }
+            }
+        }
+        show("Проверьте роли и подключения. Текст своих инструкций действует до закрытия пульта.")
         adjustSize()
     }
 
@@ -1071,25 +1108,38 @@ final class BoarPanel: Surface {
         return (scope, mode.selectedSegment, rows.map { $0.draft() })
     }
 
-    // A record contains only an opaque roster digest and menu IDs by slot.
+    // A record contains only an opaque roster digest, chart bits and menu IDs by slot.
     // The empty string is a real preset ("Без роли"). A custom choice removes
     // the old preset and its instruction never enters the preferences store.
     private var presetRecords: [[String: String]] {
         presetDefaults?.array(forKey: Self.presetKey) as? [[String: String]] ?? []
     }
 
-    private func rememberPresets(only selected: RoleRow? = nil) {
+    private func updatePreferences(_ update: (inout [String:String]) -> Void) {
         guard let scope = presetScope, let defaults = presetDefaults, valid, !preview,
-              (selected != nil ? !opened && officialState == "ready" : live && !nextMode && !rolesChanged) else { return }
+              scope == snapshot.s("presetScope") else { return }
         var records = presetRecords
         var record = records.first { $0["scope"] == scope } ?? ["scope": scope]
-        for (i, row) in rows.enumerated() where activeRows.contains(row) && (selected == nil || selected === row) {
-            let key = (directAPI ? "direct" : "joint") + String(i)
-            record[key] = row.choice as? String
-        }
+        update(&record)
         records.removeAll { $0["scope"] == scope }
         records.insert(record, at: 0)
         defaults.set(Array(records.prefix(16)), forKey: Self.presetKey)
+    }
+
+    private func rememberPresets(only selected: RoleRow? = nil) {
+        guard selected != nil ? !opened && officialState == "ready" : live && !nextMode && !rolesChanged else { return }
+        updatePreferences { record in
+            for (i, row) in rows.enumerated() where activeRows.contains(row) && (selected == nil || selected === row) {
+                let key = (directAPI ? "direct" : "joint") + String(i)
+                record[key] = row.choice as? String
+            }
+        }
+    }
+
+    private func saveGraph() {
+        if let bits = plotChoice, (0...31).contains(bits) {
+            updatePreferences { $0["graph"] = String(bits) }
+        }
     }
 
     private func bindPresets(_ result: Packet, restoring: Bool) {
@@ -1098,6 +1148,10 @@ final class BoarPanel: Surface {
               presetScope != token else { return }
         presetScope = token
         guard restoring, let saved = presetRecords.first(where: { $0["scope"] == token }) else { return }
+        if let raw = saved["graph"], let bits = Int(raw), (0...31).contains(bits) {
+            monitor.apply(GraphOptions(bits))
+            plotChoice = bits
+        }
         for (i, row) in rows.enumerated() {
             row.restorePresets(joint: saved["joint" + String(i)], directAPI: saved["direct" + String(i)])
         }
@@ -1332,6 +1386,7 @@ final class BoarPanel: Surface {
         if awaitingPreferences && preferencesClosed, let bits = result["graph"] as? Int, (0...31).contains(bits) {
             monitor.apply(GraphOptions(bits))
             plotChoice = bits
+            saveGraph()
         }
         if preferencesClosed { awaitingPreferences = false }
         if !opened { appliedInstructions = [:] }

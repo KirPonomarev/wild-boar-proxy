@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.36**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.37**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.36 · Graphite Compact for macOS.** The Apple Silicon DMG targets
+**0.9.37 · Graphite Compact for macOS.** The Apple Silicon DMG targets
 macOS 14.0 for both WBP interfaces. This is a compilation target.
 The separately installed official Codex client has its own requirements.
 Keep an existing approved
@@ -918,9 +918,12 @@ Use **Файл → Сохранить настройки команды…** in 
 the preview before saving. Choose a new filename. Existing backups stay
 intact. Save message drafts separately before an update.
 
-The version 1 JSON file lists the current role choices, the chart period
-and display options, and up to three API participants with provider,
-region, model, name and nicknames. For a custom role, **Без текста**
+The JSON file lists role choices, chart period and display options,
+and up to three API participants with provider, region, model, name
+and nicknames. Schema 3 keeps separate choices for **Codex + API**
+and **Только API**, including the inactive mode. It preserves reasoning
+and automatic names for new entries. Matching local connections retain
+their local options. For a custom role, **Без текста**
 records **Без роли**. To keep the text, select **Включить и проверить**
 and read the preview carefully. The file is plain text. Keep it private.
 Free-form instructions can contain personal details the checks cannot detect.
@@ -940,18 +943,18 @@ Free-form instructions can contain personal details the checks cannot detect.
    graph settings. If that check fails it reverts its own write, preserving
    any subsequent edit. Refresh the status if recovery cannot be confirmed.
    Check each local connection before opening Custom.
-4. Import applies to the current launcher window. A successful launch also
-   remembers the active presets for that mode. Reapply the file to restore
-   the graph or custom instruction text after restarting. Import starts no
-   chat, API call or account switch.
+4. The verified launcher remembers chart options and built-in roles for
+   this team. Custom instructions stay in memory. To recover those texts,
+   reapply the explicitly reviewed file or local backup. Import starts
+   no chat, API call or account switch.
 
 The format excludes profile data, permissions, history, diagnostics and
 credentials. For named services, configure the same name, region and address
 on the second Mac first, with a locally authorized key. Check that destination
-in the import preview. Schema 2 stores a digest of the address, omitting
-the URL. Earlier versions cannot import schema 2. CLI slots, Qwen workspace
-overrides and gateway pins require manual configuration. Standard API slots use the preset for the
-specified region and start with thinking off. A previous 0.9.16 build
+in the import preview. Schemas 2 and 3 store a digest of the address,
+omitting the URL. This build still reads versions 1 and 2. Save your old
+backup before upgrading, as 0.9.36 cannot import schema 3. CLI slots, Qwen
+workspace overrides and gateway pins require manual configuration. A previous 0.9.16 build
 can read the saved team. It has no import menu. Import never restores a login.
 
 For a local rollback in 0.9.27 or later, use **Файл → Создать копию для отката…**.

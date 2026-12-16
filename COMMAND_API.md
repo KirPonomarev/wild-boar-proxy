@@ -2744,6 +2744,18 @@ for this profile. `settings_backups` lists opaque identifiers and dates.
 roster replacement. It accepts no path. Recheck the local copy, account,
 roster, key revision and available roles before committing a restore.
 
+### Portable mode settings
+
+The private settings_export and settings_backup packets accept an optional
+directRoles dictionary keyed by exactly the external names. With that
+field, roles describes the joint choices and schema 3 records each API
+participant's directRole, thinking and automaticName too. Verify both
+sets before preview and apply. Show custom text from either mode before
+export or import. Preserve local connection options on a name match.
+The settings_apply result contains importedDirectRoles for schema 3.
+Older files remain valid and do not imply a second role choice. Only
+verified scope, preset IDs and chart bits can enter launcher preferences.
+
 ### Manual comparison and selected quotes in the joint desktop window
 
 Only a verified chatgpt_plus_api session exposes preview and ask_step.

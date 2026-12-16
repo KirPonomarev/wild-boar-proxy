@@ -944,6 +944,38 @@ class DirectTests(unittest.TestCase):
         self.assertEqual(self.post(extra=headers)[0], 400)
         self.assertEqual(self.fx.network.call_count, 2)
 
+    def test_two_distinct_turns_keep_only_the_selected_participants_visible_history(self):
+        credentials.admit_native_credential(self.fx.providers.paths, provider="kimi",
+                                           value="only-in-fixture", replace=False)
+        moon = slot("kimi", "Moon")
+        self.fx.providers.save([slot(), moon], 1)
+        team = self.fx.make("api_only", {"DIP": "free", "Moon": "free"})
+        turns = responses.DirectTurns(team)
+        answer = self.fx.network.return_value.payload["choices"][0]["message"]
+        first = message("Посчитай 139 × 7")
+        second = message("Прибавь 32 к результату")
+        answer["content"] = "973"
+        body = dict(self.body, input=[first])
+        self.assertEqual(turns.send(body, self.meta, self.sid), "973")
+        answer["content"] = "1005"
+        follow = dict(self.meta, turn_id=str(uuid.uuid4()))
+        body["input"] = [first, message("973", "assistant"), second]
+        self.assertEqual(turns.send(body, follow, self.sid), "1005")
+        sent = self.fx.network.call_args.kwargs["payload"]["messages"]
+        self.assertIn("973", str(sent))
+        with self.assertRaises(CompanionError):
+            turns.send(body, follow, self.sid)
+        self.assertEqual(self.fx.network.call_count, 2)
+        body["model"] = moon["model"]
+        body["input"] += [message("1005", "assistant"), message("Посчитай 6 × 8")]
+        switched = dict(follow, turn_id=str(uuid.uuid4()), model=moon["model"])
+        answer["content"] = "48"
+        self.assertEqual(turns.send(body, switched, self.sid), "48")
+        self.assertEqual(self.fx.network.call_args.kwargs["payload"]["messages"],
+                         [{"role": "user", "content": "Посчитай 6 × 8"}])
+        self.assertEqual([x["recipient"] for x in team.deliveries], ["DIP", "DIP", "Moon"])
+        self.assertEqual(self.fx.network.call_count, 3)
+
     def test_followup_only_with_matching_confirmed_pair_in_same_thread(self):
         turns = self.bridge.turns
         self.assertEqual(turns.send(self.body, self.meta, self.sid), "323")
