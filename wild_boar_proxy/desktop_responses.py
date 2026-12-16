@@ -120,6 +120,12 @@ _PROSE = _OPENERS | {
     "на", "вопрос", "ответ", "у", "мне", "я", "мы", "если", "ты", "можно", "спроси",
     "what", "why", "how", "can", "show", "write", "check", "explain", "tell", "i", "if",
 }
+_QUESTION_WORDS = frozenset({
+    "какой", "какая", "какое", "какие", "какую", "какого", "какому", "каким",
+    "каком", "каких", "какими", "какою", "кого", "кому", "кем", "чем",
+    "чего", "чему", "чей", "чья", "чьё", "чье", "чьи", "куда", "откуда",
+    "which", "who", "whose", "where", "when",
+})
 
 
 def _unknown_compound(label: str, rest: str) -> bool:
@@ -136,6 +142,12 @@ def _unknown_compound(label: str, rest: str) -> bool:
         if space:
             rest = rest[space.end():]
         if rest.startswith(_NAME_SEPARATORS):
+            # A comma in "какое число больше, 3 или 8?" separates the
+            # alternatives. Explicit mentions and real names were checked
+            # before this fallback. A colon still marks a possible address.
+            if (label in _QUESTION_WORDS and rest.startswith((",", "，"))
+                    and rest.rstrip().endswith(("?", "？"))):
+                return False
             return True
         if not space:
             break
@@ -480,15 +492,12 @@ class DirectTurns:
         alias = self.entries[model]["name"]
         command = re.sub(r"^\$wbp\s+", "", current.strip().casefold())
         local = command in _LOCAL
-        if not local:
-            step, fields = self._step(alias, current)
-        key = (thread, alias)
         if (thread, turn) in self.seen:
             raise CompanionError("WBP_DIRECT_REPLAY", _DUPLICATE)
         if len(self.seen) >= 10000:
             raise ValueError
-        # A stale roster is a local refusal, including on /team. Do not
-        # consume the ID or misreport a profile error as malformed input.
+        # Verify the roster before interpreting names, including on /team.
+        # A renamed participant must not be reported as a typo in a stale window.
         try:
             self.team.verify()
         except (ValueError, KeyError, TypeError, CompanionError, OSError):
@@ -496,6 +505,8 @@ class DirectTurns:
         if local:
             self.seen.add((thread, turn))
             return self._local_info(alias, command)
+        step, fields = self._step(alias, current)
+        key = (thread, alias)
         task, dialogue = (step, ()) if fields else self._context(key, inputs, current)
         if fields:
             self._require_context(alias, step)

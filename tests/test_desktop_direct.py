@@ -158,6 +158,35 @@ class NaturalAddressTests(unittest.TestCase):
                     self.assertEqual(self.fx.network.call_args.kwargs["payload"]["messages"],
                                      [{"role": "user", "content": text}])
 
+    def test_question_before_a_comma_is_not_a_second_recipient(self):
+        examples = ("@Сова, какое число больше, 3 или 8?", "Шерлок, какие факты проверить, если нет даты?",
+                    "Какой вариант выбрать, первый или второй?", "Уточни, какой шаг пропущен?",
+                    "@Owl, which option is better, A or B?", "Сова, какая модель лучше, если важна цена?",
+                    "Каким способом проверить, что имя верное?", "Какие числа больше，3 или 8？")
+        for text in examples:
+            target = self.first if text.startswith("Шерлок") else self.second
+            with self.subTest(text=text):
+                self.assertEqual(self.send(text, target), "323")
+                self.assertEqual(self.fx.network.call_args.kwargs["payload"]["messages"],
+                                 [{"role": "user", "content": text}])
+        self.assertEqual(self.fx.network.call_count, len(examples))
+
+    def test_registered_question_words_and_lists_still_take_precedence(self):
+        self.fx.providers.save([slot(alias="Сова"), slot(alias="Какой Вариант")], 2)
+        self.team = self.fx.make("api_only", {"Сова": "free", "Какой Вариант": "free"})
+        self.turns = responses.DirectTurns(self.team)
+        owl, other = self.turns.entries
+        for text in ("Какой Вариант, ответь", "Сова, Какой Вариант, ответьте", "@Сова, @Какой, ответьте",
+                     "Сова и Какой Вариант, ответьте", "Сова, Белый Ёж, ответьте", "Сова, @Which Option, check",
+                     "Сова, Какой Вариант, сравните числа?", "Сова, Чей Ход: проверь?",
+                     "Куда Дальше, проверь", "Сова, @Кто Там, ты тут?"):
+            with self.subTest(text=text), self.assertRaises(CompanionError):
+                self.send(text, owl)
+        self.fx.network.assert_not_called()
+        self.assertFalse(self.turns.seen)
+        self.assertEqual(self.send("Какой Вариант, ответь", other), "323")
+        self.assertEqual(self.team.deliveries[-1]["recipient"], "Какой Вариант")
+
     def test_declared_name_wins_over_the_same_greeting(self):
         self.fx.providers.save([slot(alias="Добрый День"), slot(alias="Сова")], 2)
         self.team = self.fx.make("api_only", {"Добрый День": "free", "Сова": "free"})
@@ -466,6 +495,46 @@ class DirectTests(unittest.TestCase):
                          [{"role": "user", "content": other}])
         self.assertEqual([r["recipient"] for r in team.deliveries], ["Шерлок", "Шерлок", "Сова"])
         self.assertEqual(self.fx.network.call_count, 3)
+
+    def test_rename_same_model_reopens_without_old_address_history_or_spent_turn(self):
+        def start(name, alternative, revision):
+            self.fx.providers.save([slot(alias=name, nicknames=[alternative])], revision)
+            return responses.DirectTurns(self.fx.make("api_only", {name: "free"}))
+
+        def send(turns, text, history=(), meta=None):
+            return turns.send(dict(self.body, input=[*history, message(text)]), meta or self.meta, self.sid)
+
+        old = start("Шерлок", "Sherlock", 1)
+        original = "@Sherlock, проверь 17 × 19"
+        self.assertEqual(send(old, original, meta=dict(self.meta, turn_id=str(uuid.uuid4()))), "323")
+        history = (message(original), message("323", "assistant"))
+        current = start("Ватсон", "Watson", 2)
+        self.assertEqual(list(old.entries), list(current.entries))
+        with patch.object(responses, "_claim_turn") as claim:
+            for turns, prompt, code in (
+                (old, "@Watson, проверь", "WBP_DESKTOP_CHANGED"),
+                (old, "@Шерлок, проверь", "WBP_DESKTOP_CHANGED"),
+                (old, "/team", "WBP_DESKTOP_CHANGED"),
+                (current, "@Шерлок, проверь", "WBP_DIRECT_UNKNOWN"),
+                (current, "Sherlock: проверь", "WBP_DIRECT_UNKNOWN"),
+                (current, "Ватсон, продолжи", "WBP_DIRECT_CONTEXT"),
+            ):
+                with self.subTest(prompt=prompt):
+                    with self.assertRaises(CompanionError) as error:
+                        send(turns, prompt, history)
+                    self.assertEqual(error.exception.code, code)
+            claim.assert_not_called()
+        self.assertFalse(current.history or current.seen)
+        self.fx.network.assert_called_once()
+        correction = "@Watson, проверь 19 × 17"
+        self.assertEqual(send(current, correction, history), "323")
+        self.assertEqual(self.fx.network.call_args.kwargs["payload"]["messages"],
+                         [{"role": "user", "content": correction}])
+        self.assertEqual(current.team.deliveries[-1]["recipient"], "Ватсон")
+        with self.assertRaises(CompanionError) as replay:
+            send(current, correction, history)
+        self.assertEqual(replay.exception.code, "WBP_DIRECT_REPLAY")
+        self.assertEqual(self.fx.network.call_count, 2)
 
     def test_unavailable_or_retired_address_cannot_reach_the_selected_agent(self):
         self.fx.providers.save([slot(alias="Шерлок", nicknames=["Sherlock"]), slot(alias="Сова")], 1)
