@@ -51,8 +51,11 @@ _NAME_SEPARATORS = (":", ",", "：", "，", "—", "–", "\n", "\r", "- ", "-\t
 _SEPARATORS = _NAME_SEPARATORS + ("!", "?", "！", "？", ".", ";", "…")
 _JOIN = re.compile(r"^(?:(?:и|или|либо|а\s+также|and|or|as\s+well\s+as)(?=\s|@)|[&+/|])\s*", re.I)
 _GREETING = re.compile(
-    r"^(?:привет|здравствуй(?:те)?|добрый (?:день|вечер)|доброе утро|доброго дня|пожалуйста"
-    r"|(?:hi|hello|hey)(?: there)?|good (?:morning|afternoon|evening)|please)[\s!,.:;…—–👋🏻-🏿\ufe0f]+", re.I
+    r"^(?:👋[🏻-🏿\ufe0f]*[\s!,.:;…—–，：！]*|"
+    r"(?:привет(?:ствую|ик)?|здравствуй(?:те)?|добрый\s+(?:день|вечер)|доброе\s+утро|доброй\s+ночи"
+    r"|доброго\s+(?:дня|утра|вечера|времени\s+суток)|пожалуйста|бро|братан|слушай(?:те)?|эй"
+    r"|(?:hi|hello|hey)(?:\s+there)?|good\s+(?:morning|afternoon|evening|night)|please)"
+    r"[\s!,.:;…—–，：！👋🏻-🏿\ufe0f]+)", re.I
 )
 _LOCAL = {"/team", "/status", "/model", "/roles", "/help"}
 _ONCE = {"критиком": "reviewer", "ревьюером": "reviewer", "тестировщиком": "tester",

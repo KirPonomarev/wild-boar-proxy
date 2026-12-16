@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.30**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.31**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.30 · Graphite Compact for macOS.** The Apple Silicon DMG targets
+**0.9.31 · Graphite Compact for macOS.** The Apple Silicon DMG targets
 macOS 14.0 for both WBP interfaces. This is a compilation target.
 The separately installed official Codex client has its own requirements.
 Keep an existing approved
@@ -289,6 +289,10 @@ and add **Кит, Киту, Blue Whale**. WBP keeps the entered case and ignores
 extra spaces and case when comparing names. **Ёж** and **Еж** remain distinct.
 Use **@Синий Кит, проверь расчёт** to separate the name from the task,
 especially when another participant has a shorter name such as **Синий**.
+In **Только API**, the model picker must agree with the addressee. WBP
+recognizes common opening greetings such as **Доброй ночи, @Кит, проверь расчёт**.
+For unusual greetings, put the name first. Mentioning another participant
+inside an instruction leaves the selected recipient unchanged.
 Before reverting to a version older than 0.9.30, switch any multiword
 names to single words or restore the earlier settings in the new version.
 

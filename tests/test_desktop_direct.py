@@ -78,6 +78,63 @@ class NaturalAddressTests(unittest.TestCase):
                 self.assertEqual(self.fx.network.call_args.kwargs["payload"]["messages"],
                                  [{"role": "user", "content": text}])
 
+    def test_salutations_respect_explicit_recipients_before_claiming_a_turn(self):
+        self.fx.providers.save([slot(alias="Ёж"), slot(alias="Синий Кит", nicknames=["Киту"])], 2)
+        self.team = self.fx.make("api_only", {"Ёж": "free", "Синий Кит": "free"})
+        self.turns = responses.DirectTurns(self.team)
+        hedgehog, whale = self.turns.entries
+        prompts = (
+            "Доброй ночи, @Синий Кит, проверь расчёт",
+            "Добрый  день, @Синий Кит, проверь расчёт",
+            "Доброго\u00a0вечера! Синий Кит, проверь расчёт",
+            "Доброго времени суток, @Киту, проверь расчёт",
+            "Доброе\tутро! @Синий  Кит, проверь расчёт",
+            "Добрый день，＠Киту：проверь расчёт",
+            "Доброе утро! 👋🏻\n@Синий Кит, проверь расчёт",
+            "Good  evening, @Синий Кит, check the sum",
+            "Good night! @Киту, check the sum",
+            "Бро, @Синий Кит, проверь расчёт",
+            "👋🏽 @Киту, проверь расчёт",
+            "Приветик, @Киту, проверь расчёт",
+            "Слушай, пожалуйста, @Киту, проверь расчёт",
+            "Эй! @Киту, проверь расчёт",
+        )
+        with patch.object(responses, "_claim_turn") as claim:
+            for text in (*prompts, "Доброй ночи, @Ктоо, сумма?", "Доброй ночи, @Киту и Ёж, сумма?",
+                         "Ёж, доброй ночи, @Киту, проверь", "Добрый  день, @Киту, /team"):
+                with self.subTest(text=text):
+                    with self.assertRaises(CompanionError) as stopped:
+                        self.send(text, hedgehog)
+                    self.assertIn(stopped.exception.code, {"WBP_DIRECT_AMBIGUOUS", "WBP_DIRECT_UNKNOWN"})
+            claim.assert_not_called()
+        self.fx.network.assert_not_called()
+        self.assertFalse(self.turns.seen)
+        for text in prompts:
+            with self.subTest(text=text):
+                self.assertEqual(self.send(text, whale), "323")
+                self.assertEqual(self.team.deliveries[-1]["recipient"], "Синий Кит")
+                self.assertEqual(self.fx.network.call_args.kwargs["payload"]["messages"],
+                                 [{"role": "user", "content": text}])
+        for text in ("Доброй ночи, расскажи про @Синий Кит", "Слушай, сколько будет 1 + 1?",
+                     "Бро, объясни значение слова «Ёж»", "Ёж, расскажи про @Киту",
+                     "Добрый день, покажи пример «@Синий Кит, ответь»"):
+            with self.subTest(text=text):
+                self.assertEqual(self.send(text, hedgehog), "323")
+                self.assertEqual(self.team.deliveries[-1]["recipient"], "Ёж")
+
+    def test_declared_name_wins_over_the_same_greeting(self):
+        self.fx.providers.save([slot(alias="Добрый День"), slot(alias="Сова")], 2)
+        self.team = self.fx.make("api_only", {"Добрый День": "free", "Сова": "free"})
+        self.turns = responses.DirectTurns(self.team)
+        day, owl = self.turns.entries
+        text = "Добрый  день, проверь расчёт"
+        with self.assertRaises(CompanionError) as stopped:
+            self.send(text, owl)
+        self.assertEqual(stopped.exception.code, "WBP_DIRECT_DIFFERENT")
+        self.fx.network.assert_not_called()
+        self.assertEqual(self.send(text, day), "323")
+        self.assertEqual(self.team.deliveries[-1]["recipient"], "Добрый День")
+
     def test_leading_list_unknown_and_conflicting_selection_never_dispatch(self):
         for text in ("Сова, Шерлок проверьте сумму", "Сова/Шерлок, проверьте", "Owl|Sherlock, compare",
                      "Шерлок/Сова, проверь", "Сова — Шерлок, сверьте", "Сова; Шерлок, сверьте",
