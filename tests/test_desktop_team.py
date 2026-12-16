@@ -307,6 +307,30 @@ class TeamTests(unittest.TestCase):
         self.assertEqual(team.request(dict(op="preview", **preview["inputs"]))["status"], "blocked")
         self.assertEqual(self.network.call_count, 2)
 
+    def test_quote_retains_indentation_and_newline_and_exact_means_same_bytes(self):
+        team = self.pair()
+        quote = "    return 323\n"
+        plan = dict(op="preview", first="One", second="Two", task="Повтори", quote=quote, rule="same")
+        preview = team.request(plan)["value"]
+        self.assertEqual(preview["text"], "Повтори\n\n" + quote)
+        self.assertEqual(preview["inputs"]["quote"], quote)
+        self.network.return_value.payload["choices"][0]["message"]["content"] = quote.strip()
+        first = dict(plan, op="ask_step", step=1, preview_id=preview["preview_id"])
+        result = team.request(first)["value"]
+        self.assertEqual(self.network.call_args.kwargs["payload"]["messages"],
+                         [{"role": "user", "content": preview["text"]}])
+        self.assertEqual((result["format_ok"], result["remaining"], result["reply"]), (False, 0, quote.strip()))
+        self.assertEqual(team.request(dict(first, step=2))["status"], "blocked")
+        self.assertEqual(team.request(dict(plan, quote=quote.rstrip()))["status"], "blocked")
+        self.network.assert_called_once()
+        # A faithful reply with the same indentation and final newline must pass too.
+        revised = dict(plan, task="Скопируй без изменений")
+        self.network.return_value.payload["choices"][0]["message"]["content"] = quote
+        token = team.request(revised)["value"]["preview_id"]
+        response = team.request(dict(revised, op="ask_step", step=1, preview_id=token))["value"]
+        self.assertEqual((response["reply"], response["format_ok"], response["remaining"]), (quote, True, 1))
+        self.assertEqual(self.network.call_count, 2)
+
     def test_preview_fails_closed_before_either_dispatch(self):
         team = self.pair()
         plan = dict(op="preview", first="One", second="Two", task="Проверь")

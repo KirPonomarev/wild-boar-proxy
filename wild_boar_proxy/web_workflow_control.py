@@ -448,6 +448,7 @@ def _parse_run_payload(payload: Mapping[str, Any]) -> tuple[str, list[Mapping[st
 def _steps_from_intent(
     state: WorkflowControlState,
     raw_steps: Sequence[Mapping[str, Any]],
+    *, preserve_prompt: bool = False,
 ) -> tuple[list[wf.WorkflowStep], dict[str, Any] | None]:
     document = state.registry_document()
     validation = actor_registry.validate_actor_registry_document(document)
@@ -466,7 +467,9 @@ def _steps_from_intent(
             return [], _bad_request("workflow step contains unsupported fields.", code)
         alias = str(raw.get("alias") or "").strip()
         step_id = str(raw.get("step_request_id") or f"step-{index}").strip()
-        prompt = str(raw.get("prompt") or "").strip()
+        prompt = str(raw.get("prompt") or "")
+        if not preserve_prompt:
+            prompt = prompt.strip()
         role_instruction = str(raw.get("role_instruction") or "").strip()
         context_policy = str(raw.get("context_policy") or wf.CONTEXT_POLICY_FRESH)
         fork_from = str(raw.get("fork_from") or "").strip()
@@ -475,7 +478,7 @@ def _steps_from_intent(
             return [], _bad_request("step alias is missing or oversized.", WC_SCHEMA_INVALID)
         if not step_id or len(step_id) > MAX_STEP_ID_CHARS:
             return [], _bad_request("step_request_id is missing or oversized.", WC_SCHEMA_INVALID)
-        if not prompt or len(prompt) > wf.MAX_VISIBLE_CONTEXT_CHARS:
+        if not prompt.strip() or len(prompt) > wf.MAX_VISIBLE_CONTEXT_CHARS:
             return [], _bad_request("step prompt is missing or oversized.", WC_SCHEMA_INVALID)
         if len(role_instruction) > MAX_ROLE_INSTRUCTION_CHARS:
             return [], _bad_request("step role instruction is oversized.", WC_SCHEMA_INVALID)
@@ -688,7 +691,8 @@ def _run_packet(
         return error
     if state.adapter is None:
         return _bad_request("workflow execution boundary is unavailable.", WC_EXECUTION_UNAVAILABLE)
-    steps, error = _steps_from_intent(state, raw_steps)
+    # A roster-bound chat turn may contain an explicitly approved verbatim quote.
+    steps, error = _steps_from_intent(state, raw_steps, preserve_prompt=expected_registry is not None)
     if error is not None:
         return error
 

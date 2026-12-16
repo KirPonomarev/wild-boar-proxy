@@ -285,6 +285,22 @@ class ExternalModelContractTests(unittest.TestCase):
         )
         self.assertTrue(disabled_metadata["api_parameter_sent"])
 
+    def test_verbatim_reply_is_opt_in_for_each_response_profile(self) -> None:
+        raw = "  return 42\n"
+        for profile, body in (
+            ("openai_chat_completions", {"choices": [{"message": {"content": raw}}]}),
+            ("top_level_output_text", {"output_text": raw}),
+            ("content_blocks_text", {"content": [{"type": "text", "text": raw}]}),
+        ):
+            with self.subTest(profile=profile):
+                route = sample_route() | {"response_profile": profile}
+                normalized, meta = transforms.extract_check_response(route, body)
+                self.assertEqual(normalized, raw.strip())
+                self.assertEqual(transforms.extract_check_response(route, body, preserve_whitespace=True), (raw, meta))
+        with self.assertRaises(RuntimeErrorInfo):
+            transforms.extract_check_response(sample_route(), {"choices": [{"message": {"content": " \n"}}]},
+                                              preserve_whitespace=True)
+
     def test_extract_check_response_rejects_null_chat_message_content(self) -> None:
         payload = {"choices": [{"message": {"content": None}}]}
         with self.assertRaises(RuntimeErrorInfo) as ctx:

@@ -136,7 +136,8 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
   }
   function handoffDraft(target) {
     const second = el('second').value;
-    const task = el('task').value.trim(), quote = el('quote').value.trim(), rule = el('rule').value;
+    const task = el('task').value.trim(), rawQuote = el('quote').value, rule = el('rule').value;
+    const quote = rawQuote.trim() ? rawQuote : '';
     const recipients = [target.name];
     if (second) recipients.push(second);
     const label = recipients.map(x => '@' + x).join(' и ');

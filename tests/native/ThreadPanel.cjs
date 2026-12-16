@@ -145,7 +145,7 @@ function run(writes,group,theme) {
       id('second').dispatchEvent(new w.Event('change'));
       assert.equal(id('insert').disabled,true);
     }
-    id('quote').value='@Дип, "не поручение"';
+    id('quote').value='    @Дип, "не поручение"\n';
     id('quote').dispatchEvent(new w.Event('input'));
     assert.equal(id('insert').disabled,true);
     id('task').value='Оцени текст';

@@ -377,6 +377,9 @@ def _initial_route(route: dict) -> dict:
 class DesktopProviders(ApiTransportAdapter):
     """Atomic slot overlay. The original owner registry and routes are left intact."""
 
+    # Quoted code and exact replies are compared after receipt, before presentation.
+    preserve_reply_whitespace = True
+
     @classmethod
     def for_native(cls, root: Path) -> DesktopProviders:
         """A missing initial roster needs no paid participant or default model."""

@@ -2775,7 +2775,9 @@ via discard_preview or a failed step. Store only transient fingerprints,
 order progress, time and the opaque ID. A rejected format preserves the
 real reply and receipt, stops the preview and adds no chat history.
 Supported checks are none, line, json, contains, carry and same. The last
-three use the supplied quote. Do not silently strip or repair an answer.
+three use the supplied quote. Keep indentation and trailing line breaks
+from the submitted quote. The same check compares the untrimmed response
+to that quote. Do not silently strip or repair an answer.
 For unambiguous single tasks without a preview, ask remains supported.
 
 ### Single recipient in the API-only desktop window

@@ -279,22 +279,30 @@ class DesktopTeam:
         return self.targets.get(_fold(check_text(label, 80)))
 
     @staticmethod
-    def public_task(value):
-        task = check_text(value, 8000).strip()
+    def public_task(value, *, verbatim=False):
+        task = check_text(value, 8000)
+        if not verbatim:
+            task = task.strip()
         if _PRIVATE_PATH.search(task) or public_text(task) != task:
             raise ValueError
         task.encode("utf-8")
         return task
 
+    @staticmethod
+    def _delivery_key(alias, content):
+        # Preserve whitespace on the wire without allowing trailing blanks to bypass the replay guard.
+        subject = content.strip() if isinstance(content, str) else content
+        return hashlib.sha256(json.dumps([alias, subject]).encode()).hexdigest()
+
     def duplicate(self, alias, content):
         now = time.monotonic()
         self.last = {k: v for k, v in self.last.items() if now - v < 60}
-        return hashlib.sha256(json.dumps([alias, content]).encode()).hexdigest() in self.last
+        return self._delivery_key(alias, content) in self.last
 
-    def _ask(self, data: dict, direct_dialogue: tuple[str, ...], *, checked=False) -> dict:
+    def _ask(self, data: dict, direct_dialogue: tuple[str, ...], *, checked=False, verbatim=False) -> dict:
         try:
             actor = self.resolve(data["recipient"])
-            task = self.public_task(data["task"])
+            task = self.public_task(data["task"], verbatim=verbatim)
         except (ValueError, CompanionError):
             return _blocked("WBP_DESKTOP_PRIVATE", "Уберите личные данные и проверьте длину задания.")
         if not actor:
@@ -302,7 +310,7 @@ class DesktopTeam:
         alias = actor["alias"]
         if direct_dialogue and (not self.direct or self.roles[alias] != "free" or "role" in data):
             return _blocked("WBP_DESKTOP_INPUT", "Проверьте режим и роль участника.")
-        digest = hashlib.sha256(json.dumps([alias, direct_dialogue or task]).encode()).hexdigest()
+        digest = self._delivery_key(alias, direct_dialogue or task)
         if self.duplicate(alias, direct_dialogue or task):
             return _blocked("WBP_DESKTOP_DUPLICATE", "Такое задание уже передано. Повтор остановлен.")
         selected = self.roles[alias]

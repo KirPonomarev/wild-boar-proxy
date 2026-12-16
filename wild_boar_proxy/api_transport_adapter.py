@@ -114,6 +114,8 @@ def canonical_payload_digest(payload: object) -> str:
 
 
 class ApiTransportAdapter:
+    preserve_reply_whitespace = False
+
     def __init__(
         self,
         *,
@@ -718,7 +720,7 @@ class ApiTransportAdapter:
             )
         try:
             response_text, _ = external_transforms.extract_check_response(
-                kwargs["route"], response.payload
+                kwargs["route"], response.payload, preserve_whitespace=self.preserve_reply_whitespace
             )
             # A provider may echo an opaque credential with no familiar prefix.
             bearer = headers.get("Authorization", "").removeprefix("Bearer ")

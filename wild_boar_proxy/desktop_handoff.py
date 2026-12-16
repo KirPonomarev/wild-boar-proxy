@@ -79,11 +79,11 @@ def handle(team, data):
             raise ValueError
         rule = data.get("rule", "none")
         task = team.public_task(data["task"])
-        quote = team.public_task(data["quote"]) if "quote" in data else ""
+        quote = team.public_task(data["quote"], verbatim=True) if "quote" in data else ""
         if (rule not in _RULES or (rule in ("same", "contains", "carry") and not quote)
-                or (rule == "carry" and len(quote.splitlines()) != 1)):
+                or (rule == "carry" and (len(quote.splitlines()) != 1 or "\n" in quote or "\r" in quote))):
             raise ValueError
-        text = team.public_task(task + ("\n\n" + quote if quote else ""))
+        text = team.public_task(task + ("\n\n" + quote if quote else ""), verbatim=True)
         inputs = {"task": task}
         if quote:
             inputs["quote"] = quote
@@ -120,10 +120,13 @@ def handle(team, data):
     if any(team.duplicate(name, text) for name in names[pending.step - 1:]):
         return _blocked("WBP_DESKTOP_DUPLICATE", "Такое задание уже передано. Сверьте ответы.")
     name = names[pending.step - 1]
-    result = team._ask({"recipient": name, "task": text}, (), checked=rule != "none")
+    result = team._ask({"recipient": name, "task": text}, (), checked=rule != "none", verbatim=True)
     if result["status"] == "ok":
         value = result["value"]
-        passed = rule == "none" or _accepted(rule, value["reply"], quote)
+        if rule == "same":
+            passed = value["reply"] == quote
+        else:
+            passed = rule == "none" or _accepted(rule, value["reply"], quote)
         more = passed and pending.step < len(names)
         if more:
             team.preview = Preview(pending.ticket, fingerprint, pending.deadline, pending.step + 1)

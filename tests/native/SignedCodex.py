@@ -234,7 +234,8 @@ class SignedCodex(unittest.TestCase):
         server = found[0]
         self.assertEqual(server["runtimeStatus"], "connected")
         self.assertFalse(server["toolsError"])
-        self.assertEqual(set(server["tools"]), {"team", "mentions", "participants", "ask"})
+        self.assertEqual(set(server["tools"]), {"team", "mentions", "participants", "ask",
+                                                "preview", "ask_step", "discard_preview"})
         mentions = server["serverCapabilities"]["extensions"]["openai/mentions"]
         self.assertEqual(mentions["searchTool"], "mentions")
         for definition in desktop_panel.tools():
@@ -261,6 +262,10 @@ class SignedCodex(unittest.TestCase):
         self.assertEqual(len(roles), 10)
         self.assertIn({"value": "free", "title": "Свободная", "command": "/free"}, roles)
         self.assertEqual([x["name"] for x in call("mentions", query="Дип")["items"]], ["DIP"])
+        plan = call("preview", first="DIP", task="Проверь", quote="25 × 8", rule="line")
+        self.assertEqual((plan["planned_calls"], plan["text"]), (1, "Проверь\n\n25 × 8"))
+        self.assertTrue(call("discard_preview", preview_id=plan["preview_id"])["cancelled"])
+        self.assertIsNone(team.team.preview)
         team.network.assert_not_called()
         answer = call("ask", recipient="DIP", task="17 × 19", role="free")
         self.assertEqual((answer["recipient"], answer["reply"], answer["role"]), ("DIP", "323", "Свободная"))

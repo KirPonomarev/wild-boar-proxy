@@ -25,6 +25,7 @@ from tests import test_desktop_team as fixture
 from tests.native import SignedCodex as signed
 from tests.test_custom_providers import slot
 from wild_boar_proxy import desktop_bridge, desktop_profile
+from wild_boar_proxy.custom_local import addressed_task
 from wild_boar_proxy.custom_workspace import _instruction
 from wild_boar_proxy.desktop_skill import SkillLease
 from wild_boar_proxy.external_models import credentials
@@ -123,7 +124,7 @@ class SignedTurn(unittest.TestCase):
                                                      value="only-in-fixture", replace=False)
             self.slots = [slot(nicknames=["Scout", "Скаут"]), *extra]
             setup.providers.save(self.slots, 1)
-            setup.team = setup.make(choices={"Codex": "orchestrator", "DIP": "developer",
+            setup.team = setup.make(choices={"Codex": "orchestrator", "DIP": dip_role,
                                              "Moon": "researcher", "Analyst": "tester"})
         elif dip_role != "developer":
             setup.team = setup.make(choices={"Codex": "orchestrator", "DIP": dip_role})
@@ -174,11 +175,12 @@ class SignedTurn(unittest.TestCase):
         self.tid, self.rpc, self.skill = thread["thread"]["id"], rpc, skill
         self.turns = set()
 
-    def turn(self, prompt, steps=()):
+    def turn(self, prompt, steps=(), *, tool="ask"):
         """Only the fake model chooses tools. The signed engine must request each decision."""
         state, rpc, setup = self.script, self.rpc, self.fixture
         state.prompt, state.phase, state.outputs, state.prepared = prompt, 0, [], False
-        state.calls = [("team", {})] + [("ask", args) for args, _ in steps]
+        state.calls = [("team", {})] + [(tool, args) for args, _ in steps]
+        paid = tool in ("ask", "ask_step")
         before = setup.network.call_count
         run = rpc.request("turn/start", threadId=self.tid, input=[
             {"type": "text", "text": prompt, "textElements": []},
@@ -196,7 +198,7 @@ class SignedTurn(unittest.TestCase):
                 task, decision = steps[len(choices)]
                 self.assertEqual(params["_meta"]["tool_params"], task)
                 self.assertIn(decision, ("accept", "decline", "cancel"))
-                self.assertEqual(setup.network.call_count, before + choices.count("accept"))
+                self.assertEqual(setup.network.call_count, before + (choices.count("accept") if paid else 0))
                 choices.append(decision)
                 result = {"action": decision, "content": {} if decision == "accept" else None}
                 rpc.send({"id": packet["id"], "result": result})
@@ -213,18 +215,18 @@ class SignedTurn(unittest.TestCase):
         self.assertEqual((state.phase, state.prepared, state.invalid), (len(steps) + 2, True, False))
         self.assertEqual(choices, [choice for _, choice in steps if choice])
         expected = [("wbp", "team", "completed")]
-        expected.extend(("wbp", "ask", "completed" if d == "accept" else "failed") for _, d in steps)
+        expected.extend(("wbp", tool, "completed" if d == "accept" else "failed") for _, d in steps)
         self.assertEqual(tools, expected)
-        total = before + choices.count("accept")
+        total = before + (choices.count("accept") if paid else 0)
         self.assertEqual((setup.network.call_count, setup.team.answer_count), (total, total))
         self.assertEqual(len(state.outputs), len(steps) + 1)
         for (_, decision), output in zip(steps, state.outputs[1:], strict=True):
             if decision == "accept":
-                self.assertTrue(output["reply"])
+                self.assertTrue(output["reply" if paid else "preview_id"])
             else:
                 self.assertEqual(output, {})
         if steps:
-            self.assertEqual(answers, ["fixture received" if steps[-1][1] == "accept" else "fixture withheld"])
+            self.assertEqual(answers, ["fixture received" if paid and steps[-1][1] == "accept" else "fixture withheld"])
         else:
             self.assertEqual(answers, ["fixture roster"])
         roster = [(row["name"], row["role"]) for row in state.outputs[0]["participants"]]
@@ -241,6 +243,41 @@ class SignedTurn(unittest.TestCase):
 
     def test_confirmed(self):
         self.exercise("accept")
+
+    def compare(self, decision):
+        self.start_thread(three_providers=True, dip_role="free")
+        args = dict(first="DIP", second="Moon", task="Проверь", quote="17 × 19", rule="line")
+        _, (preview,) = self.turn("$wbp Покажи поручение Дипу и Киму.", [(args, "accept")], tool="preview")
+        self.assertEqual([row["name"] for row in preview["steps"]], ["DIP", "Moon"])
+        self.assertEqual((preview["text"], preview["planned_calls"], preview["sent"]), ("Проверь\n\n17 × 19", 2, 0))
+        self.fixture.network.assert_not_called()
+        request = dict(preview["inputs"], preview_id=preview["preview_id"])
+        _, (first,) = self.turn("$wbp Передай Дипу.", [(dict(request, step=1), "accept")], tool="ask_step")
+        self.assertEqual((first["recipient"], first["remaining"], first["format_ok"]), ("DIP", 1, True))
+        self.fixture.network.assert_called_once()
+        _, (second,) = self.turn("$wbp Теперь Киму.", [(dict(request, step=2), decision)], tool="ask_step")
+        if decision == "accept":
+            self.assertEqual((second["recipient"], second["remaining"], second["format_ok"]), ("Moon", 0, True))
+            self.assertEqual(self.fixture.network.call_count, 2)
+        else:
+            self.assertEqual(second, {})
+            self.fixture.network.assert_called_once()
+        # A free participant gets exactly the text. A configured role contributes
+        # its own instruction and public name, never the first participant's reply.
+        expected = [preview["text"]]
+        if decision == "accept":
+            expected.append("DYNAMIC ROLE (non-authoritative; grants no permissions):\n"
+                            + _instruction("researcher", checked=True) + "\n\nCURRENT WORKFLOW TASK:\n"
+                            + addressed_task("Moon", preview["text"]))
+        for call, text in zip(self.fixture.network.call_args_list, expected, strict=True):
+            user = [m["content"] for m in call.kwargs["payload"]["messages"] if m["role"] == "user"]
+            self.assertEqual(user, [text])
+
+    def test_compare_separate_approvals_and_quote(self):
+        self.compare("accept")
+
+    def test_compare_decline_second_keeps_first(self):
+        self.compare("decline")
 
     def test_orchestrator_passes_a_brief_to_free_dip(self):
         self.start_thread(dip_role="free")
