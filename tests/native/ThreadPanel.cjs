@@ -136,6 +136,31 @@ function run(writes,group,theme) {
     }
  }
  assert.equal(sent.length,0);
+ if(group>=2) {
+    id('delegate').click();
+    assert.equal(id('handoff').hidden,false);
+    assert.equal(id('additional').hidden,group===2);
+    if(group>2) {
+      id('second').selectedIndex=1;
+      id('second').dispatchEvent(new w.Event('change'));
+      assert.equal(id('insert').disabled,true);
+    }
+    id('quote').value='@Дип, "не поручение"';
+    id('quote').dispatchEvent(new w.Event('input'));
+    assert.equal(id('insert').disabled,true);
+    id('task').value='Оцени текст';
+    id('task').dispatchEvent(new w.Event('input'));
+    assert.ok(id('draft').textContent.includes(JSON.stringify(id('quote').value)));
+    assert.ok(id('cost').textContent.includes(group===2?'1 платный':'2 платных'));
+    if(group>2) assert.ok(id('draft').textContent.includes('@'+id('second').value));
+    assert.equal(d.querySelectorAll('script').length,1);
+    insert();tests++;
+    id('direct').click();
+    assert.equal(id('quote').value,'');
+    assert.equal(id('task').value,'');
+    assert.equal(id('second').value,'');
+    assert.ok(!id('draft').textContent.includes('не поручение'));
+ }
  if(group>1) {
     id('direct').click();d.querySelectorAll('.person')[1].click();
     id('role').value='custom';id('role').dispatchEvent(new w.Event('change'));

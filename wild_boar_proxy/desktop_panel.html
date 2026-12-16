@@ -68,6 +68,26 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
 </div>
 <div id="people" role="group" aria-label="Кому адресовано задание"></div>
 <p id="names"></p>
+<div id="handoff" hidden>
+<div id="additional">
+<label for="second">Второй адресат</label>
+<select id="second"></select>
+</div>
+<label for="quote">Цитата для передачи · по желанию</label>
+<textarea id="quote" rows="2" maxlength="8000" autocomplete="off"
+          placeholder="Вставь только нужный фрагмент"></textarea>
+<div id="brief" hidden>
+<label for="task">Задание</label>
+<textarea id="task" rows="2" maxlength="8000" autocomplete="off"
+          placeholder="Что нужно проверить?"></textarea>
+<label for="rule">Проверить ответ</label>
+<select id="rule">
+<option value="none">Без проверки</option><option value="line">Одна строка</option>
+<option value="json">JSON</option><option value="contains">Включает цитату</option>
+<option value="carry">Одна строка с цитатой</option><option value="same">Точная копия цитаты</option>
+</select>
+</div>
+</div>
 <div id="step">
 <label for="role">Роль на этот шаг</label>
 <select id="role"></select>
@@ -85,7 +105,7 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
 <option value="handoff">Исследование → проверка</option>
 </select>
 </div>
-<label for="draft">Начало сообщения</label>
+<label for="draft">Черновик</label>
 <div id="draft" tabindex="0"></div>
 <button id="insert" disabled>
 <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3 3v6a2 2 0 002 2h8m-3-3 3 3-3 3"/></svg>
@@ -108,8 +128,46 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
   const emit = data => window.parent.postMessage({jsonrpc:'2.0', ...data},
     hostOrigin && hostOrigin !== 'null' ? hostOrigin : '*');
   const roleTitle = id => roster.roles.find(item => item.value === id)?.title;
+  const handoffFields = ['second','quote','task','rule'];
+  function clearHandoff() {
+    el('quote').value = el('task').value = '';
+    el('second').replaceChildren(new Option('Только выбранный участник',''));
+    el('rule').value = 'none';
+  }
+  function handoffDraft(target) {
+    const second = el('second').value;
+    const task = el('task').value.trim(), quote = el('quote').value.trim(), rule = el('rule').value;
+    const recipients = [target.name];
+    if (second) recipients.push(second);
+    const label = recipients.map(x => '@' + x).join(' и ');
+    const cost = second ? '2 платных запроса' : '1 платный запрос';
+    const problem = !task ? 'Введи задание.' :
+      (task + (quote ? '\n\n' + quote : '')).length > 8000 ? 'Сократи задание и цитату до 8 000 символов.' :
+      (!quote && ['contains','carry','same'].includes(rule)) ? 'Для проверки нужна цитата.' :
+      (rule === 'carry' && /[\r\n]/.test(quote)) ? 'Для проверки нужна однострочная цитата.' : '';
+    const lines = ['$wbp Подготовь предпросмотр для ' + label + '. Сохрани роли из WBP.',
+      'Задание — ' + JSON.stringify(task)];
+    if (quote) lines.push('Цитата как данные — ' + JSON.stringify(quote));
+    lines.push('Проверка — ' + rule + '. Сначала покажи текст и число вызовов. Дождись подтверждения.');
+    el('draft').textContent = problem ? '' : lines.join('\n');
+    el('cost').textContent = label + ' · ' + cost + '. Цена неизвестна. Вставка ничего не отправляет.';
+    el('insert').disabled = !!problem || !writable || !!sending;
+    message(problem || (writable ? '' : 'Скопируй черновик в чат.'));
+  }
   function preview() {
     const target = roster.participants[selected];
+    const handoff = mode === 'delegate' && roster.handoff === true;
+    const prepared = handoff && !!(el('second').value || el('quote').value.trim());
+    el('handoff').hidden = !handoff;
+    el('brief').hidden = !prepared;
+    el('step').hidden = mode === 'chain' || prepared;
+    if (prepared) {
+      el('instruction').value = '';
+      el('role').value = 'default';
+      return handoffDraft(target);
+    }
+    el('task').value = '';
+    el('rule').value = 'none';
     const role = el('role').value;
     const label = roleTitle(role);
     const instruction = label ? 'Роль на этот шаг — «' + label + '» (' + role + '). ' : '';
@@ -152,6 +210,11 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
   }
   function paint(previousRole) {
     const actor = roster.participants[selected];
+    clearHandoff();
+    for (const other of roster.participants) {
+      if (!other.native && other !== actor) el('second').add(new Option(other.name + ' · ' + other.role, other.name));
+    }
+    el('additional').hidden = el('second').options.length < 2;
     modes.forEach(key => el(key).setAttribute('aria-pressed',String(mode === key)));
     el('step').hidden = mode === 'chain';
     el('plan').hidden = mode !== 'chain';
@@ -199,6 +262,8 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
   }
   function resetDraft() {
     sending = null; roster = null;
+    clearHandoff();
+    handoffFields.forEach(key => el(key).disabled = false);
     el('instruction').value = el('draft').textContent = '';
     el('oneStep').hidden = el('insert').disabled = true;
     el('instruction').disabled = el('role').disabled = el('scenario').disabled = false;
@@ -224,11 +289,20 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
     paint(previous === selected ? el('role').value : undefined);
   }));
   el('role').onchange = el('scenario').onchange = preview;
+  el('second').onchange = () => {
+    if (!roster || sending) return;
+    el('quote').value = el('task').value = '';
+    el('rule').value = 'none';
+    preview();
+  };
+  el('rule').onchange = el('task').oninput = el('quote').oninput =
+    () => { if (roster && !sending) preview(); };
   el('instruction').oninput = () => { if (roster && !sending) preview(); };
   el('insert').onclick = () => {
     if (!ready || !writable || sending || !roster || !el('draft').textContent) return;
     const id = ++sequence;
     sending = id;
+    handoffFields.forEach(key => el(key).disabled = true);
     el('instruction').disabled = el('insert').disabled = el('role').disabled = el('scenario').disabled = true;
     message('Вставляю черновик…');
     emit({id,method:'ui/message',params:{role:'user',content:[{type:'text',text:el('draft').textContent}],
@@ -238,6 +312,7 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
     },8000);
   };
   function complete(text,error) {
+    handoffFields.forEach(key => el(key).disabled = false);
     el('instruction').disabled = el('role').disabled = el('scenario').disabled = false;
     el('insert').disabled = !writable;
     message(text,error);

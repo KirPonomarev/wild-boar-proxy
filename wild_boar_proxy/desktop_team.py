@@ -16,7 +16,7 @@ from .custom_agent_bindings import _canonical_alias_key
 from .custom_client import API_ROLES, NativeClient, _options
 from .custom_local import check_text, public_text
 from .custom_profiles import Profiles
-from . import desktop_panel
+from . import desktop_handoff, desktop_panel
 from .custom_workspace import _instruction
 from .web_workflow_control import chat_actors, desktop_failure_hint, run_chat_turn
 from .workflow_companion import CompanionError, _blocked
@@ -141,6 +141,7 @@ class DesktopTeam:
         self.last: dict[str, float] = {}
         self.deliveries: list[dict] = []
         self.answer_count = 0
+        self.preview: desktop_handoff.Preview | None = None
 
     def replace_roles(self, choices: dict) -> dict:
         """Called only by the owning launcher while it holds the team's turn."""
@@ -152,6 +153,7 @@ class DesktopTeam:
         # A previous MCP result may still be serializing its own roster.
         rows = [{**row, "role": _role(choices[row["name"]])} for row in self.descriptions]
         self.roles, self.role_ids, self.descriptions = choices, public, rows
+        self.preview = None
         return public.copy()
 
     def catalogue(self) -> list:
@@ -194,6 +196,8 @@ class DesktopTeam:
                 "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False,
                                 "openWorldHint": True},
             })
+            if self.mode == "chatgpt_plus_api":
+                tools.extend(desktop_handoff.tools(schema["properties"]["recipient"]["enum"]))
         return tools + desktop_panel.tools()
 
     def verify(self):
@@ -232,6 +236,7 @@ class DesktopTeam:
                 roster = desktop_panel.roster(self.descriptions)
                 if self.mode == "chatgpt_plus_api" and self.targets:
                     roster["customStep"] = True
+                    roster["handoff"] = True
                 return _ok(roster)
             if data == {"op": "resources"}:
                 return _ok(desktop_panel.resources(self.descriptions))
@@ -247,6 +252,8 @@ class DesktopTeam:
                                "По явному поручению подготовь задание для указанного участника, "
                                "используй ask, затем проверь ответ и подведи итог в этом треде.")
                 return _ok({"participants": self.descriptions, "primary_instruction": instruction})
+            if isinstance(data, dict) and data.get("op") in ("preview", "ask_step", "discard_preview"):
+                return desktop_handoff.handle(self, data)
             if not isinstance(data, dict) or data.get("op") != "ask":
                 return _blocked("WBP_DESKTOP_INPUT", "Неверные поля задания.")
             if data.get("role") == "custom":
@@ -258,16 +265,32 @@ class DesktopTeam:
             elif (set(data) not in ({"op", "recipient", "task"}, {"op", "recipient", "task", "role"})
                   or ("role" in data and data["role"] not in [key or "plain" for key in API_ROLES])):
                 return _blocked("WBP_DESKTOP_INPUT", "Неверные поля задания.")
+            self.preview = None
             return self._ask(data, direct_dialogue)
         except (ValueError, KeyError, TypeError, CompanionError, OSError):
+            self.preview = None
             return _blocked("WBP_DESKTOP_CHANGED", _CHANGED)
 
-    def _ask(self, data: dict, direct_dialogue: tuple[str, ...]) -> dict:
+    def resolve(self, label):
+        return self.targets.get(_fold(check_text(label, 80)))
+
+    @staticmethod
+    def public_task(value):
+        task = check_text(value, 8000).strip()
+        if _PRIVATE_PATH.search(task) or public_text(task) != task:
+            raise ValueError
+        task.encode("utf-8")
+        return task
+
+    def duplicate(self, alias, content):
+        now = time.monotonic()
+        self.last = {k: v for k, v in self.last.items() if now - v < 60}
+        return hashlib.sha256(json.dumps([alias, content]).encode()).hexdigest() in self.last
+
+    def _ask(self, data: dict, direct_dialogue: tuple[str, ...], *, checked=False) -> dict:
         try:
-            actor = self.targets.get(_fold(check_text(data["recipient"], 80)))
-            task = check_text(data["task"], 8000).strip()
-            if _PRIVATE_PATH.search(task) or public_text(task) != task:
-                raise ValueError
+            actor = self.resolve(data["recipient"])
+            task = self.public_task(data["task"])
         except (ValueError, CompanionError):
             return _blocked("WBP_DESKTOP_PRIVATE", "Уберите личные данные и проверьте длину задания.")
         if not actor:
@@ -276,9 +299,7 @@ class DesktopTeam:
         if direct_dialogue and (not self.direct or self.roles[alias] != "free" or "role" in data):
             return _blocked("WBP_DESKTOP_INPUT", "Проверьте режим и роль участника.")
         digest = hashlib.sha256(json.dumps([alias, direct_dialogue or task]).encode()).hexdigest()
-        now = time.monotonic()
-        self.last = {k: v for k, v in self.last.items() if now - v < 60}
-        if digest in self.last:
+        if self.duplicate(alias, direct_dialogue or task):
             return _blocked("WBP_DESKTOP_DUPLICATE", "Такое задание уже передано. Повтор остановлен.")
         selected = self.roles[alias]
         if data.get("role") == "custom":
@@ -286,7 +307,7 @@ class DesktopTeam:
         elif "role" in data:
             selected = "" if data["role"] == "plain" else data["role"]
         try:
-            role = _instruction(selected)
+            role = _instruction(selected, checked=checked)
             if _PRIVATE_PATH.search(role) or (isinstance(selected, dict) and public_text(role) != role):
                 raise ValueError
             role.encode("utf-8")

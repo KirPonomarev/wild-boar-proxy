@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from copy import copy
 from dataclasses import dataclass
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -97,7 +98,7 @@ class InterruptedTeam:
     skill: tuple | None
 
     @staticmethod
-    def _guide(lease):
+    def _guide(lease, *, previous=False):
         if not os.path.lexists(lease.skills):
             return None
         info = lease.skills.lstat()
@@ -106,7 +107,15 @@ class InterruptedTeam:
         if not os.path.lexists(lease.directory):
             return None
         if (not _private_directory(lease.directory) or list(lease.directory.iterdir()) != [lease.path]
-                or _SOURCE.is_symlink() or _private_file(lease.path, _LIMIT) != _SOURCE.read_bytes()):
+                or _SOURCE.is_symlink()):
+            profile.refuse()
+        # A stopped 0.9.36 launcher can have left its exact bundled guide.
+        # Back it up on recovery only. New launches still require the current bytes.
+        guide = _private_file(lease.path, _LIMIT)
+        if previous:
+            if hashlib.sha256(guide).hexdigest() != "7a50b8824d6fe3dcdd9438846dc17fe487da6c8dc74ab814206fc47c7d7c2569":
+                profile.refuse()
+        elif guide != _SOURCE.read_bytes():
             profile.refuse()
         return tuple((s.st_dev, s.st_ino, s.st_mtime_ns) for s in (lease.directory.stat(), lease.path.lstat()))
 
@@ -133,7 +142,8 @@ class InterruptedTeam:
         pid = int(args[5])
         workspace = config.get("forced_chatgpt_workspace_id")
         probe = copy(base)
-        layout = profile.Overlay(probe, workspace, Path(args[4]), previous_pid=pid)
+        previous = config.get("developer_instructions") == profile._GUIDE_036
+        layout = profile.Overlay(probe, workspace, Path(args[4]), previous_pid=pid, previous_guide=previous)
         after = layout.plain(text).encode()
         probe._desktop_config = layout.plain
         proof = profile.inspection(probe)
@@ -144,13 +154,14 @@ class InterruptedTeam:
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
-            return cls(before, after, proof, cls._guide(SkillLease(base)))
+            return cls(before, after, proof, cls._guide(SkillLease(base), previous=previous))
         profile.refuse()
 
     def restore(self, base, actors):
         if self != self.inspect(base, actors) or not profile.check_window(base.root):
             profile.refuse()
         lease = SkillLease(base)
+        previous = tomllib.loads(self.before.decode()).get("developer_instructions") == profile._GUIDE_036
         path = lease.home / "config.toml"
         backup = Path(tempfile.mkdtemp(prefix="wbp-recovered-", dir=base.root / "runtime"))
         with (backup / "config.toml").open("xb") as out:
@@ -159,12 +170,12 @@ class InterruptedTeam:
             out.flush()
             os.fsync(out.fileno())
         if (_private_file(backup / "config.toml", 65536) != self.before
-                or not profile.check_window(base.root) or self._guide(lease) != self.skill):
+                or not profile.check_window(base.root) or self._guide(lease, previous=previous) != self.skill):
             profile.refuse()
         profile._swap(path, self.before, self.after)
         try:
             if (profile.inspection(base) != self.proof or not profile.check_window(base.root)
-                    or self._guide(lease) != self.skill):
+                    or self._guide(lease, previous=previous) != self.skill):
                 profile.refuse()
             # Never unlink a directory inherited from another process. Keep
             # the entire matching lease beside the original private config.

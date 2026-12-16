@@ -193,7 +193,7 @@ class TeamTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in result], [1, 2, 3, 4, 4])
         self.assertEqual(result[0]["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual([x["name"] for x in result[1]["result"]["tools"]],
-                         ["team", "ask", "participants", "mentions"])
+                         ["team", "ask", "preview", "ask_step", "discard_preview", "participants", "mentions"])
         self.assertIn("Оркестратор", result[2]["result"]["content"][0]["text"])
         self.assertFalse(result[3]["result"]["isError"])
         reply = json.loads(result[3]["result"]["content"][0]["text"])
@@ -267,6 +267,108 @@ class TeamTests(unittest.TestCase):
         self.assertEqual([tool["name"] for tool in primary.catalogue()], ["team", "participants", "mentions"])
         self.assertEqual(primary.request(ask())["status"], "blocked")
         self.network.assert_not_called()
+
+    def pair(self):
+        self.providers.save([api_actor("One"), api_actor("Two")], 1)
+        return self.make(choices={"Codex": "orchestrator", "One": "free", "Two": "free"})
+
+    def test_pair_preview_and_independent_approvals_use_same_quote_without_forwarding(self):
+        team = self.pair()
+        server = desktop_mcp.Stdio(team.request)
+        for frame in start():
+            server.reply(frame)
+
+        def use(i, tool, **fields):
+            res = server.reply(packet("tools/call", i, name=tool, arguments=fields))["result"]
+            self.assertFalse(res["isError"], res)
+            return json.loads(res["content"][0]["text"])
+
+        preview = use(41, "preview", first="@2", second="Agent 3", task="Проверь", quote="17 × 19", rule="line")
+        self.assertEqual(preview["planned_calls"], 2)
+        self.assertEqual([x["name"] for x in preview["steps"]], ["One", "Two"])
+        self.assertEqual(preview["text"], "Проверь\n\n17 × 19")
+        self.assertIsNone(preview["price"])
+        self.assertNotIn("Проверь", repr(team.preview))
+        self.network.assert_not_called()
+        args = dict(preview["inputs"], preview_id=preview["preview_id"])
+        for i in (1, 2):
+            value = use(41 + i, "ask_step", step=i, **args)
+            self.assertEqual(value["remaining"], 2 - i)
+            self.assertTrue(value["format_ok"])
+            self.assertEqual(value["recipient"], ("One", "Two")[i - 1])
+            self.assertEqual(value["reply"], "323")
+            self.assertEqual(self.network.call_count, i)
+            self.assertEqual(self.network.call_args.kwargs["payload"]["messages"],
+                             [{"role": "user", "content": preview["text"]}])
+        self.assertIsNone(team.preview)
+        self.assertEqual(team.answer_count, 2)
+        self.assertNotEqual(team.deliveries[0]["receipt"], team.deliveries[1]["receipt"])
+        self.assertEqual(team.request(dict(op="ask_step", step=2, **args))["status"], "blocked")
+        self.assertEqual(team.request(dict(op="preview", **preview["inputs"]))["status"], "blocked")
+        self.assertEqual(self.network.call_count, 2)
+
+    def test_preview_fails_closed_before_either_dispatch(self):
+        team = self.pair()
+        plan = dict(op="preview", first="One", second="Two", task="Проверь")
+        for change in ({"second": "@2"}, {"first": "Codex"}, {"second": "Ghost"}, {"first": "DeepSeek"},
+                       {"second": "One/Two"}, {"task": ""}, {"quote": "/Users/me/private"}, {"rule": "same"},
+                       {"quote": "x"*8000}, {"task": "X", "rule": True}):
+            self.assertEqual(team.request({**plan, **change})["status"], "blocked")
+        for change in ({"first": "Two", "second": "One"}, {"task": "Новое"}, {"quote": "Иное"},
+                       {"step": True}, {"step": 2}, {"rule": "json"}, {"preview_id": "wrong"}):
+            ticket = team.request(plan)["value"]["preview_id"]
+            command = dict(plan, op="ask_step", preview_id=ticket, step=1)
+            self.assertEqual(team.request({**command, **change})["status"], "blocked")
+            self.assertEqual(team.request(command)["status"], "blocked")
+        for action in ("cancel", "role", "expire", "replace"):
+            ticket = team.request(plan)["value"]["preview_id"]
+            if action == "cancel":
+                self.assertTrue(team.request(dict(op="discard_preview", preview_id=ticket))["value"]["cancelled"])
+            elif action == "role":
+                team.replace_roles(dict(team.roles, One="reviewer"))
+            elif action == "replace":
+                team.request(plan)
+            with patch("wild_boar_proxy.desktop_handoff.time.monotonic",
+                       return_value=team.preview.deadline if action == "expire" else 0):
+                result = team.request(dict(plan, op="ask_step", preview_id=ticket, step=1))
+            self.assertEqual(result["status"], "blocked")
+        direct = self.make("api_only", {"One": "free", "Two": "free"})
+        self.assertEqual(direct.request(plan)["status"], "blocked")
+        self.assertNotIn("preview", [t["name"] for t in direct.catalogue()])
+        self.network.assert_not_called()
+
+    def test_preview_format_mismatch_and_network_failure_stop_second_step(self):
+        team = self.pair()
+        for i, rule in enumerate(("none", "line", "contains", "carry", "same", "json", "none")):
+            plan = dict(op="preview", first="One", second="Two", task="Задание " + str(i), rule=rule, quote="323")
+            ticket = team.request(plan)["value"]["preview_id"]
+            command = dict(plan, op="ask_step", preview_id=ticket, step=1)
+            if i == 6:
+                self.network.side_effect = OSError("offline")
+            result = team.request(command)
+            if i == 6:
+                self.assertEqual(result["status"], "blocked")
+            else:
+                self.assertEqual(result["value"]["format_ok"], rule != "json")
+                self.assertEqual(result["value"]["reply"], "323")
+                if rule != "json":
+                    team.request(dict(op="discard_preview", preview_id=ticket))
+            self.assertEqual(team.request(dict(command, step=2))["status"], "blocked")
+            self.assertEqual(self.network.call_count, i + 1)
+        self.assertEqual(team.answer_count, 6)
+
+    def test_all_native_and_api_role_pairs_on_the_verified_tool_boundary(self):
+        options = [*ROLES, {"custom": "Проверь вычисление."}]
+        external = [*API_ROLES, {"custom": "Дай короткий ответ."}]
+        self.assertEqual((len(options), len(external)), (10, 11))
+        for primary in options:
+            for role in external:
+                self.team.replace_roles({"Codex": primary, "DIP": role})
+                current = self.team.request({"op": "team"})["value"]["participants"]
+                result = self.team.request(ask(task=f"Проверь {self.network.call_count} + 1"))["value"]
+                self.assertEqual(current[1]["role"], result["role"])
+                self.assertEqual(current[0]["role"], ROLES[primary][0] if isinstance(primary, str) else "Своя инструкция")
+        self.assertEqual(self.network.call_count, 110)
 
     def test_duplicate_provider_requires_explicit_target(self):
         self.providers.save([api_actor("One"), api_actor("Two"), api_actor("Three")], 1)

@@ -2744,6 +2744,28 @@ for this profile. `settings_backups` lists opaque identifiers and dates.
 roster replacement. It accepts no path. Recheck the local copy, account,
 roster, key revision and available roles before committing a restore.
 
+### Manual comparison and selected quotes in the joint desktop window
+
+Only a verified chatgpt_plus_api session exposes preview and ask_step.
+preview accepts first, task and optional second, quote and rule. It resolves
+the whole ordered roster before any external call. The reply contains the
+canonical names, models, roles, exact shared text, one or two planned calls,
+an unknown price and a short-lived preview ID. A quote is pasted explicitly.
+Never read the thread or infer permission from a mention within a quote.
+
+The client shows the preview and asks for consent. Each ask_step repeats
+the canonical preview inputs with the preview ID and integer step (1 or 2).
+The desktop prompts separately for each paid tool call. Use the existing
+single-dispatch path. No automatic continuation, retry or forwarding of
+an earlier reply. One active preview per launch, at most ten minutes,
+invalidated by replacement, role change, failed verification, cancellation
+via discard_preview or a failed step. Store only transient fingerprints,
+order progress, time and the opaque ID. A rejected format preserves the
+real reply and receipt, stops the preview and adds no chat history.
+Supported checks are none, line, json, contains, carry and same. The last
+three use the supplied quote. Do not silently strip or repair an answer.
+For unambiguous single tasks without a preview, ask remains supported.
+
 ### Single recipient in the API-only desktop window
 
 The Responses picker selects a single participant. A leading address is

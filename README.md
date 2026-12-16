@@ -376,6 +376,27 @@ requires an external participant, restore or add one in the newer build.
    A failed official launch never switches to either helper. Quit the
    dedicated client before changing the team, updating or quitting WBP.
 
+#### Two independent opinions or a selected quote
+
+In **Codex + API**, write “Кодекс, попроси @Сова и @Ким проверить
+расчёт 47 × 31. Сначала покажи поручение.” Alternatively, open
+**Команда WBP → Через Codex**, select the first and second recipients,
+enter a shared task and optionally paste a quote. Inserting a draft sends
+nothing. If the tab is unavailable, paste only the intended fragment
+into the thread. Review the identities, models, roles, text and number of
+paid calls before confirming. The exact price can be unknown.
+
+The local `preview` action resolves both names first. Each `ask_step`
+requires its own client approval and uses the same text without the other
+participant's reply. Decline a step to stop. A replacement preview, role
+change, error or ten-minute timeout invalidates pending steps. The
+optional answer check reports a mismatch without changing the text or
+issuing another call. For a quote, the three comparison rules check
+inclusion, inclusion on one line or exact text. In a single native message
+the Codex model labels each reply and its own review. The host controls
+how approvals and messages are displayed. **Только API** still addresses
+one selected model at a time.
+
 #### Free role for API participants
 
 In **Codex + API**, select **Оркестратор** for Codex and **Свободная**
