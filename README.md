@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.35**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.36**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.35 · Graphite Compact for macOS.** The Apple Silicon DMG targets
+**0.9.36 · Graphite Compact for macOS.** The Apple Silicon DMG targets
 macOS 14.0 for both WBP interfaces. This is a compilation target.
 The separately installed official Codex client has its own requirements.
 Keep an existing approved
@@ -381,8 +381,18 @@ retains the participant name and the standard formatting reminder.
 In the signed client, joint mode starts with Codex as **Оркестратор** and
 DeepSeek as **Свободная**. In **Только API**, DeepSeek also starts with
 **Свободная**. Other API participants default to **Разработчик**.
-You can select another role explicitly. The launcher remembers DeepSeek's
-two selections separately until the team, profile or launcher changes.
+Each API participant has separate role choices for **Codex + API** and
+**Только API**. For example, choose **Свободная** for Kimi via Vercel
+in both modes to send your own briefs in either one.
+
+On this Mac the launcher remembers preset choices for the verified profile,
+team and connections. Select a role before launch or use **Применить** in
+a running session. An unapplied edit in a running session stays local to
+that window. WBP restores the choice after a fresh status check. Changing
+the account, roster, model or active key starts a separate set of choices.
+The last 16 configurations are kept in WBP preferences as opaque identifiers
+and preset IDs. **Своя инструкция** clears that saved preset. Its text stays
+in memory unless you explicitly include it in a settings file or backup.
 
 The WBP team panel also offers **Свободная** for an API participant.
 Use `$wbp /free Дип, сравни эти варианты` for one step. The next step
@@ -802,8 +812,9 @@ Changing recipients clears a one-use history grant.
 The role menu offers **Оркестратор**, **Сканер**, **Глубокий анализ**,
 **Исследователь**, **Планировщик**, **Разработчик**, **Ревьюер**,
 **Тестировщик**, **Без роли** and **Своя инструкция**. Roles are instructions
-only. The native launcher keeps its selections in memory while the same
-team is active. It clears them on a profile or team change. The optional
+only. In the native launcher, **Свободная** is also available for API
+participants. [Preset choices](#free-role-for-api-participants) are local
+to the verified team. The optional
 web panel remembers preset names. A saved sequence includes its own
 instructions and tasks. Switching a step to another participant selects
 that participant's own role. A changed connection must be reselected
@@ -896,9 +907,10 @@ Free-form instructions can contain personal details the checks cannot detect.
    graph settings. If that check fails it reverts its own write, preserving
    any subsequent edit. Refresh the status if recovery cannot be confirmed.
    Check each local connection before opening Custom.
-4. The roles and graph are selections for the current launcher window.
-   Reapply the file after reopening WBP if necessary. No chat, API call
-   or account switch starts during import.
+4. Import applies to the current launcher window. A successful launch also
+   remembers the active presets for that mode. Reapply the file to restore
+   the graph or custom instruction text after restarting. Import starts no
+   chat, API call or account switch.
 
 The format excludes profile data, permissions, history, diagnostics and
 credentials. For named services, configure the same name, region and address

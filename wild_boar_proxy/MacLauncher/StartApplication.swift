@@ -377,6 +377,7 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        area.presetDefaults = .standard
         let bar = NSMenu(), app = NSMenu(), actions = NSMenu(title: "Файл"), edit = NSMenu(title: "Правка")
         bar.addItem(withTitle: "Wild Boar Proxy", action: nil, keyEquivalent: "").submenu = app
         app.addItem(withTitle: "Настройки…", action: #selector(settings), keyEquivalent: ",").target = self

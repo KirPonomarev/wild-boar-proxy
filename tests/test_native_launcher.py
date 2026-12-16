@@ -140,6 +140,48 @@ class NativeStartTests(unittest.TestCase):
         desktop.opened = True
         self.assertIsNone(tag())
 
+    def test_preset_scope_survives_new_panel_but_not_profile_roster_or_connection_changes(self):
+        from wild_boar_proxy.custom_profiles import ProfileBinding
+
+        self.binding = binding = ProfileBinding("example", "Local", "free", "a" * 64, ())
+        self.capture.return_value = binding, self.engine
+        generation = "b" * 64
+        self.client._launch_with_selection.side_effect = lambda: (self.client._launch_snapshot(), generation)
+        desktop = Mock(opened=False)
+        desktop.status.return_value = {"desktopState": "ready", "desktopVersion": "1.2.3"}
+
+        def reopen():
+            status = panel.Launcher(self.client, desktop, draft_window=str(panel.uuid.uuid4())).handle({"action": "status"})
+            self.assertEqual(status["status"], "ok", status.get("machine_error_code"))
+            return status
+
+        first = reopen()
+        self.assertRegex(first.get("presetScope", ""), "^[0-9a-f]{64}$")
+        self.revision = "cd" * 32
+        desktop.status.return_value["desktopVersion"] = "1.2.4"
+        again = reopen()
+        self.assertNotEqual(first["draftScope"], again["draftScope"])
+        self.assertEqual(first["presetScope"], again["presetScope"])
+        self.assertNotIn("never-emit", json.dumps(again))
+        generation = "c" * 64
+        self.assertNotEqual(first["presetScope"], reopen()["presetScope"])
+        generation = "b" * 64
+        self.binding = binding._replace(account="d" * 64)
+        self.capture.return_value = self.binding, self.engine
+        self.assertNotEqual(first["presetScope"], reopen()["presetScope"])
+        self.binding = binding
+        self.capture.return_value = self.binding, self.engine
+        self.connections[0]["model"] = "another"
+        self.assertNotEqual(first["presetScope"], reopen()["presetScope"])
+        self.connections[0]["model"] = "test-flash"
+        self.registry["nickname"] = "another"
+        self.assertNotEqual(first["presetScope"], reopen()["presetScope"])
+        generation = None
+        self.assertNotIn("presetScope", reopen())
+        generation = "b" * 64
+        desktop.status.return_value["desktopState"] = "blocked"
+        self.assertNotIn("presetScope", reopen())
+
     def test_draft_scope_follows_the_active_binding_in_the_launch_snapshot(self):
         from wild_boar_proxy.custom_profiles import ProfileBinding
         from wild_boar_proxy.custom_providers import DesktopProviders

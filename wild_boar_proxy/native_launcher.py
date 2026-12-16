@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import hashlib
 import hmac
 import json
 import os
@@ -181,11 +182,19 @@ class Launcher:
                     {k: v for k, v in row.items() if k not in ("created_at", "updated_at")}
                     for row in registry.get("slot_bindings", [])
                 ]
-            identity = [str(engine.root), binding, roster, connections, selection,
-                        [personal.receipt, personal.workspace] if personal else None,
-                        {k: v for k, v in public.items() if k != "graph"}, desktop.get("desktopVersion")]
+            base = [str(engine.root), binding, roster, connections, selection,
+                    [personal.receipt, personal.workspace] if personal else None]
+            identity = [*base, {k: v for k, v in public.items() if k != "graph"}, desktop.get("desktopVersion")]
             data = json.dumps(identity, sort_keys=True, allow_nan=False).encode()
             public["draftScope"] = hmac.digest(self._draft_key, data, "sha256").hex()
+            # Only preset IDs can outlive a window. Pin their order to the
+            # verified profile, roster and active credential generations, not
+            # to the window nonce, other profiles or a particular app version.
+            # This hint is never accepted in lieu of a fresh launch revision.
+            presets = ["wbp.presets.v1", *base, team]
+            public["presetScope"] = hashlib.sha256(
+                json.dumps(presets, sort_keys=True, allow_nan=False).encode()
+            ).hexdigest()
         self.client.codex_only = desktop.get("liveMode") == "chatgpt_only"
         self.metric_scope = self.client.bind_metrics(binding)
         return {"status": "ok", "machine_error_code": "OK", "revision": revision,

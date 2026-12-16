@@ -14,7 +14,10 @@ final class RoleRow: Surface, NSTextFieldDelegate {
     let arrow = label("⟶", 16, .regular, Graphite.labelColor)
     var baseHeight: CGFloat = 80
     var changed: () -> Void = {}
+    var selected: () -> Void = {}
+    private let defaultIndex: Int
     private var direct = false
+    private var pickedJoint = false, pickedDirect = false
     private var otherMode: (index: Int, text: String)?
     var custom: Bool { roleMenu.indexOfSelectedItem == ids.count }
     var rowHeight: CGFloat { baseHeight + (custom ? 40 : 0) }
@@ -30,6 +33,8 @@ final class RoleRow: Surface, NSTextFieldDelegate {
             $0.s("id") != "free" || (!actor.b("primary") && actor.s("transport") == "api")
         }
         ids = roles.map { $0.s("id") }
+        let preferred = actor.s("provider") == "deepseek" && ids.contains("free") ? "free" : "developer"
+        defaultIndex = ids.firstIndex(of: actor.b("primary") ? "orchestrator" : preferred) ?? 0
         let alias = actor.s("alias")
         roleMenu = popup("start-role-\(number)", "Роль для \(alias)")
         instruction = entry("start-instruction-\(number)", "Инструкция для \(alias)")
@@ -67,8 +72,7 @@ final class RoleRow: Surface, NSTextFieldDelegate {
         if let index = ids.firstIndex(of: "free") {
             roleMenu.item(at: index)?.toolTip = "Только ваш запрос или бриф Codex. WBP не добавляет инструкций."
         }
-        let preferred = actor.s("provider") == "deepseek" && ids.contains("free") ? "free" : "developer"
-        roleMenu.selectItem(at: ids.firstIndex(of: actor.b("primary") ? "orchestrator" : preferred) ?? 0)
+        roleMenu.selectItem(at: defaultIndex)
         roleMenu.target = self
         roleMenu.action = #selector(select)
         instruction.isHidden = true
@@ -116,15 +120,14 @@ final class RoleRow: Surface, NSTextFieldDelegate {
     }
 
     // Keep an explicit choice (and any unsent instruction) with its mode.
-    // Rebuilding the row for a different launch revision forgets both.
+    // Never carry private instruction text between the two API modes.
     func useDirectRole(_ enabled: Bool) {
-        guard direct != enabled, actor.s("provider") == "deepseek",
-              let free = ids.firstIndex(of: "free") else { return }
+        guard direct != enabled, ids.contains("free") else { return }
         if instruction.currentEditor() != nil {
             instruction.validateEditing()
             window?.makeFirstResponder(nil)
         }
-        let next = otherMode ?? (index: free, text: "")
+        let next = otherMode ?? (index: defaultIndex, text: "")
         otherMode = (roleMenu.indexOfSelectedItem, instruction.stringValue)
         direct = enabled
         roleMenu.selectItem(at: next.index)
@@ -133,11 +136,26 @@ final class RoleRow: Surface, NSTextFieldDelegate {
         needsLayout = true
     }
 
+    func restorePresets(joint: String?, directAPI: String?) {
+        // Verification may finish after a switch or an edit. Fill only the
+        // untouched mode, leaving any in-progress selection intact.
+        let pair = pickedJoint ? nil : joint
+        let single = pickedDirect ? nil : directAPI
+        if let id = direct ? single : pair, let index = ids.firstIndex(of: id) {
+            roleMenu.selectItem(at: index)
+        }
+        if ids.contains("free"), let id = direct ? pair : single, let index = ids.firstIndex(of: id) {
+            otherMode = (index, "")
+        }
+    }
+
     func controlTextDidChange(_ obj: Notification) { changed() }
 
     @objc func select() {
+        if direct { pickedDirect = true } else { pickedJoint = true }
         instruction.isHidden = !custom
         if !custom { instruction.stringValue = "" }
+        selected()
         changed()
         needsLayout = true
         if custom {
@@ -240,6 +258,9 @@ final class BoarPanel: Surface {
     }
     private typealias RoleDraft = (scope: DraftScope, mode: Int, choices: [RoleRow.Draft])
     private var suspendedRoles: RoleDraft?
+    var presetDefaults: UserDefaults?
+    private var presetScope: String?
+    private static let presetKey = "WBP.RolePresets.v1"
     private(set) var snapshot = Packet()
     private(set) var waiting = ""
     private(set) var opened = false
@@ -1031,6 +1052,10 @@ final class BoarPanel: Surface {
     }
     // Store values only, never views or the packet that allowed a previous
     // launch. The new controller still has to issue a fresh revision.
+    private func validDigest(_ token: String) -> Bool {
+        token.utf8.count == 64 && token.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+    }
+
     private func draftScope(_ packet: Packet) -> DraftScope? {
         let scope = packet.s("draftScope")
         let actors = packet.rows("actors")
@@ -1038,8 +1063,7 @@ final class BoarPanel: Surface {
               packet.b("official"), packet.s("desktopState") == "ready", packet["opened"] as? Bool == false,
               !packet.s("profile").isEmpty, packet.b("primaryReady"), actors.first?.b("primary") == true,
               actors.dropFirst().allSatisfy({ !$0.b("primary") && $0.s("transport") == "api" }),
-              !packet.s("revision").isEmpty, scope.utf8.count == 64,
-              scope.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+              !packet.s("revision").isEmpty, validDigest(scope) else { return nil }
         return DraftScope(tag: scope, profile: packet.s("profile"), actors: NSArray(array: actors))
     }
     private func currentDraft() -> RoleDraft? {
@@ -1047,7 +1071,40 @@ final class BoarPanel: Surface {
         return (scope, mode.selectedSegment, rows.map { $0.draft() })
     }
 
+    // A record contains only an opaque roster digest and menu IDs by slot.
+    // The empty string is a real preset ("Без роли"). A custom choice removes
+    // the old preset and its instruction never enters the preferences store.
+    private var presetRecords: [[String: String]] {
+        presetDefaults?.array(forKey: Self.presetKey) as? [[String: String]] ?? []
+    }
+
+    private func rememberPresets(only selected: RoleRow? = nil) {
+        guard let scope = presetScope, let defaults = presetDefaults, valid, !preview,
+              (selected != nil ? !opened && officialState == "ready" : live && !nextMode && !rolesChanged) else { return }
+        var records = presetRecords
+        var record = records.first { $0["scope"] == scope } ?? ["scope": scope]
+        for (i, row) in rows.enumerated() where activeRows.contains(row) && (selected == nil || selected === row) {
+            let key = (directAPI ? "direct" : "joint") + String(i)
+            record[key] = row.choice as? String
+        }
+        records.removeAll { $0["scope"] == scope }
+        records.insert(record, at: 0)
+        defaults.set(Array(records.prefix(16)), forKey: Self.presetKey)
+    }
+
+    private func bindPresets(_ result: Packet, restoring: Bool) {
+        let token = result.s("presetScope")
+        guard draftScope(result) != nil, validDigest(token),
+              presetScope != token else { return }
+        presetScope = token
+        guard restoring, let saved = presetRecords.first(where: { $0["scope"] == token }) else { return }
+        for (i, row) in rows.enumerated() {
+            row.restorePresets(joint: saved["joint" + String(i)], directAPI: saved["direct" + String(i)])
+        }
+    }
+
     private func reset(keepHistory: Bool = false, loadingGraph: Bool = false) {
+        presetScope = nil
         if !keepHistory { suspendedRoles = nil }
         setupCode = ""
         window?.makeFirstResponder(nil)
@@ -1188,6 +1245,7 @@ final class BoarPanel: Surface {
                 for row in activeRows where row.custom && snapshot.p("liveRoles").s(row.alias) == "custom" {
                     appliedInstructions[row.alias] = row.instruction.stringValue.clean
                 }
+                rememberPresets()
                 if request == "apply_roles" {
                     show("Роли применены для следующих запросов.")
                     return
@@ -1238,6 +1296,7 @@ final class BoarPanel: Surface {
             || (restricted && (snapshot.s("profile") != result.s("profile")
                 || !NSArray(array: snapshot.rows("actors")).isEqual(to: actors)
                 || !NSArray(array: snapshot.rows("roles")).isEqual(to: roles))))
+        var restoredDraft = false
         if changed || rows.isEmpty {
             // A replacement worker can answer the first status successfully.
             // Capture the active editor before reset even without an offline reply.
@@ -1245,6 +1304,9 @@ final class BoarPanel: Surface {
             reset(loadingGraph: !restricted)
             for (i, actor) in actors.enumerated() {
                 let row = RoleRow(actor, roles, i)
+                row.selected = { [weak self, weak row] in
+                    if let row { self?.rememberPresets(only: row) }
+                }
                 row.changed = { [weak self] in
                     self?.show("")
                     self?.adjustSize()
@@ -1260,8 +1322,10 @@ final class BoarPanel: Surface {
                }) {
                 mode.selectedSegment = draft.mode
                 for (row, saved) in zip(rows, draft.choices) { row.restore(saved) }
+                restoredDraft = true
             }
         }
+        if !restricted { bindPresets(result, restoring: !restoredDraft && request != "settings_apply") }
         opened = result.b("opened")
         snapshot = result
         let preferencesClosed = !opened || (result.s("desktopState") == "running" && !result.b("inspectSettings"))

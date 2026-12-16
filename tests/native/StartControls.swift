@@ -620,6 +620,104 @@ struct StartChecks {
         require((sent[0]["graph"] as? Int ?? 31) == graph.plot.options.bits)
     }
 
+    static func checkRolePresets(_ status: Packet) {
+        let suite = "wbp.tests.roles." + UUID().uuidString
+        let store = UserDefaults(suiteName: suite)!
+        defer { store.removePersistentDomain(forName: suite) }
+        var fixture = status
+        var actors = status.rows("actors")
+        actors[2]["provider"] = "vercel"
+        actors[2]["model"] = "moonshotai/kimi-k2.6"
+        fixture["actors"] = actors
+        let scope = String(repeating: "b", count: 64)
+        func reopen(_ tag: String = scope) -> BoarPanel {
+            let panel = BoarPanel(frame: NSRect(x: 0, y: 0, width: 1180, height: 620))
+            panel.presetDefaults = UserDefaults(suiteName: suite)!
+            var data = fixture
+            data["revision"] = UUID().uuidString
+            data["draftScope"] = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+                + String(repeating: "0", count: 32)
+            data["presetScope"] = tag
+            panel.deliver = { require($0.s("action") == "status", "automatic action on restore") }
+            panel.check()
+            panel.receive(data)
+            return panel
+        }
+        func pick(_ row: RoleRow, _ id: String) {
+            let menu = row.roleMenu
+            menu.selectItem(at: id == "custom" ? row.ids.count : row.ids.firstIndex(of: id)!)
+            require(menu.sendAction(menu.action!, to: menu.target))
+        }
+        func mode(_ panel: BoarPanel, _ n: Int) {
+            panel.mode.selectedSegment = n
+            require(panel.mode.sendAction(panel.mode.action!, to: panel.mode.target))
+        }
+        let first = reopen()
+        pick(first.rows[0], "planner")
+        pick(first.rows[1], "")
+        pick(first.rows[2], "free")
+        mode(first, 2)
+        require(first.rows[2].choice as? String == "developer")
+        pick(first.rows[2], "reviewer")
+        let second = reopen()
+        require(second.rows[0].choice as? String == "planner")
+        require(second.rows[1].choice as? String == "")
+        require(second.rows[2].choice as? String == "free")
+        mode(second, 2)
+        require(second.rows[2].choice as? String == "reviewer")
+        mode(second, 0)
+        // A pending update can delay the verified scope until after a mode change.
+        let pending = BoarPanel(frame: second.frame)
+        pending.presetDefaults = store
+        pending.deliver = { _ in }
+        var update = fixture
+        update["desktopState"] = "update"
+        update["draftScope"] = nil
+        pending.check()
+        pending.receive(update)
+        mode(pending, 2)
+        pick(pending.rows[1], "custom")
+        pending.rows[1].instruction.stringValue = "private instruction"
+        var verified = fixture
+        verified["presetScope"] = scope
+        pending.send(["action":"verify_update"])
+        pending.receive(verified)
+        require(pending.rows[2].choice as? String == "reviewer", "wrong API preset after verification")
+        require(pending.rows[1].custom && pending.rows[1].instruction.stringValue == "private instruction")
+        mode(pending, 0)
+        require(pending.rows[2].choice as? String == "free")
+        require(pending.rows[1].choice as? String == "")
+        let unrelated = reopen(String(repeating: "e", count: 64))
+        require(unrelated.rows[2].choice as? String == "developer")
+        require(reopen("invalid").rows[0].choice as? String == "orchestrator")
+        let running: Packet = ["status": "ok", "opened": true, "desktopState": "running",
+                               "liveMode": "chatgpt_plus_api", "liveRoles":
+                               ["Codex":"planner", "DIP":"", "Kim":"free", "Check":"developer"]]
+        second.deliver = { _ in }
+        second.send(["action":"open"])
+        second.receive(running)
+        pick(second.rows[2], "tester")
+        require(reopen().rows[2].choice as? String == "free", "unapplied live edit was persisted")
+        var accepted = running, roles = running.p("liveRoles")
+        roles["Kim"] = "tester"
+        accepted["liveRoles"] = roles
+        second.send(["action":"apply_roles"])
+        second.receive(accepted)
+        let third = reopen()
+        require(third.rows[2].choice as? String == "tester")
+        pick(third.rows[2], "custom")
+        third.rows[2].instruction.stringValue = "private instruction"
+        pick(third.rows[0], "reviewer")
+        let last = reopen()
+        require(!last.rows[2].custom && last.rows[2].choice as? String == "developer")
+        mode(last, 2)
+        require(last.rows[2].choice as? String == "reviewer")
+        let stored = String(describing: store.persistentDomain(forName: suite))
+        for forbidden in ["private instruction", "Kim", "moonshotai", "Fixture", "DIP"] {
+            require(!stored.contains(forbidden))
+        }
+    }
+
     static func checkTransferChoices(_ status: Packet) {
         let host = StartApplication(URL(fileURLWithPath: "/unused"))
         let panel = host.area, window = host.window
@@ -1071,6 +1169,7 @@ struct StartChecks {
             select(2)
         }
         checkProfileGraph(settings)
+        checkRolePresets(saved)
         checkTransferChoices(saved)
         refresh(settings)
         let directDIP = view.rows[1]
