@@ -401,7 +401,7 @@ def serve(launcher: Launcher, source: BinaryIO, sink: BinaryIO) -> None:
 
 
 def run(root: Path, companion, authorization: str | None, source: BinaryIO, sink: BinaryIO,
-        *, draft_window: str = "") -> int:
+        *, draft_window: str = "", keychain=None) -> int:
     from .workflow_desktop_release import _pipes
     if (companion is None or companion.custom is not True or companion.root.parent != root
             or not _pipes(source, sink)):
@@ -416,7 +416,7 @@ def run(root: Path, companion, authorization: str | None, source: BinaryIO, sink
         return 2
     managed = root / "managed"
     providers = DesktopProviders.for_native(root)
-    providers.use_keychain(companion)
+    providers.use_keychain(companion, store=keychain)
     state = WorkflowControlState(
         registry_loader=providers.registry, adapter=providers,
         lease_root=managed / "workflow-leases", live_dispatch_authorized=personal is None or personal.external,

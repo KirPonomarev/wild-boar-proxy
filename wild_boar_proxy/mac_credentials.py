@@ -3,7 +3,7 @@
 """Exact, local WBP generic-password operations. No key enumeration or CLI."""
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from functools import lru_cache
 import re
 import sys
@@ -13,6 +13,7 @@ from .workflow_companion import CompanionError
 
 _SERVICE = "com.kirponomarev.wildboarproxy.workflow.api.v1"
 _MISSING = -25300  # errSecItemNotFound
+_NO_DEFAULT = -25307  # errSecNoDefaultKeychain
 
 
 def credential(value: str) -> str:
@@ -22,6 +23,8 @@ def credential(value: str) -> str:
 
 
 def _check(status: int) -> None:
+    if status == _NO_DEFAULT:
+        raise CompanionError("WBP_KEY_ACCESS", "Связка ключей по умолчанию не найдена. Проверьте её и перезапустите WBP.")
     if status == _MISSING:
         raise CompanionError("WBP_KEY_MISSING", "Запись отсутствует в Связке ключей. Удалите привязку и добавьте ключ.")
     if status:
@@ -30,7 +33,7 @@ def _check(status: int) -> None:
 
 @lru_cache(maxsize=1)
 def _frameworks():
-    # Keep ctypes and both system frameworks out of the launch and status paths.
+    # Only the native controller needs these frameworks.
     if sys.platform != "darwin":
         raise OSError("Keychain unavailable")
     import ctypes as c
@@ -45,7 +48,9 @@ def _frameworks():
         (cf, "CFDataGetLength", c.c_long, [ptr]),
         (cf, "CFDataGetBytePtr", ptr, [ptr]),
         (cf, "CFDictionaryCreate", ptr, [ptr, c.POINTER(ptr), c.POINTER(ptr), c.c_long, ptr, ptr]),
+        (cf, "CFArrayCreate", ptr, [ptr, c.POINTER(ptr), c.c_long, ptr]),
         (cf, "CFRelease", None, [ptr]),
+        (security, "SecKeychainCopyDefault", c.c_int32, [c.POINTER(ptr)]),
         (security, "SecItemAdd", c.c_int32, [ptr, c.POINTER(ptr)]),
         (security, "SecItemCopyMatching", c.c_int32, [ptr, c.POINTER(ptr)]),
         (security, "SecItemUpdate", c.c_int32, [ptr, ptr]),
@@ -56,8 +61,36 @@ def _frameworks():
     return cf, security
 
 
+@contextmanager
+def controller_store():
+    """Bind the user's default before HOME changes. Do not query any items at boot."""
+    import ctypes as c
+
+    store = MacKeychain()
+    ref = c.c_void_p()
+    try:
+        cf, security = _frameworks()
+        status = security.SecKeychainCopyDefault(c.byref(ref))
+    except (OSError, AttributeError):
+        # A missing system framework must not disable Codex-only mode.
+        status = _NO_DEFAULT
+    if not status and ref.value:
+        store._default = ref.value
+    else:
+        store._failure = status or _NO_DEFAULT
+    try:
+        yield store
+    finally:
+        if store._default:
+            store._default = None
+            cf.CFRelease(ref.value)
+
+
 class MacKeychain:
     """Only WBP-assigned opaque item IDs. Never accept names from a caller's query."""
+
+    _default: int | None = None
+    _failure: int = _NO_DEFAULT
 
     def add(self, account: str, value: str) -> None:
         self._perform(account, "add", credential(value))
@@ -74,6 +107,8 @@ class MacKeychain:
     def _perform(self, account: str, operation: str, value: str = "") -> str:
         if not re.fullmatch("[a-f0-9]{64}", account):
             raise ValueError("Invalid local item")
+        if not self._default:
+            _check(self._failure)
         import ctypes as c
         cf, security = _frameworks()
         ptr = c.c_void_p
@@ -103,6 +138,12 @@ class MacKeychain:
 
             query = {"kSecClass": symbol("kSecClassGenericPassword"),
                      "kSecAttrService": string(_SERVICE), "kSecAttrAccount": string(account)}
+            if operation == "add":
+                query["kSecUseKeychain"] = self._default
+            else:
+                # The controller owns the reference for the entire worker lifetime.
+                refs = (ptr * 1)(self._default)
+                query["kSecMatchSearchList"] = own(cf.CFArrayCreate(None, refs, 1, None))
             if operation == "read":
                 query.update(kSecReturnData=symbol("kCFBooleanTrue"), kSecMatchLimit=symbol("kSecMatchLimitOne"))
                 result = ptr()

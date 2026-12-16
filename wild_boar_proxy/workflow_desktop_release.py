@@ -233,24 +233,28 @@ def main(argv: list[str]) -> int:
         if native and companion is None:
             return _setup_failure(events, "BINDING_MISSING", "Отдельный профиль WBP ещё не привязан. Запуск остановлен.")
         report("controller")
-        configure_process(root)
-        from .desktop_web_shell import FULL_ACTION_PHASE, run_desktop_web_shell
-        from .native_launcher import controller_lease, run
+        from .mac_credentials import controller_store
+        # Resolve the macOS default once before isolating HOME. Keep it alive
+        # through run()'s final joins, including when a window outlives WBP.
+        with (controller_store() if native else nullcontext()) as store:
+            configure_process(root)
+            from .desktop_web_shell import FULL_ACTION_PHASE, run_desktop_web_shell
+            from .native_launcher import controller_lease, run
 
-        # A profile change must not orphan a live controller on the old directory.
-        with (controller_lease(config.parent) if personal else nullcontext()), controller_lease(root):
-            if native:
-                report("checking")
-                return run(root, companion, authorization, sys.stdin.buffer, sys.stdout.buffer,
-                           draft_window=draft_window if events else "")
-            return run_desktop_web_shell(
-                port=port,
-                open_browser=not argv,
-                action_phase=FULL_ACTION_PHASE,
-                workflow_only=companion is None,
-                workflow_companion=companion,
-                owner_authorization_phrase=authorization,
-            )
+            # A profile change must not orphan a live controller on the old directory.
+            with (controller_lease(config.parent) if personal else nullcontext()), controller_lease(root):
+                if native:
+                    report("checking")
+                    return run(root, companion, authorization, sys.stdin.buffer, sys.stdout.buffer,
+                               draft_window=draft_window if events else "", keychain=store)
+                return run_desktop_web_shell(
+                    port=port,
+                    open_browser=not argv,
+                    action_phase=FULL_ACTION_PHASE,
+                    workflow_only=companion is None,
+                    workflow_companion=companion,
+                    owner_authorization_phrase=authorization,
+                )
     except BlockingIOError:
         print("Another WBP controller already owns this deployment.", file=sys.stderr)
         return 3

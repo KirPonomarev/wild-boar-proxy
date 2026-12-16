@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Kirill Ponomarev
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Native personal install. No desktop app, credential store or provider is opened."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -526,6 +527,24 @@ class InstallTests(unittest.TestCase):
 
     def test_native_finder_restart_without_owner_files(self):
         base = self.create()
+        sentinel = object()
+        original_home = os.environ.get("HOME")
+        original_use = launcher.DesktopProviders.use_keychain
+        steps = []
+
+        @contextmanager
+        def capture():
+            self.assertEqual(os.environ.get("HOME"), original_home)
+            steps.append("capture")
+            yield sentinel
+            steps.append("release")
+
+        def bind(roster, companion, store=None):
+            self.assertIs(store, sentinel)
+            self.assertEqual(Path(os.environ["HOME"]), companion.root.parent / "home")
+            steps.append("isolated")
+            original_use(roster, companion, store)
+
         incoming, send = os.pipe()
         receive, outgoing = os.pipe()
         with (os.fdopen(incoming, "rb") as source, os.fdopen(receive, "rb") as response,
@@ -533,6 +552,8 @@ class InstallTests(unittest.TestCase):
               patch.object(release.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(self.home))),
               patch.object(release, "load_deployment", side_effect=AssertionError),
               patch.object(release, "load_workflow_companion", side_effect=AssertionError),
+              patch("wild_boar_proxy.mac_credentials.controller_store", capture),
+              patch.object(launcher.DesktopProviders, "use_keychain", bind),
               patch.object(sys, "platform", "darwin"),
               patch.object(sys, "stdin", SimpleNamespace(buffer=source)),
               patch.object(sys, "stdout", SimpleNamespace(buffer=target))):
@@ -540,6 +561,7 @@ class InstallTests(unittest.TestCase):
                 sender.write(b'{"action":"status"}\n')
             os.environ["WBP_DRAFT_WINDOW"] = "635e734a-8bd1-4291-bdd0-c79ff1c72140"
             code = release.main(["--native-launcher"])
+            self.assertEqual(steps, ["capture", "isolated", "release"])
             self.assertNotIn("WBP_DRAFT_WINDOW", os.environ)
             target.close()
             raw = response.read().decode()
