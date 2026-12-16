@@ -526,6 +526,25 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         chat.input.submit?()
         check(app.busyNow && ControlFixture.packets.isEmpty)
         finish()
+        var data = initial
+        var actors = data.rows("actors")
+        actors[1]["aliases"] = ["DIP", "Agent 2", "2", "Синий Кит", "Straße"]
+        actors[2]["aliases"] = ["Kim", "Agent 3", "3", "Синий"]
+        data["actors"] = actors
+        for (prefix, spelling) in [("@Синий К", "Синий Кит"), ("@STRASSE", "Straße"), ("＠синий  ки", "Синий Кит")] {
+            reset(data)
+            click(chat.tabs[2])
+            type(prefix)
+            check(chat.mentions.rows.count == 1 && ControlFixture.packets.isEmpty)
+            click(chat.mentions.rows[0])
+            check(chat.input.string == "@\(spelling): " && chat.active == 1 && !chat.send.isEnabled)
+            type(chat.input.string + "Keep  THIS")
+            check(chat.send.isEnabled && chat.active == 1 && ControlFixture.packets.isEmpty)
+            click(chat.send)
+            let sent = expect("send")
+            check(sent.s("alias") == "DIP" && sent.s("text") == "Keep  THIS" && sent.strings("targets").isEmpty)
+            finish()
+        }
     }
 
     func commandControls() {

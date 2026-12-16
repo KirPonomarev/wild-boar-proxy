@@ -122,6 +122,42 @@ class NaturalAddressTests(unittest.TestCase):
                 self.assertEqual(self.send(text, hedgehog), "323")
                 self.assertEqual(self.team.deliveries[-1]["recipient"], "Ёж")
 
+    def test_compound_addresses_do_not_fall_back_to_the_picker(self):
+        self.fx.providers.save([slot(alias="Сова Дозор", nicknames=["Белый Ёж"]),
+                                slot(alias="Сова"), slot(alias="Лиса")], 2)
+        self.fx.providers.save([slot(alias="Сова Дозор"), slot(alias="Сова"), slot(alias="Лиса")], 3)
+        self.team = self.fx.make("api_only", dict.fromkeys(["Сова Дозор", "Сова", "Лиса"], "free"))
+        self.turns = responses.DirectTurns(self.team)
+        watch, owl, fox = self.turns.entries
+        directed = ("Привет - @Лиса, проверь", "Привет) @Лиса, проверь", "Привет! 😊 @Лиса, проверь",
+                    "😊 @Лиса, проверь",
+                    "Всем привет, @Лиса, проверь", "Лиса👋, проверь", "👋 Лиса, проверь", "Лиса😊 проверь",
+                    "Лиса,\u00a0проверь", "Привет! \u00a0＠Лиса，проверь")
+        with patch.object(responses, "_claim_turn") as claim:
+            for text in (*directed, "Белый Ёж: уточни", "Привет, Белый  Ёж, нужен совет",
+                         "белый ёж — проверь", "Синий Кит Севера: проверь", "@Сова Дозор) проверь",
+                         "Сова\u00a0и\u00a0@Лиса, проверьте", "Привет! @Сова,\u00a0@Лиса, проверьте",
+                         "Сова,\u202fЛиса, проверьте", "Сова 👋 @Лиса, проверьте",
+                         "Привет) @Сова, /team", "Сова, Белый Ёж: проверь", "Привет - @Никто, проверь",
+                         "/review @Сова Дозор) проверь", "Сова Дозор😊 проверь"):
+                with self.subTest(text=text), self.assertRaises(CompanionError):
+                    self.send(text, owl)
+            claim.assert_not_called()
+        self.fx.network.assert_not_called()
+        self.assertFalse(self.turns.history or self.turns.seen)
+        for model, texts in ((fox, directed), (watch, ("@Сова Дозор) проверь", "Сова Дозор😊 проверь")),
+                             (owl, ("Привет, -2 + 5", "Расскажи про @Лиса", "Сова, как дела, бро?",
+                                    "Покажи пример, как пишут слово «Ёж»", "«Белый Ёж: привет» — цитата",
+                                    "У меня вопрос, кто это?", "Сова, я не понял, в чём дело?",
+                                    "Сова, проверь: «Белый Ёж: привет»", "Сова, расскажи про @Лиса",
+                                    "Сколько будет 2,5 + 2?", "Сова\u00a0— посчитай -2 + 5"))):
+            for text in texts:
+                with self.subTest(text=text):
+                    self.assertEqual(self.send(text, model), "323")
+                    self.assertEqual(self.team.deliveries[-1]["recipient"], self.turns.entries[model]["name"])
+                    self.assertEqual(self.fx.network.call_args.kwargs["payload"]["messages"],
+                                     [{"role": "user", "content": text}])
+
     def test_declared_name_wins_over_the_same_greeting(self):
         self.fx.providers.save([slot(alias="Добрый День"), slot(alias="Сова")], 2)
         self.team = self.fx.make("api_only", {"Добрый День": "free", "Сова": "free"})

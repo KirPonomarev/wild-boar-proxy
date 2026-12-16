@@ -102,7 +102,7 @@ struct ChatAddress {
         let key = actor.s("provider")
         let slot = actor.s("slot")
         let primary = actor.b("primary")
-        let actual = (actor.strings("aliases") + [actor.s("alias")]).map { $0.clean.lowercased() }
+        let actual = (actor.strings("aliases") + [actor.s("alias")]).map(ChatName.key)
         var result = actual.filter { alias in
             !native.contains(alias) && !alias.hasPrefix("gpt-") && alias != "primary" &&
             alias.range(of: #"^agent_[0-9]+$"#, options: .regularExpression) == nil &&
@@ -131,7 +131,7 @@ struct ChatAddress {
             let direct = actor.strings("aliases") + [actor.s("alias"), actor.s("slot"), "GPT", "Deep"]
             var seen = Set<String>()
             return (direct + all[index]).filter { name in
-                let normalized = name.lowercased()
+                let normalized = ChatName.key(name)
                 return all[index].contains(normalized) && seen.insert(normalized).inserted &&
                     all.filter { $0.contains(normalized) }.count == 1
             }
@@ -143,13 +143,33 @@ struct ChatAddress {
     }
 
     static func normalized(_ raw: Substring) -> String {
-        String(raw).clean.lowercased().replacingOccurrences(of: #"[ \t]+"#, with: " ", options: .regularExpression)
+        ChatName.key(String(raw).clean.replacingOccurrences(of: "\t", with: " "))
     }
 
-    static func multiple(_ prefix: String) -> Bool {
-        let token = #"@?(?:(?:agent|агент)\s+\d+|[\w.-]+)"#
+    // Match whole words in the roster. Always slice the original string:
+    // case folding may change the character count (Straße / STRASSE).
+    static func registeredHead(_ raw: String, names: Set<String>) -> Range<String.Index>? {
+        let start = raw.startIndex
+        var cursor = start
+        var best: Range<String.Index>?
+        while cursor < raw.endIndex {
+            // A dotted identifier such as Codex.config is one token.
+            guard let word = raw.range(of: #"^[\w_－＿-]+(?:\.[\w_－＿-]+)*"#, options: .regularExpression,
+                                       range: cursor..<raw.endIndex) else { break }
+            let end = word.upperBound
+            let key = normalized(raw[start..<end])
+            if names.contains(key) { best = start..<end }
+            guard names.contains(where: { $0.hasPrefix(key + " ") }),
+                  end < raw.endIndex, raw[end].isWhitespace, !raw[end].isNewline else { break }
+            cursor = raw[end...].drop(while: { $0.isWhitespace && !$0.isNewline }).startIndex
+        }
+        return best
+    }
+
+    static func multiple(_ prefix: String, afterName: Bool = false) -> Bool {
+        let token = #"[@＠]?(?:(?:agent|агент)\s+\d+|[\w.-]+)"#
         let join = #"(?:\s+(?:и|and|или|or)\s+|\s*(?:[+&/→]|->)\s*)"#
-        return prefix.range(of: "^" + token + join + token + "(?=\\s|[:,：，→]|->|$)",
+        return prefix.range(of: "^" + (afterName ? "" : token) + join + token + "(?=\\s|[:,：，→]|->|$)",
                             options: [.regularExpression, .caseInsensitive]) != nil
     }
 
@@ -194,23 +214,28 @@ struct ChatAddress {
     // Only the leading address is routing syntax. A reference later in the
     // message, a quoted line or an answer from a provider never switches tabs.
     static func prefix(_ value: String, names: Set<String>) -> (name: String, task: String, strict: Bool)? {
-        if value.hasPrefix("@") {
-            let raw = String(value.dropFirst())
-            guard let match = raw.range(of: #"^(?:(?:agent|агент)[ \t]+\d+|[\w.-]+)(?=\s|[:,：，]|$)"#,
-                                        options: [.regularExpression, .caseInsensitive]) else { return ("", "", true) }
+        let marked = value.hasPrefix("@") || value.hasPrefix("＠")
+        let raw = marked ? String(value.dropFirst()).clean : value
+        let head = !marked && raw.first?.isNumber == true ? nil : registeredHead(raw, names: names)
+        if let match = head {
             let name = normalized(raw[match])
-            let tail = String(raw[match.upperBound...]).clean
-            let task = tail.first.map { ":,：，".contains($0) } == true ? String(tail.dropFirst()).clean : tail
-            return (name, task, true)
+            let rest = raw[match.upperBound...]
+            let tail = String(rest).clean
+            let separated = tail.first.map { ":,：，".contains($0) } == true
+            if marked || separated {
+                if !separated && multiple(String(rest), afterName: true) { return ("", "", true) }
+                return (name, separated ? String(tail.dropFirst()).clean : tail, true)
+            }
         }
+        if marked { return ("", "", true) }
         // A spoken address needs a clear request. "GPT дай совет" must not
         // charge another selected participant. "Codex CLI fails" is prose.
-        if let match = leading(value) {
+        if let match = head ?? leading(value) {
             let first = normalized(value[match])
             let tail = value[match.upperBound...]
             var task = String(tail).clean
             let known = names.contains(first) || protected(first)
-            if known && multiple(value) { return ("", "", true) }
+            if known && multiple(String(tail), afterName: true) { return ("", "", true) }
             let line = tail.prefix(while: { $0.isWhitespace }).contains(where: { $0.isNewline })
             let call = task.first.map { "!?！？".contains($0) } == true
             if call {
@@ -292,7 +317,8 @@ struct ChatRoute {
         }
         // A product name can be the subject of ordinary prose. Preserve it,
         // but never send it to a different participant without confirmation.
-        if body == text.clean, let head = ChatAddress.leading(body) {
+        if body == text.clean, body.first?.isNumber != true,
+           let head = ChatAddress.registeredHead(body, names: knownNames) ?? ChatAddress.leading(body) {
             let first = ChatAddress.normalized(body[head])
             if knownNames.contains(first) || ChatAddress.protected(first) {
                 let matches = roster.indices.filter { roster[$0].contains(first) }
@@ -339,9 +365,12 @@ struct ChatRoute {
                 warning = "Для обращения по номеру используйте @2 или «Агент 2»."
                 return
             }
-            let matches = external.indices.filter { names(external[$0]).contains(where: refers) }
-            guard matches.count == 1, let i = matches.first, !order.contains(i), permitted,
-                  let alias = names(external[i]).filter(refers).max(by: { $0.count < $1.count }) else {
+            guard let alias = knownNames.filter(refers).max(by: { $0.count < $1.count }) else {
+                warning = invalid
+                return
+            }
+            let matches = external.indices.filter { names(external[$0]).contains(alias) }
+            guard matches.count == 1, let i = matches.first, !order.contains(i), permitted else {
                 warning = invalid
                 return
             }

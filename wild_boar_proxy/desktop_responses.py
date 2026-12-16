@@ -42,20 +42,27 @@ _INTERNAL = re.compile(
     r"|^# AGENTS\.md instructions for |^# Files mentioned by the user:", re.I | re.M)
 # Include decomposed accents and the compatibility forms of '-' and '_'
 # before folding, so a pasted fullwidth name cannot bypass the picker check.
-_WORD = r"[\w\u0300-\u036f\ufe33\ufe34\ufe4d-\ufe4f\ufe63\uff0d\uff3f-]+"
-_BOUNDARY = r"(?=[,.:;—–!?+&…/|，：！？]|\s|$)"
+_LETTER = r"[\w\u0300-\u036f\ufe33\ufe34\ufe4d-\ufe4f\ufe63\uff0d\uff3f-]"
+_WORD = _LETTER + "+"
+# End a whole word at punctuation and emoji too. Otherwise a final smiley
+# can hide the last word of a name and make a shorter alias win.
+_BOUNDARY = r"(?!" + _LETTER + ")"
 _ADDRESS = re.compile(r"^([@＠]?[^\S\r\n]*)((?:agent|агент)[^\S\r\n]+\d+|" + _WORD +
                       r"(?:\." + _WORD + r")*)" + _BOUNDARY, re.I)
 _NEXT_WORD = re.compile(r"[^\S\r\n]+" + _WORD + _BOUNDARY)
+_HORIZONTAL = re.compile(r"^[^\S\r\n]+")
 _NAME_SEPARATORS = (":", ",", "：", "，", "—", "–", "\n", "\r", "- ", "-\t")
 _SEPARATORS = _NAME_SEPARATORS + ("!", "?", "！", "？", ".", ";", "…")
 _JOIN = re.compile(r"^(?:(?:и|или|либо|а\s+также|and|or|as\s+well\s+as)(?=\s|@)|[&+/|])\s*", re.I)
+_HELLO = r"[👋\U0001f600-\U0001f64f]"
+_PAUSE = r"(?:[\s:,.!?;—–…，：！？)）🏻-🏿\ufe0f]|" + _HELLO + ")"
+_PAUSES = re.compile(r"^(?:" + _PAUSE + r"|-(?=\s|$))+")
 _GREETING = re.compile(
-    r"^(?:👋[🏻-🏿\ufe0f]*[\s!,.:;…—–，：！]*|"
-    r"(?:привет(?:ствую|ик)?|здравствуй(?:те)?|добрый\s+(?:день|вечер)|доброе\s+утро|доброй\s+ночи"
+    r"^(?:" + _HELLO + r"|(?:всем\s+привет|привет(?:ствую|ик)?|здравствуй(?:те)?|добрый\s+(?:день|вечер)"
+    r"|доброе\s+утро|доброй\s+ночи"
     r"|доброго\s+(?:дня|утра|вечера|времени\s+суток)|пожалуйста|бро|братан|слушай(?:те)?|эй"
     r"|(?:hi|hello|hey)(?:\s+there)?|good\s+(?:morning|afternoon|evening|night)|please)"
-    r"[\s!,.:;…—–，：！👋🏻-🏿\ufe0f]+)", re.I
+    r"(?=" + _PAUSE + r"))", re.I
 )
 _LOCAL = {"/team", "/status", "/model", "/roles", "/help"}
 _ONCE = {"критиком": "reviewer", "ревьюером": "reviewer", "тестировщиком": "tester",
@@ -67,10 +74,7 @@ _USAGE = "Запрос не отправлен. Укажите роль, одн�
 
 def _after_address(rest):
     # A separate dash can introduce a task. Keep negative numbers intact.
-    tail = rest.lstrip(" \t\r\n:,.!?;—–…，：！？")
-    if tail == "-" or tail.startswith(("- ", "-\t", "-\n")):
-        tail = tail[1:].lstrip()
-    return tail
+    return _PAUSES.sub("", rest, count=1)
 
 
 def _control(text):
@@ -110,6 +114,32 @@ _OPENERS = frozenset({
     "продолжи", "продолжай", "продолжите", "continue", "resume",
     "hi", "hello", "hey", "thanks", "please", "yes", "no", "ok", "okay",
 })
+_PROSE = _OPENERS | {
+    "покажи", "сделай", "передай", "напиши", "дай", "как", "когда", "сколько", "почему",
+    "зачем", "что", "где", "кто", "давай", "разбери", "переведи", "вычисли", "найди",
+    "на", "вопрос", "ответ", "у", "мне", "я", "мы", "если", "ты", "можно", "спроси",
+    "what", "why", "how", "can", "show", "write", "check", "explain", "tell", "i", "if",
+}
+
+
+def _unknown_compound(label: str, rest: str) -> bool:
+    """Check only the opening name-sized phrase, never scan a task for people."""
+    if not label or not label[0].isalpha() or label in _PROSE:
+        return False
+    size = len(label)
+    while size < 30 and (word := re.match(_WORD, rest)):
+        size += 1 + len(_fold(word[0]))
+        if size > 30:
+            break
+        rest = rest[word.end():]
+        space = _HORIZONTAL.match(rest)
+        if space:
+            rest = rest[space.end():]
+        if rest.startswith(_NAME_SEPARATORS):
+            return True
+        if not space:
+            break
+    return False
 
 
 def models(team: DesktopTeam) -> dict[str, dict]:
@@ -259,7 +289,7 @@ class DirectTurns:
             if _fold(text[start:end]) in self.names:
                 best = end
         # Slice the original text. Unicode folding can change the name length.
-        return _Address(bool(first[1]), _fold(text[start:best]), text[best:].lstrip(" \t"))
+        return _Address(bool(first[1]), _fold(text[start:best]), _HORIZONTAL.sub("", text[best:]))
 
     def _after_greetings(self, text):
         """Look only at an opening salutation, never search inside the task."""
@@ -267,7 +297,7 @@ class DirectTurns:
             candidate = self._address(text)
             if candidate and candidate.label in self.names:
                 break
-            text = text[greeting.end():]
+            text = _after_address(text[greeting.end():])
         return text
 
     def _recipient_list(self, rest, *, first_known):
@@ -295,7 +325,8 @@ class DirectTurns:
         if member or label in _NATIVE:
             return bool(join) or not after or after.startswith(_SEPARATORS) or (first_known and comma and member)
         # A second name can also be absent, for example "DIP, Kimi, …".
-        return (first_known or bool(join)) and label not in _OPENERS and after.startswith(_NAME_SEPARATORS)
+        return (first_known or bool(join)) and label not in _OPENERS and (
+            after.startswith(_NAME_SEPARATORS) or _unknown_compound(label, after))
 
     def _check_address(self, alias, raw):
         """Validate the destination without rewriting the user's own message."""
@@ -332,6 +363,8 @@ class DirectTurns:
         if self._recipient_list(rest, first_known=addressed is not None):
             raise CompanionError("WBP_DIRECT_AMBIGUOUS", "В «Только API» выберите одного адресата. Запрос не отправлен.")
         if addressed is None:
+            if _unknown_compound(label, rest):
+                raise CompanionError("WBP_DIRECT_UNKNOWN", "Имя не найдено. Начните с @имени из выбранной команды.")
             return
         task = _after_address(rest)
         if not task:

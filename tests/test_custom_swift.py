@@ -86,6 +86,21 @@ import Foundation
         precondition(!route("agent_1: ok", roster: [native, external[2], external[1]]).warning.isEmpty)
         precondition(!route("Deep: task", roster: [native, external[0], ["alias":"Second","provider":"deepseek"]]).warning.isEmpty)
         precondition(!route("GPT: task", roster: [["alias":"GPT", "provider":"kimi"]]).warning.isEmpty)
+        var compound = actors
+        compound[1]["alias"] = "Синий Кит"
+        compound[1]["aliases"] = ["Синий Кит", "Straße", "Кит Севера", "José"]
+        compound[2]["aliases"] = ["Синий"]
+        for alias in ["@Синий Кит:", "＠СИНИЙ  Кит，", "@Синий\u{00a0}Кит", "@STRASSE:", "@Кит Севера,",
+                      "@Jose\u{301}:", "Синий кит,", "Синий  Кит:", "Кит Севера —"] {
+            let r = route(alias + " проверь  ЭТО", tab: 2, roster: compound)
+            precondition(r.active == 1 && r.warning.isEmpty && r.body == "проверь  ЭТО", alias)
+        }
+        precondition(route("@Синий: собери", tab: 1, roster: compound).active == 2)
+        let informal = route("@Синий Кит проверь план", tab: 0, roster: compound)
+        precondition(informal.active == 1 && informal.body == "проверь план" && informal.warning.isEmpty)
+        precondition(route("Синий Кит проверь данные", tab: 2, roster: compound).active == 1)
+        precondition(!route("@Синий Кит: @Синий, сверьте", roster: compound).warning.isEmpty)
+        precondition(route("Codex, передай @Синий Кит: проверь", roster: compound).namedOrder == ["Синий Кит"])
         var renamed = actors
         renamed[1]["aliases"] = ["DIP", "Agent 2", "2", "Scout", "Скаут"]
         for name in ["DIP", "Deep", "ДИП", "Агент 2", "Agent 2", "SCOUT", "Скаут", "agent_1"] {

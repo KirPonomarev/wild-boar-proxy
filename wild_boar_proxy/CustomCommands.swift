@@ -206,17 +206,17 @@ final class RecipientMenu: Surface {
         rows.removeAll()
         isHidden = true
         cursor = 0
-        guard !dismissed, !chat.app.busyNow, prefix.hasPrefix("@"), !chat.input.hasMarkedText(),
+        guard !dismissed, !chat.app.busyNow, prefix.hasPrefix("@") || prefix.hasPrefix("＠"), !chat.input.hasMarkedText(),
               prefix.count <= 64, !prefix.contains("\n"), !prefix.contains("\r") else { return }
-        let query = prefix.dropFirst().lowercased()
+        let query = ChatAddress.normalized(prefix.dropFirst())
         let actors = chat.actors
         for (index, names) in ChatAddress.labels(actors, chat.selectedModel).enumerated() {
-            let exact = names.first { $0.lowercased() == query }
-            guard let match = exact ?? names.first(where: { $0.lowercased().hasPrefix(query) }) else { continue }
+            let exact = names.first { ChatName.key($0) == query }
+            guard let match = exact ?? names.first(where: { ChatName.key($0).hasPrefix(query) }) else { continue }
             let actor = actors[index]
             let role = chat.options.first { $0.s("id") == chat.choices[actor.s("alias")] }?.s("title") ?? ""
-            let title = chat.actorTitle(actor, omitAlias: actor.s("alias").lowercased() == match.lowercased())
-            let label = ["@\(match)", title.lowercased() == match.lowercased() ? "" : title, role]
+            let title = chat.actorTitle(actor, omitAlias: ChatName.key(actor.s("alias")) == ChatName.key(match))
+            let label = ["@\(match)", ChatName.key(title) == ChatName.key(match) ? "" : title, role]
                 .filter { !$0.isEmpty }.joined(separator: "   ·   ")
             let button = Click("   " + label, "mention-\(index)", flat: true)
             button.toolTip = names.joined(separator: ", ")
