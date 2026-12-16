@@ -12,6 +12,7 @@ import re
 from threading import Event, Lock
 import time
 
+from .custom_agent_bindings import _canonical_alias_key
 from .custom_client import API_ROLES, NativeClient, _options
 from .custom_local import check_text, public_text
 from .custom_profiles import Profiles
@@ -36,7 +37,7 @@ _NO_REPLY = "Итог неизвестен. Повтор может привес
 
 
 def _fold(value: str) -> str:
-    return " ".join(value.strip().removeprefix("@").casefold().split())
+    return _canonical_alias_key(value).removeprefix("@").strip()
 
 
 def _names(actor: dict) -> set[str]:
@@ -161,8 +162,13 @@ class DesktopTeam:
         }]
         if self.targets:
             schema = _schema({
-                "recipient": {"type": "string", "enum": sorted(set(self.targets) |
-                              {a["alias"] for a in self.actors[1:] if _fold(a["alias"]) in self.targets})},
+                "recipient": {
+                    "type": "string",
+                    "description": ("Передай полное имя одного внешнего участника из team без @. "
+                                    "Сохрани все слова имени. Если адресат неясен, уточни его до вызова."),
+                    "enum": sorted(set(self.targets) |
+                                   {a["alias"] for a in self.actors[1:] if _fold(a["alias"]) in self.targets}),
+                },
                 "task": {"type": "string", "minLength": 1, "maxLength": 8000},
             })
             schema["properties"]["role"] = {

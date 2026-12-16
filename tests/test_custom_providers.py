@@ -177,7 +177,7 @@ class ProviderTests(TestCase):
         for alias, index in (("DIP", 1), ("SCOUT", 1), ("Скаут", 1), ("Ким", 2), ("Agent 3", 2)):
             self.assertEqual(providers.registry.resolve_binding_reference(doc, alias=alias)["slot_id"], f"agent_{index}")
         for names in (["DIP"], ["sCout", "scout"], ["Scout", "Ким"], ["Qwen"], ["Agent_1"],
-                      ["ГПТ"], ["Сodex"], ["hi there"], ["DIP:"], ["@User"], ["a", "b", "c", "d"]):
+                      ["ГПТ"], ["Сodex"], ["hi\nthere"], ["DIP:"], ["@@User"], ["a", "b", "c", "d"]):
             with self.subTest(names=names), self.assertRaises(CompanionError) as failure:
                 self.providers.save([slot(nicknames=names), team[1]], 1)
             self.assertEqual(failure.exception.code, "WBP_CUSTOM_ALIAS")
@@ -186,12 +186,65 @@ class ProviderTests(TestCase):
         self.assertNotIn("Scout", json.dumps(self.providers.registry()))
         self.network.assert_not_called()
 
+    def test_chat_names_normalize_on_save_and_reject_equivalent_spelling_atomically(self):
+        self.allow("deepseek")
+        original = [slot(alias=" ＠ Е\u0308ж   Дозор ", nicknames=["@User", "hi   there", "Ｚ"], automaticName=True)]
+        before = json.dumps(original)
+        self.providers.save(original, 0)
+        self.assertEqual(json.dumps(original), before)
+        doc, _, stored = self.providers.snapshot()
+        self.assertEqual(stored, [slot(alias="Ёж Дозор", nicknames=["User", "hi there", "Z"], automaticName=True)])
+        self.assertEqual(providers.registry.resolve_binding_reference(doc, alias="е\u0308Ж  ДОЗОР")["slot_id"], "agent_1")
+        old = self.providers.path.read_bytes()
+        for alias in ("Е\u0308Ж  дозор", "Ｕｓｅｒ", "z", "Ｌｕｎａ", "Сoва", "Агент ２", "A\tB",
+                      "Ａｇｅｎｔ_１", "𝐂𝐨𝐝𝐞𝐱", "＊", "Дип\u200b", "X\u2028Y", "a" * 31):
+            with self.subTest(alias=alias), self.assertRaises(CompanionError) as failed:
+                self.providers.save([*original, slot(alias=alias)], 1)
+            self.assertEqual(failed.exception.code, "WBP_CUSTOM_ALIAS")
+            self.assertEqual(self.providers.path.read_bytes(), old)
+        self.network.assert_not_called()
+
+    def test_legacy_width_variants_keep_one_spelling_without_rewriting_old_files(self):
+        self.allow("deepseek")
+        doc, records = providers._configuration([slot(alias="Owl", nicknames=["Luz"])], 5, "old")
+        def wide(data):
+            return json.loads(json.dumps(data).replace("Owl", "Ｏｗｌ").replace("Luz", "Ｌｕｚ"))
+        inherited = wide(doc)
+        self.providers.initial_registry = lambda: inherited
+        routes.write_routes_file(self.providers.paths.routes_file, {"schema_version": 1, "routes": records})
+        normalized, _, slots = self.providers.snapshot()
+        self.assertEqual(inherited, wide(doc))
+        self.assertEqual(control.chat_actors(normalized)[1]["alias"], "Owl")
+        self.assertEqual(slots, [slot(alias="Owl", nicknames=["Luz"])])
+        self.providers.save(slots, 5)
+        self.providers.path.write_text(json.dumps(wide(json.loads(self.providers.path.read_text()))))
+        before = self.providers.path.read_bytes()
+        self.assertEqual(self.providers.snapshot()[2], slots)
+        self.assertEqual(self.providers.path.read_bytes(), before)
+        self.network.assert_not_called()
+
     def test_reserved_addresses_cannot_be_reassigned_to_a_different_provider(self):
-        for alias in ("GPT", "гпт", "Primary", "Agent_1", "agent_2", "agent_3", "Deep", "дипсику", "глм", "gpt-x"):
+        for alias in ("GPT", "гпт", "Primary", "Agent_1", "agent_2", "agent_3", "Deep", "дипсику", "глм", "gpt-x",
+                      "ＤＩＰ", "ＧＰＴ", "Ｃｏｄｅｘ", "@Агент 2"):
             with self.subTest(alias=alias), self.assertRaises(CompanionError) as failure:
                 self.providers.save([slot("kimi", alias)], 0)
             self.assertEqual(failure.exception.code, "WBP_CUSTOM_ALIAS")
             self.assertFalse(self.providers.path.exists())
+
+    def test_existing_numbered_short_names_still_load_but_are_reserved_in_new_edits(self):
+        self.allow("deepseek")
+        for alias in ("Agent7", "Agent-2", "Агент_2", "Агент1"):
+            with self.subTest(alias=alias):
+                data = {"slots": [slot(alias="Scout")], "nicknames": [[alias]], "revision": 4, "timestamp": "old"}
+                providers.write_record(self.providers.path, data)
+                previous = self.providers.path.read_bytes()
+                _, _, loaded = self.providers.snapshot()
+                self.assertEqual(loaded, [slot(alias="Scout", nicknames=[alias])])
+                with self.assertRaises(CompanionError) as failed:
+                    self.providers.save(loaded, 4)
+                self.assertEqual(failed.exception.code, "WBP_CUSTOM_ALIAS")
+                self.assertEqual(previous, self.providers.path.read_bytes())
+        self.network.assert_not_called()
 
     def test_editing_a_default_team_retains_its_independent_actor_names(self):
         self.allow("deepseek")

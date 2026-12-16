@@ -169,6 +169,114 @@ class SettingsTransferTests(unittest.TestCase):
             self.assertEqual(slots[1]["provider"], "deepseek")
             self.refresh()
 
+    def test_equivalent_name_reuses_local_spelling_role_and_private_options(self):
+        local = slot("Сова", nicknames=["Owl"], automaticName=True, thinking="max")
+        self.providers.save([local], 1)
+        self.refresh()
+        before = self.providers.path.read_bytes()
+        raw = example(slot("сОВА", nicknames=["OWL"]), role="tester")
+        result = self.ask("apply", confirm=self.review(raw))
+        self.assertEqual(result["importedRoles"], {"Codex": "orchestrator", "Сова": "tester"})
+        self.assertEqual(self.providers.path.read_bytes(), before)
+
+    def test_two_imports_cannot_reuse_one_local_assignment_after_suffixing(self):
+        self.providers.save([slot("Сова", "kimi")], 1)
+        self.refresh()
+        data = json.loads(example(slot("Сова"), slot("СОВА-2")))
+        data["participants"][1]["role"] = "tester"
+        raw = json.dumps(data)
+        for _ in range(2):
+            reply = self.ask("apply", confirm=self.review(raw))
+            self.assertEqual(reply["importedRoles"],
+                             {"Codex": "orchestrator", "Сова-2": "free", "СОВА-2-2": "tester"})
+            self.assertEqual([s["alias"] for s in self.providers.snapshot()[2]], ["Сова", "Сова-2", "СОВА-2-2"])
+            self.refresh()
+
+    def test_normalize_full_team_selection_and_repeat_without_a_second_replacement(self):
+        local = [slot("Север", nicknames=["José"], automaticName=True, thinking="max"),
+                 slot("Лира", "kimi"), slot("Маяк", "glm")]
+        self.providers.save(local, 1)
+        self.refresh()
+        before = self.providers.path.read_bytes()
+        data = json.loads(example(slot("Гость", "kimi")))
+        data["participants"][0].update(alias="@Е\u0308ж   Дозор", nicknames=["@Jose\u0301", "Верный  друг"])
+        raw = json.dumps(data)
+        choice = self.ask("preview", contents=raw, interactive=True)
+        self.assertEqual(choice["status"], "ok", choice)
+        self.assertIn("Ёж Дозор", choice["importChoices"][0])
+        review = self.ask("select", confirm=choice["confirm"], keep=[0, 2], take=[0])
+        self.assertEqual(review["status"], "ok", review)
+        for name in ("Лира", "Ёж Дозор", "José-2", "Верный друг"):
+            self.assertIn(name, review["summary"])
+        self.assertEqual(self.providers.path.read_bytes(), before)
+        applied = self.ask("apply", confirm=review["confirm"])
+        self.assertEqual(applied["importedRoles"], {"Codex": "orchestrator", "Ёж Дозор": "free"})
+        self.assertEqual(self.ask("apply", confirm=review["confirm"])["status"], "blocked")
+        expected = [local[0], local[2], slot("Ёж Дозор", "kimi", nicknames=["José-2", "Верный друг"])]
+        self.assertEqual(self.providers.snapshot()[2], expected)
+        committed = self.providers.path.read_bytes()
+        data["participants"][0].update(alias="ёЖ Дозор", nicknames=["Ｊｏｓé", "верный друг"])
+        for contents in (raw, json.dumps(data)):
+            self.refresh()
+            preview = self.ask("preview", contents=contents, interactive=True)
+            self.assertIn("summary", preview)
+            self.assertNotIn("localChoices", preview)
+            repeated = self.ask("apply", confirm=preview["confirm"])
+            self.assertEqual(repeated["importedRoles"], applied["importedRoles"])
+            self.assertEqual(self.providers.path.read_bytes(), committed)
+
+    def test_long_compound_address_keeps_a_stable_suffix_at_a_space_boundary(self):
+        name = "Т" * 27 + " Юг"  # Cutting at 28 would leave a trailing space.
+        self.providers.save([slot(name, "kimi")], 1)
+        self.refresh()
+        raw = example(slot(name))
+        expected = "Т" * 27 + "-2"
+        for _ in range(2):
+            applied = self.ask("apply", confirm=self.review(raw))
+            self.assertEqual(applied["importedRoles"], {"Codex": "orchestrator", expected: "free"})
+            self.assertEqual([s["alias"] for s in self.providers.snapshot()[2]], [name, expected])
+            self.refresh()
+
+    def test_collisions_inside_one_portable_roster_stop_before_preview(self):
+        data = json.loads(example(slot("Ёж"), slot("Лиса", "kimi")))
+        for update in ({"alias": "@Е\u0308ж"}, {"nicknames": ["е\u0308Ж"]},
+                       {"nicknames": ["Nord Team", "@Ｎｏｒｄ  Team"]}, {"alias": "@@Лиса"}):
+            with self.subTest(update=update):
+                duplicate = [data["participants"][0], {**data["participants"][1], **update}]
+                preview = self.ask("preview", contents=json.dumps({**data, "participants": duplicate}))
+                self.assertEqual(preview["status"], "blocked")
+                self.assertNotIn("confirm", preview)
+                self.assertFalse(self.providers.path.exists())
+
+    def test_restore_normalizes_a_copy_only_after_profile_and_integrity_checks(self):
+        self.profile.profile = "fixture"
+        self.profile.account = "a" * 64
+        self.providers.save([slot("Текущий", "kimi")], 1)
+        self.refresh()
+        before = self.providers.path.read_bytes()
+        settings = json.loads(example(slot("Сова"), role={"custom": "Проверь сумму"}))
+        settings["participants"][0].update(alias="Ｏｗｌ", nicknames=["Ｌｕｚ"])
+        doc = {"version": "0.9.27", "created": transfer.utc_now(), "settings": settings,
+               "options": [{"thinking": "max", "automaticName": True}]}
+        parent, scope = transfer._backup_scope(self.client)
+        ident = transfer._backup_id(scope, doc)
+        path = transfer._copy_path(parent, scope, ident)
+        transfer.write_record(path, doc)
+        original = path.read_bytes()
+        self.profile.profile = "other"
+        self.assertEqual(self.ask("backups")["backups"], [])
+        self.assertEqual(self.ask("restore", backup=ident)["status"], "blocked")
+        self.profile.profile = "fixture"
+        preview = self.ask("restore", backup=ident)
+        self.assertEqual(preview["status"], "ok", preview)
+        self.assertIn("Owl", preview["summary"])
+        self.assertEqual(self.providers.path.read_bytes(), before)
+        restored = self.ask("apply", confirm=preview["confirm"])
+        self.assertEqual(restored["importedRoles"]["Owl"], {"custom": "Проверь сумму"})
+        self.assertEqual(self.providers.snapshot()[2],
+                         [slot("Owl", nicknames=["Luz"], thinking="max", automaticName=True)])
+        self.assertEqual(path.read_bytes(), original)
+
     def test_no_permissions_or_automatic_import_when_profile_changes_or_is_busy(self):
         token = self.review(example(slot()))
         self.selection = "B"

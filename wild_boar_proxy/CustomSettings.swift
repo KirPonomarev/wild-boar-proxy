@@ -48,15 +48,56 @@ private extension NSComboBox {
     }
 }
 
+// Match normalize_chat_name without rewriting an active field editor. Keep the
+// public spelling separate from the case-folded address used for comparison.
+enum ChatName {
+    static func spaced(_ raw: String) -> String {
+        guard raw.unicodeScalars.count <= 256 else { return raw }
+        // NFKC maps space separators to spaces. Never fold control characters
+        // or line breaks into an otherwise valid name.
+        return raw.precomposedStringWithCompatibilityMapping.split(separator: " ").joined(separator: " ")
+    }
+
+    static func entered(_ raw: String) -> String {
+        let text = spaced(raw)
+        // A second @ must stay invalid even if the controller normalizes again.
+        guard text.first == "@", !text.dropFirst().contains("@") else { return text }
+        return String(text.dropFirst().drop(while: { $0 == " " }))
+    }
+
+    static func key(_ name: String) -> String {
+        spaced(name).folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    static func validSpelling(_ name: String) -> Bool {
+        name.unicodeScalars.count <= 30 &&
+            name.range(of: #"^\p{L}[\p{L}\p{N}_ -]*\z"#, options: .regularExpression) != nil
+    }
+
+    static func mixedScripts(_ name: String) -> Bool {
+        name.split(whereSeparator: { $0 == "-" || $0 == " " }).contains { word in
+            word.range(of: #"\p{Latin}"#, options: .regularExpression) != nil &&
+                word.range(of: #"[\p{Cyrillic}\p{Greek}]"#, options: .regularExpression) != nil
+        }
+    }
+
+    static func reserved(_ key: String, provider: String, owners: Packet) -> Bool {
+        let owner = owners.s(key)
+        return (!owner.isEmpty && owner != provider) || key.hasPrefix("gpt-")
+            || key.range(of: #"^(?:agent|агент)[ _-]?\d+$"#, options: .regularExpression) != nil
+    }
+}
+
 final class Slot: Surface, NSComboBoxDelegate {
     let position: Int
     var changed: (() -> Void)?
     var nameEdited: (() -> Void)?
     var providers = [Packet]()
+    var nameOwners = Packet()
     let heading: NSTextField
     let alias = entry("", "Имя в чате")
-    let shortNames = entry("", "Например, Шерлоку, Sherlock")
-    let shortLabel = label("Другие имена через запятую · до 3", 12)
+    let shortNames = entry("", "Например, Кит, @Blue, Синий-Кит")
+    let shortLabel = label("До 3 сокращений через запятую", 12)
     let provider = popup("", "Провайдер")
     let transport = popup("", "Подключение")
     let region = popup("", "Регион API")
@@ -97,8 +138,9 @@ final class Slot: Surface, NSComboBoxDelegate {
                                            "model", "thinking", "enabled", "hint"][i])
         }
         enabled.isHidden = position == 0
-        alias.toolTip = "Основное имя и до трёх сокращений. Например, DIP, Scout, Скаут"
+        alias.toolTip = "Имя и до трёх сокращений через запятую. До 30 символов каждое. Например, Синий Кит, Кит, @Blue."
         alias.setAccessibilityLabel("Имя и сокращения через запятую")
+        alias.setAccessibilityHelp(alias.toolTip)
         alias.delegate = self
         shortNames.delegate = self
         for control in [enabled, transport, region] as [NSControl] {
@@ -125,17 +167,23 @@ final class Slot: Surface, NSComboBoxDelegate {
         add(shortNames, shortLabel)
         enabled.isHidden = false
         shortNames.identify("slot\(position)-nicknames")
-        shortNames.setAccessibilityLabel("Другие имена участника через запятую")
-        aliasLabel.stringValue = "Имя в чате"
+        shortNames.setAccessibilityLabel("Сокращения имени в чате")
+        shortNames.toolTip = "До трёх сокращений через запятую, каждое до 30 символов. Перед каждым можно поставить @."
+        shortNames.setAccessibilityHelp(shortNames.toolTip)
+        aliasLabel.stringValue = "Имя в чате · до 30 символов"
         alias.setAccessibilityLabel("Имя в чате")
-        alias.toolTip = "Введите своё имя или очистите поле для автоматического выбора."
+        alias.toolTip = "Начните с буквы, до 30 символов. Можно использовать пробелы, цифры, дефис и _. Знак @ в начале необязателен. Для автоимени очистите поле."
+        alias.setAccessibilityHelp(alias.toolTip)
     }
 
     private var suggestedName: String {
         let providerID = selected.s("id")
         if providerID == "compatible" {
-            let name = selected.s("name")
-            return name.range(of: #"^[\p{L}][\p{L}\d_-]{0,29}$"#, options:.regularExpression) == nil ? "Agent" : name
+            let name = ChatName.entered(selected.s("name"))
+            guard ChatName.validSpelling(name), !ChatName.mixedScripts(name),
+                  !ChatName.reserved(ChatName.key(name), provider: providerID, owners: nameOwners)
+            else { return "Agent" }
+            return name
         }
         let standard = providers.first { $0.s("id") == providerID && $0.s("name").isEmpty }
         var base = ["deepseek": "DIP", "kimi": "KIM", "qwen": "QW", "gemini": "GEM"][providerID]
@@ -152,9 +200,8 @@ final class Slot: Surface, NSComboBoxDelegate {
         return base
     }
 
-    var draftName: String {
-        separateNames && alias.stringValue.clean.isEmpty ? suggestedName : alias.stringValue.clean
-    }
+    var automaticName: Bool { separateNames && ChatName.spaced(alias.stringValue).isEmpty }
+    var draftName: String { automaticName ? suggestedName : ChatName.entered(alias.stringValue) }
 
     private func previewName() {
         guard separateNames else { return }
@@ -313,10 +360,10 @@ final class Slot: Surface, NSComboBoxDelegate {
         let effort = ["off", "high", "max"][max(0, thinking.indexOfSelectedItem)]
         let names: [String]
         if separateNames {
-            let extra = shortNames.stringValue.clean
-            names = [draftName] + (extra.isEmpty ? [] : extra.components(separatedBy: ",").map { $0.clean })
+            let extra = shortNames.stringValue
+            names = [draftName] + (ChatName.spaced(extra).isEmpty ? [] : extra.components(separatedBy: ",").map(ChatName.entered))
         } else {
-            names = alias.stringValue.components(separatedBy: ",").map { $0.clean }
+            names = alias.stringValue.components(separatedBy: ",").map(ChatName.entered)
         }
         var result: Packet = ["provider": selected.s("id"), "alias": names.first ?? "",
                 "transport": isCLI ? "cli" : "api", "model": isCLI ? "" : model.stringValue.clean,
@@ -325,7 +372,7 @@ final class Slot: Surface, NSComboBoxDelegate {
         if isGateway && !workspace.stringValue.clean.isEmpty { result["gatewayOnly"] = workspace.stringValue.clean }
         if !endpoint.name.isEmpty { result["service"] = ["name":endpoint.name, "base":endpoint.base] }
         if names.count > 1 { result["nicknames"] = Array(names.dropFirst()) }
-        if separateNames && alias.stringValue.clean.isEmpty { result["automaticName"] = true }
+        if automaticName { result["automaticName"] = true }
         return result
     }
 }
@@ -567,6 +614,7 @@ final class Settings: Surface, NSTextFieldDelegate {
     func populate(_ keep: Bool) {
         let list = data.rows("slots")
         for (i, slot) in slots.enumerated() {
+            slot.nameOwners = data.p("nameOwners")
             slot.configure(providers, list.indices.contains(i) ? list[i] : [:], keep: keep)
         }
         let prev = provider.titleOfSelectedItem

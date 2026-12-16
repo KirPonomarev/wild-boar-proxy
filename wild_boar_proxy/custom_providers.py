@@ -20,7 +20,10 @@ from urllib.parse import urlsplit
 
 from . import actor_registry as registry
 from .api_transport_adapter import ApiTransportAdapter
-from .custom_agent_bindings import default_agent_bindings, _has_mixed_confusable_alias_scripts
+from .custom_agent_bindings import (
+    _has_forbidden_text_codepoint, _has_mixed_confusable_alias_scripts,
+    _normalize_visible_text, default_agent_bindings,
+)
 from .custom_local import check_text, directory, read_record, write_record
 from .deepseek_route_profile import build_deepseek_route_definition
 from .desktop_metrics import DesktopMetrics, NativeObservation
@@ -254,6 +257,30 @@ def _route(slot: dict, index: int) -> dict:
     return record
 
 
+def normalize_chat_name(value: str) -> str:
+    """Canonical public spelling for the editor and transfers, never a provider id."""
+    invalid = CompanionError("WBP_CUSTOM_ALIAS", "Имя до 30 символов. Начните с буквы. Можно добавить пробел, цифры, дефис или _.")
+    if (not isinstance(value, str) or len(value) > 256 or _has_forbidden_text_codepoint(value)
+            or "\u2028" in value or "\u2029" in value):
+        raise invalid
+    name = _normalize_visible_text(value).removeprefix("@").strip()
+    if (not 1 <= len(name) <= 30 or not name[0].isalpha()
+            or not re.fullmatch(r"[\w-]+(?: [\w-]+)*", name)
+            or _has_mixed_confusable_alias_scripts(name)):
+        raise invalid
+    return check_text(name, 30)
+
+
+def _normalize_slot_names(slots: list) -> None:
+    """Only modify freshly read or copied slots. Never rewrite storage on read."""
+    if not isinstance(slots, list) or not all(isinstance(s, dict) for s in slots):
+        raise ValueError("Invalid desktop roster")
+    for slot in slots:
+        slot["alias"] = normalize_chat_name(slot.get("alias"))
+        if isinstance(slot.get("nicknames"), list):
+            slot["nicknames"] = [normalize_chat_name(name) for name in slot["nicknames"]]
+
+
 def _configuration(slots: list, revision: int, timestamp: str, *, editing: bool = False,
                    named: bool = False) -> tuple[dict, list[dict]]:
     if (not isinstance(slots, list) or len(slots) > MAX_EXTERNAL_ACTORS or type(revision) is not int
@@ -281,15 +308,15 @@ def _configuration(slots: list, revision: int, timestamp: str, *, editing: bool 
             raise CompanionError("WBP_CUSTOM_ALIAS", "Можно добавить до трёх коротких имён для участника.")
         for position, name in enumerate([alias, *extra]):
             folded = name.casefold()
-            if (not re.fullmatch(r"[^\W\d_][\w-]{0,29}", name) or _has_mixed_confusable_alias_scripts(name)
+            if (normalize_chat_name(name) != name
                     or folded in names or _RESERVED.get(folded, key) != key
                     or (folded in PROVIDERS and key != folded and (editing or folded != "vercel"))):
-                raise CompanionError("WBP_CUSTOM_ALIAS", "Укажите разные имена без пробелов. DIP закреплено за DeepSeek.")
+                raise CompanionError("WBP_CUSTOM_ALIAS", "Укажите разные имена. DIP закреплено за DeepSeek.")
             # Keep older rosters readable. New names cannot shadow a profile address or slot.
+            numbered = r"(?:agent|агент)[ _-]?\d+" if editing else r"agent_\d+"
             if (editing or position) and (folded in {"primary", "gpt", "гпт"} or folded.startswith("gpt-")
-                    or re.fullmatch(r"agent_\d+", folded) or _SHORTHAND.get(folded, key) != key):
+                    or re.fullmatch(numbered, folded) or _SHORTHAND.get(folded, key) != key):
                 raise CompanionError("WBP_CUSTOM_ALIAS", "Имя занято адресом участника. Выберите другое имя.")
-            check_text(name, 30)
             names.add(folded)
         if slot["transport"] == "cli":
             if key not in CLI or any(slot[field] for field in ("region", "workspace", "model", "thinking")):
@@ -415,6 +442,7 @@ class DesktopProviders(ApiTransportAdapter):
                 for slot, extra in zip(data["slots"], groups, strict=True):
                     if extra:
                         slot["nicknames"] = extra
+            _normalize_slot_names(data["slots"])
             doc, records = _configuration(data["slots"], data["revision"], data["timestamp"], named=self.keys is not None)
             # Presentation metadata shares the atomic roster write but never
             # participates in routing. Treat legacy names as user choices.
@@ -439,14 +467,25 @@ class DesktopProviders(ApiTransportAdapter):
         return self._defaults()
 
     def _defaults(self) -> tuple[dict, list[dict], list[dict]]:
-        doc, records, slots = self.initial_registry(), [], []
+        doc, records, slots = deepcopy(self.initial_registry()), [], []
         bindings = [b for b in doc.get("slot_bindings", [])
                     if b.get("slot_id") != registry.PRIMARY_SLOT_ID and b.get("enabled")]
         if len(bindings) > MAX_EXTERNAL_ACTORS:
             raise ValueError("Invalid desktop roster")
         # All slots in this snapshot must refer to the same route-file read.
         available = super()._load_routes() if bindings else {}
+        changed = False
         for number, binding in enumerate(bindings, 2):
+            # Keep the public connection, picker, and legacy projection in sync.
+            # The source document, IDs, revisions and route bindings stay intact.
+            old = binding["aliases"]
+            names = [_normalize_visible_text(name) for name in old]
+            if old != names:
+                changed = True
+                binding["aliases"] = names
+                for actor in doc["actors"]:
+                    if actor["actor_id"] == binding["actor_id"] and actor["display_name"] == old[0]:
+                        actor["display_name"] = names[0]
             record = _initial_route(available[binding["route_id"]])
             records.append(record)
             spec = PROVIDERS[record["provider"]]
@@ -461,6 +500,10 @@ class DesktopProviders(ApiTransportAdapter):
                      if name.casefold() not in {f"agent {number}", str(number)}]
             if extra:
                 slots[-1]["nicknames"] = extra
+        if changed:
+            doc["agent_bindings"] = registry.project_legacy_agent_bindings(doc)
+            if not registry.validate_actor_registry_document(doc).get("valid"):
+                raise ValueError("Invalid inherited roster")
         return doc, records, slots
 
     def _reset_choice(self) -> dict:
@@ -585,12 +628,14 @@ class DesktopProviders(ApiTransportAdapter):
             current, previous = 0, []
         if type(revision) is not int or current != revision:
             raise CompanionError("WBP_CUSTOM_REVISION", "Настройки изменились. Обновите список перед сохранением.")
-        data = {"slots": deepcopy(slots), "revision": current + 1, "timestamp": registry.utc_now()}
         # Only the native launcher offers an explicit "disconnect last
         # participant" action. An empty web form must never clear a roster.
         if (not isinstance(slots, list) or (not slots and not self.allow_primary_only)
                 or not all(isinstance(s, dict) for s in slots)):
             raise ValueError("Invalid desktop roster")
+        slots = deepcopy(slots)
+        _normalize_slot_names(slots)
+        data = {"slots": deepcopy(slots), "revision": current + 1, "timestamp": registry.utc_now()}
         flags = [slot.pop("automaticName", False) for slot in data["slots"]]
         if not all(type(v) is bool for v in flags):
             raise ValueError("Invalid name preferences")

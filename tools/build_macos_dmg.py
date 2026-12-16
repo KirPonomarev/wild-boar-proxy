@@ -135,6 +135,10 @@ def verify_app(app, src, status, env):
     require(info["CFBundleShortVersionString"] == info["CFBundleVersion"] == status["version"]
             and info["CFBundleIdentifier"] == "com.kirponomarev.wildboarproxy.workflow",
             "Wrong app or version")
+    # macOS can attribute dictation in the child to its originating launcher.
+    # Check the actual outer bundle as mounted, before accepting the image.
+    usage = info.get("NSMicrophoneUsageDescription")
+    require(isinstance(usage, str) and usage.strip(), "Missing microphone usage description for Custom")
     code = app / "Contents/Resources/app"
     for item in app.rglob("*"):
         mode = item.lstat().st_mode

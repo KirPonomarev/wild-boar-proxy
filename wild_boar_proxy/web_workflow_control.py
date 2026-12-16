@@ -24,6 +24,7 @@ from . import execution_core_design_gate as ecg
 from . import sequential_workflow_runner as wf
 from . import workflow_api_dispatch as wad
 from .api_transport_adapter import ApiTransportAdapter
+from .custom_agent_bindings import _canonical_alias_key
 from .runtime import build_command_payload
 from .web_ingress import origin_header_is_allowed
 from .web_rate_limit import WebPostRateLimiter
@@ -578,9 +579,9 @@ def chat_actors(document: Mapping[str, Any]) -> list[dict[str, Any]]:
         if any(not isinstance(alias, str) or len(alias) > MAX_ALIAS_CHARS for alias in binding["aliases"]):
             return []
         aliases = [alias.strip() for alias in binding["aliases"]]
-        if not aliases or any(alias.casefold() in seen for alias in aliases):
+        if not aliases or any(_canonical_alias_key(alias) in seen for alias in aliases):
             return []
-        seen.update(alias.casefold() for alias in aliases)
+        seen.update(_canonical_alias_key(alias) for alias in aliases)
         roster.append({
             "primary": primary, "slot": binding["slot_id"], "alias": aliases[0], "aliases": aliases,
             "provider": actor["provider_id"], "role": assignments.get(binding["slot_id"], {}).get("role_label"),

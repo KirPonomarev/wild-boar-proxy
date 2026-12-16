@@ -28,6 +28,7 @@ from .custom_agent_bindings import (
     API_ROUTE_LANE,
     PRIMARY_CHATGPT_LANE,
     FORBIDDEN_STALE_ROUTE_IDS,
+    _canonical_alias_key,
     agent_bindings_state_path,
     contains_private_identity,
     utc_now,
@@ -467,7 +468,7 @@ def validate_actor_registry_document(document: object) -> dict[str, Any]:
             if not aliases:
                 reasons.append(f"binding_{index}_aliases_missing")
             for alias in aliases:
-                key = str(alias).strip().casefold()
+                key = _canonical_alias_key(alias)
                 if not key:
                     reasons.append(f"binding_{index}_alias_empty")
                     continue
@@ -906,14 +907,13 @@ def resolve_binding_reference(
     if slot_id:
         selected = next((b for b in bindings if str(b.get("slot_id") or "") == slot_id), None)
     if selected is None and alias:
-        key = str(alias).strip().casefold()
-        selected = next(
-            (
-                b for b in bindings
-                if key in {str(a).strip().casefold() for a in (b.get("aliases") or [])}
-            ),
-            None,
-        )
+        key = _canonical_alias_key(alias)
+        matches = [b for b in bindings if key and any(
+            _canonical_alias_key(a) == key for a in (b.get("aliases") or [])
+        )]
+        if len(matches) != 1:
+            return {}
+        selected = matches[0]
     if selected is None:
         return {}
     assignments = [

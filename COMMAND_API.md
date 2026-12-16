@@ -2748,6 +2748,13 @@ roster, key revision and available roles before committing a restore.
 
 The Responses picker selects a single participant. A leading address is
 a check against that selection. Never use it to switch model or provider.
+As of 0.9.30 the desktop editor accepts a leading @, a multiword public
+name and up to three explicit aliases per participant. Match by NFKC,
+collapsed spaces and Unicode case folding. Preserve accents and distinct
+letters. In direct mode match the longest complete configured name at the
+start or after a greeting. A comma or colon terminates an address. The
+model picker remains authoritative. Never normalize the task payload.
+
 Check the current roster before consuming the turn ID, recovering history
 or calling the external adapter. Unknown names introduced with @, a colon,
 a comma, a dash or a line break stop locally. Ordinary greetings, sentence

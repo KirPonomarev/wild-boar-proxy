@@ -786,13 +786,60 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         finish(["project":Packet()])
         check(app.page === chat && chat.project.isEmpty)
     }
+    func participantNames(_ v: Settings) {
+        let panel = v.panel!, slot = v.slots[0]
+        let composed = "Ёж Севера"
+        let typed = " @Е\u{0308}ж   Севера  "
+        let extra = "@И\u{0306},  @Cafe\u{0301}, @Task-Manager1"
+        slot.alias.stringValue = typed
+        slot.shortNames.stringValue = extra
+        slot.nameEdited?()
+        check(v.apply.isEnabled && panel.subtitle.stringValue.contains("DIP → Ёж Севера"))
+        check(slot.payload().s("alias").utf8.elementsEqual(composed.utf8))
+        check(slot.payload().strings("nicknames").joined(separator: ",").utf8.elementsEqual("Й,Café,Task-Manager1".utf8))
+        check(slot.alias.accessibilityHelp()?.contains("30") == true)
+        check(slot.shortNames.accessibilityHelp()?.contains("запятую") == true)
+        let custom = Slot(0)
+        custom.useNameFields()
+        custom.nameOwners = ["codex":"primary", "dip":"deepseek"]
+        for service in ["Agent 2", "Агент 2", "Codex", "DIP", "Сodex", "Синий Кит"] {
+            custom.configure([["id":"compatible", "name":service, "label":service,
+                               "regions":["Global"], "models":["test"]]], [:], keep:false)
+            custom.alias.stringValue = ""
+            check(custom.draftName == (service == "Синий Кит" ? service : "Agent"))
+        }
+        let legacy = Slot(0)
+        legacy.configure(slot.providers, [:], keep:false)
+        legacy.alias.stringValue = typed + "," + extra
+        check(legacy.payload().s("alias") == composed && legacy.payload().strings("nicknames") == slot.payload().strings("nicknames"))
+        let limit = String(repeating: "Я", count: 30)
+        for (alias, other) in [(limit, ""), ("@Я", "Й, И"), ("Ёж", "Еж"), ("Лис-AI", "Кот AI")] {
+            slot.alias.stringValue = alias
+            slot.shortNames.stringValue = other
+            slot.nameEdited?()
+            check(v.apply.isEnabled, alias)
+        }
+        for (alias, other) in [(limit + "Я", ""), ("@", ""), ("@@Я", ""), ("@ @Я", ""), ("Я", "@@Кот"),
+                               ("Белый\tКит", ""), ("Я\n", ""), ("Я", "К\u{2028}ит"), ("Я", "К\u{200B}ит"),
+                               ("Я", "@"), ("Я", "A,,B"), ("Я", "A, B, C, D"), ("Я", "A,"),
+                               ("Straße", "STRASSE"), ("Ёж", "@Е\u{0308}ж"), ("Й", "И\u{0306}"),
+                               ("Bob", "Ｂｏｂ"), ("Кот AI", "кот   ai"), ("Волк", "Воlk")] {
+            slot.alias.stringValue = alias
+            slot.shortNames.stringValue = other
+            slot.nameEdited?()
+            check(!v.apply.isEnabled, alias + " / " + other)
+            v.saveSlots()
+            check(ControlFixture.packets.isEmpty)
+        }
+    }
+
     func panelControls() {
         var config = initial.p("settings")
         config["settingsOnly"] = true
         config["pane"] = "profiles"
         config["slots"] = Array(config.rows("slots").prefix(1))
-        config["addresses"] = [["alias":"DIP","names":["дип","deep"]]]
-        config["nameOwners"] = ["дипу":"deepseek","кодекс":"primary","dip":"deepseek"]
+        config["addresses"] = [["alias":"DIP","names":["дип","deep","ёж севера","й","strasse","café","лис-ai"]]]
+        config["nameOwners"] = ["дипу":"deepseek","кодекс":"primary","codex":"primary","dip":"deepseek"]
         config["nameForms"] = ["скаут":["скауту","скаута"]]
         config["graph"] = 15
         app.setup = config
@@ -826,8 +873,13 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
             click(v.links[0])
             check(panel.add.frame.height == 38 && panel.lookup.frame.height == 32)
             check(panel.match.stringValue.contains("DIP"))
+            for name in ["@Е\u{0308}ж   Севера:", "И\u{0306}", "Straße", "Ｃａｆｅ\u{0301}", "@Лис-AI"] {
+                panel.lookup.stringValue = name
+                panel.checkName()
+                check(panel.match.stringValue.contains("DIP"), name)
+            }
             for name in ["@Нет", "Дип, Кими", "@Дип:", "Дип,", "Дип —", "Deep –", " @DEEP : ",
-                         "Дип: ответь", "«Дип»", "Дип::", "@@Дип"] {
+                         "Дип: ответь", "«Дип»", "Дип::", "@@Дип", "@ @Дип", "Еж Севера", "И", "Cafe"] {
                 panel.lookup.stringValue = name
                 panel.checkName()
                 let expected = ["@Дип:", "Дип,", "Дип —", "Deep –", " @DEEP : "].contains(name)
@@ -845,6 +897,7 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
             reachable(slot.shortNames,line:#line)
             check(slot.alias.stringValue == "DIP" && slot.shortNames.stringValue == "Scout, Скаут")
             check(!slot.payload().b("automaticName"))
+            participantNames(v)
             slot.alias.stringValue = "Шерлок"
             slot.shortNames.stringValue = "Sherlock, Шерлоку, Шерлока"
             slot.nameEdited?()
@@ -872,7 +925,8 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
             check(panel.editing == 1 && v.slots[1].active)
             let added = v.slots[1]
             check(added.payload().b("automaticName") && added.payload().s("alias") == "KIM")
-            for invalid in ["DIP","дипу","Кодекс","gpt-5","Agent_3","Скауту","Cкаут"] {
+            for invalid in ["DIP","дипу","Кодекс","gpt-5","Agent_3","Скауту","Cкаут",
+                            "＠ＤＩＰ","@Ｃｏｄｅｘ","Agent 2","Агент  4","Агент-3","Agent7","@Скауту","  ＳＣＯＵＴ"] {
                 added.alias.stringValue = invalid
                 added.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: added.alias))
                 check(!v.apply.isEnabled && ControlFixture.packets.isEmpty, invalid)
@@ -1202,22 +1256,29 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         app.window.setContentSize(NSSize(width:976,height:560))
         click(v.links[0])
         click(panel.actions[1])
-        v.slots[0].alias.stringValue = "Шерлок"
-        v.slots[0].shortNames.stringValue = "Sherlock, Шерлоку"
+        v.slots[0].alias.stringValue = "  @Шерлок\u{00A0}   Холмс  "
+        v.slots[0].shortNames.stringValue = "＠Ｓｈｅｒｌｏｃｋ, @Шерлоку, Шерлок"
+        v.slots[0].nameEdited?()
+        check(panel.subtitle.stringValue.contains("Шерлок Холмс, проверь расчёт"))
         click(v.apply)
         let saved = expect("saveSlots").rows("slots")
-        check(saved.count == 1 && saved[0].s("alias") == "Шерлок" && !saved[0].b("automaticName"))
+        check(saved.count == 1 && saved[0].s("alias") == "Шерлок Холмс" && !saved[0].b("automaticName"))
+        check(saved[0].strings("nicknames") == ["Sherlock", "Шерлоку", "Шерлок"])
         var edited = config
         edited["slots"] = saved
-        edited["addresses"] = [["alias":"Шерлок","names":["шерлок","шерлоку","sherlock"]]]
+        edited["addresses"] = [["alias":"Шерлок Холмс","names":["шерлок холмс","шерлок","шерлоку","sherlock"]]]
         finish(edited)
-        check(panel.names[1].stringValue == "Шерлок" && panel.editing == nil)
-        for name in ["@ШЕРЛОКУ", " Шерлоку, ", "Sherlock:", "@Шерлок —"] {
+        check(panel.names[1].stringValue == "Шерлок Холмс" && panel.editing == nil)
+        check(panel.subtitle.toolTip == panel.subtitle.stringValue)
+        for name in ["@ШЕРЛОКУ", " Шерлоку, ", "Sherlock:", "@Шерлок —", "@Шерлок   ХОЛМС:"] {
             panel.lookup.stringValue = name
             panel.checkName()
-            check(panel.match.stringValue.contains("Шерлок") && ControlFixture.packets.isEmpty)
+            check(panel.match.stringValue.contains("Шерлок Холмс") && ControlFixture.packets.isEmpty)
+            check(panel.match.stringValue.contains(saved[0].s("model")))
         }
         click(panel.actions[1])
+        check(v.slots[0].alias.stringValue == "Шерлок Холмс")
+        check(v.slots[0].shortNames.stringValue == "Sherlock, Шерлоку, Шерлок")
         click(v.slots[0].enabled)
         check(v.apply.title.contains("Отключить") && !v.slots[0].alias.isEnabled)
         let confirmations = ControlFixture.confirmations.count
@@ -1228,6 +1289,7 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         solo["addresses"] = [["alias":"Codex","names":["codex"]]]
         finish(solo)
         check(panel.names[1].isHidden && !panel.add.isHidden)
+        check(panel.match.stringValue.contains("не найдено"))
         click(panel.add)
         check(panel.editing == 0 && v.slots[0].active && v.slots[0].alias.isEnabled)
         click(panel.cancel)

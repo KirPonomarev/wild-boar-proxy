@@ -14,7 +14,7 @@ import uuid
 from .actor_registry import utc_now
 from .custom_client import API_ROLES, _options
 from .custom_local import check_text, read_record, write_record
-from .custom_providers import _configuration
+from .custom_providers import _configuration, normalize_chat_name
 from .desktop_team import roster_names
 from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
 from .web_workflow_control import chat_actors
@@ -47,6 +47,22 @@ def _readable(slot):
 def _portable(slot):
     return {**{k: slot[k] for k in _FIELDS}, "nicknames": slot.get("nicknames", []),
             **({"service": slot["service"]} if "service" in slot else {})}
+
+
+def _name_key(name):
+    return normalize_chat_name(name).casefold()
+
+
+def _identity(slot):
+    return {**_portable(slot), "alias": _name_key(slot["alias"]),
+            "nicknames": [_name_key(n) for n in slot.get("nicknames", [])]}
+
+
+def _numbered(name, number):
+    if number == 1:
+        return name
+    suffix = f"-{number}"
+    return name[:30 - len(suffix)].rstrip() + suffix
 
 
 def _reference(service):
@@ -111,7 +127,8 @@ def _validate(slots: list) -> list:
     actors = chat_actors(doc)
     _check(len(actors) == len(slots) + 1 and actors[0]["primary"])
     _, ambiguous = roster_names(actors)
-    _check(not any(name.casefold() in ambiguous for s in slots for name in [s["alias"], *s.get("nicknames", [])]))
+    names = [_name_key(n) for row in slots for n in [row["alias"], *row.get("nicknames", [])]]
+    _check(len(names) == len(set(names)) and not ambiguous.intersection(names))
     return actors
 
 
@@ -123,7 +140,12 @@ def decode(raw: str, *, bindings=(), unavailable=None) -> dict:
            and type(data["graph"]) is int and 0 <= data["graph"] < 32)
     people = data["participants"]
     _check(isinstance(people, list) and len(people) <= MAX_EXTERNAL_ACTORS)
-    _check(all(type(p) is dict for p in people))
+    # Only normalise the decoded view. Local rollback IDs cover the original
+    # document, including its spelling and any older Unicode representation.
+    for person in people:
+        _check(type(person) is dict and type(person.get("nicknames")) is list)
+        person["alias"] = normalize_chat_name(person["alias"])
+        person["nicknames"] = [normalize_chat_name(n) for n in person["nicknames"]]
     _check((data["schema"] == 2) == any("connection" in p for p in people))
     people = data["participants"] = _local_destinations(people, bindings, unavailable)
     team = _validate([_slot(p) for p in people])
@@ -157,28 +179,30 @@ def _merge(existing, people):
     for person in people:
         candidate = _slot(person)
         for number in range(1, 100):
-            tail = "" if number == 1 else f"-{number}"
-            alias = person["alias"][:30 - len(tail)] + tail
-            match = next((s for s in slots if s["alias"].casefold() == alias.casefold()), None)
-            candidate["alias"] = alias
-            occupied = {n.casefold() for s in slots if s is not match
+            alias = _numbered(person["alias"], number)
+            key = _name_key(alias)
+            match = next((s for s in slots if _name_key(s["alias"]) == key), None)
+            occupied = {_name_key(n) for s in slots if s is not match
                         for n in [s["alias"], *s.get("nicknames", [])]}
+            if key in occupied:
+                continue
+            candidate["alias"] = alias
             candidate["nicknames"] = []
-            occupied.add(alias.casefold())
+            occupied.add(key)
             for name in person["nicknames"]:
                 value = name
                 suffix = 1
-                while value.casefold() in occupied:
+                while _name_key(value) in occupied:
                     suffix += 1
-                    end = f"-{suffix}"
-                    value = name[:30 - len(end)] + end
-                occupied.add(value.casefold())
+                    value = _numbered(name, suffix)
+                occupied.add(_name_key(value))
                 candidate["nicknames"].append(value)
-            if (match and alias not in applied and _readable(match)
-                    and _portable(match) == _portable(candidate)):
-                changes.append(({**person, "nicknames": candidate["nicknames"]}, alias, False))
-                break
-            if match or any(alias.casefold() == n.casefold() for s in slots for n in s.get("nicknames", [])):
+            if match:
+                # Match names canonically but require the same public destination.
+                # Preserve the local spelling and never assign two roles to one slot.
+                if key not in applied and _readable(match) and _identity(match) == _identity(candidate):
+                    changes.append(({**person, "nicknames": match.get("nicknames", [])}, match["alias"], False))
+                    break
                 continue
             if len(slots) == MAX_EXTERNAL_ACTORS:
                 raise CompanionError("WBP_TRANSFER_FULL", "Недостаточно мест. Существующая команда сохранена.")
@@ -194,7 +218,7 @@ def _merge(existing, people):
             break
         else:
             raise CompanionError("WBP_TRANSFER_NAME", "Не удалось подобрать свободное имя.")
-        applied.add(alias)
+        applied.add(key)
     return slots, changes
 
 

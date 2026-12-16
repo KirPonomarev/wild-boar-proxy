@@ -129,6 +129,8 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         lookup.delegate = self
         lookup.stringValue = "@Дип"
         lookup.setAccessibilityLabel("Проверить адресата в сохранённой команде")
+        lookup.toolTip = "Введите одно имя или сокращение. Например, @Синий Кит. Проверка не отправляет сообщение."
+        lookup.setAccessibilityHelp(lookup.toolTip)
         for field in columns { team.add(field) }
         for line in lines {
             line.fill(Graphite.line)
@@ -246,18 +248,21 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
     func checkName() {
         // The preview takes a single addressee. Accept the same trailing
         // delimiter as a chat address, without guessing at a list or body.
-        var q = lookup.stringValue.clean
+        var q = ChatName.spaced(lookup.stringValue)
         if let end = q.last, ":,–—".contains(end) {
-            q = String(q.dropLast()).clean
+            q.removeLast()
         }
-        let key = (q.first == "@" ? String(q.dropFirst()) : q).lowercased()
-            .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        let found = host.data.rows("addresses").filter { $0.strings("names").contains(key) }
+        let key = ChatName.key(ChatName.entered(q))
+        let found = host.data.rows("addresses").filter { row in
+            row.strings("names").contains { ChatName.key($0) == key }
+        }
         var result = key.isEmpty ? "Введите имя" : found.isEmpty ? "Имя не найдено" : "Несколько участников"
         if found.count == 1 {
             let alias = found[0].s("alias")
-            let model =
-                host.data.rows("slots").first(where: { $0.s("alias") == alias })?.s("model") ?? "Модель профиля"
+            let address = ChatName.key(alias)
+            let model = host.data.rows("slots").first {
+                ChatName.key($0.s("alias")) == address
+            }?.s("model") ?? "Модель профиля"
             result = alias + "   →   " + (model.isEmpty ? "CLI" : model)
         }
         match.stringValue = "→     " + result
@@ -289,25 +294,22 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
             let extra = row.strings("nicknames")
             if extra.count > 3 { return "Можно указать до трёх дополнительных имён." }
             for name in [row.s("alias")] + extra {
-                if name.range(of: #"^\p{L}[\p{L}\p{N}_-]{0,29}$"#, options: .regularExpression) == nil {
-                    return "Укажите имя до 30 символов без пробелов. Начните с буквы."
+                if name.isEmpty { return "Укажите имя после @ и проверьте, нет ли лишних запятых." }
+                if name.contains("@") { return "Знак @ можно поставить только один раз в начале имени." }
+                if !ChatName.validSpelling(name) {
+                    return "До 30 символов. Начните с буквы. Допустимы цифры, пробелы, дефис и _."
                 }
-                for part in name.split(separator: "-") {
-                    if part.range(of: #"\p{Latin}"#, options: .regularExpression) != nil,
-                       part.range(of: #"[\p{Cyrillic}\p{Greek}]"#, options: .regularExpression) != nil {
-                        return "В одном слове используйте буквы одного алфавита."
-                    }
+                if ChatName.mixedScripts(name) {
+                    return "В одном слове используйте буквы одного алфавита."
                 }
-                let key = name.lowercased()
-                let owner = owners.s(key)
-                if (!owner.isEmpty && owner != row.s("provider")) || key.hasPrefix("gpt-")
-                    || key.range(of: #"^agent_\d+$"#, options: .regularExpression) != nil {
+                let key = ChatName.key(name)
+                if ChatName.reserved(key, provider: row.s("provider"), owners: owners) {
                     return "Имя уже закреплено за другим участником."
                 }
                 if !declared.insert(key).inserted {
                     return "Имя повторяется. У каждого участника должны быть свои имена."
                 }
-                for form in [key] + forms.strings(key) {
+                for form in [key] + forms.strings(key).map(ChatName.key) {
                     if let other = spokenBy[form], other != entry.position {
                         return "Обращение «\(form)» подходит двум участникам."
                     }
@@ -339,7 +341,7 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         } else if slot.active {
             let previous = saved.indices.contains(i) ? saved[i].s("alias") : ""
             let source = !previous.isEmpty && previous != slot.draftName ? "\(previous) → \(slot.draftName)" :
-                (slot.alias.stringValue.clean.isEmpty ? "Автоимя" : "Имя в чате")
+                (slot.automaticName ? "Автоимя" : "Имя в чате")
             subtitle.stringValue = "\(source)   ·   «\(slot.draftName), проверь расчёт»"
         } else if i + 1 < saved.count {
             subtitle.stringValue = "После отключения изменятся номера следующих участников."
@@ -347,6 +349,7 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
             subtitle.stringValue = "После сохранения участник перестанет получать задания."
         }
         subtitle.textColor = problem == nil ? Graphite.small : Graphite.alert
+        subtitle.toolTip = subtitle.stringValue
         host.apply.isEnabled = problem == nil && !host.app.busyNow && host.loaded && !host.inspectOnly
         return problem == nil
     }
@@ -371,6 +374,7 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         }
         graph.isHidden = index != 3
         if index == 3 { describeGraph() }
+        subtitle.toolTip = subtitle.stringValue
         v.status.toolTip = v.status.stringValue
         profile.title = profileName
         profile.setAccessibilityLabel(profileName)

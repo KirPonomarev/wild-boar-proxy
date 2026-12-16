@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.29**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.30**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.29 · Graphite Compact for macOS.** The Apple Silicon DMG targets
+**0.9.30 · Graphite Compact for macOS.** The Apple Silicon DMG targets
 macOS 14.0 for both WBP interfaces. This is a compilation target.
 The separately installed official Codex client has its own requirements.
 Keep an existing approved
@@ -130,8 +130,10 @@ of `service_tier = "fast"`. WBP never requests this setting on its own. The
 official client and account determine availability. API-only windows set
 the native choice aside and restore the original lines on normal close.
 Unsupported speed settings stop launch without rewriting the profile.
-The profile checks use local fixtures. Fast and dictation still need
-verification in a live window on an eligible account.
+The profile checks use local fixtures. The native launcher declares why
+Custom uses the microphone. When you select **Диктовать**, macOS may ask
+for microphone access under Wild Boar Proxy. You control that decision.
+Verify both transcription and Fast in an eligible profile before relying on them.
 
 The launch readiness, selected profile and roster come from the local controller.
 The 1180 × 620 launcher and settings window support 976 × 560. When the
@@ -280,6 +282,15 @@ uses the suggested name. Existing names stay in place when you change
 the role or the model. The lookup checks saved names locally at no cost.
 Reopen Custom after editing the roster. In a new thread, try
 **Шерлок, проверь расчёт** or **Кодекс, передай Шерлоку задачу**.
+
+Each name can contain up to 30 characters. Start with a letter and use
+letters, digits, spaces, hyphens or underscores. You can paste **@Синий Кит**
+and add **Кит, Киту, Blue Whale**. WBP keeps the entered case and ignores
+extra spaces and case when comparing names. **Ёж** and **Еж** remain distinct.
+Use **@Синий Кит, проверь расчёт** to separate the name from the task,
+especially when another participant has a shorter name such as **Синий**.
+Before reverting to a version older than 0.9.30, switch any multiword
+names to single words or restore the earlier settings in the new version.
 
 With an approved profile and no external participants, the native launcher
 selects **Только Codex**. No API key is required. On a new personal setup

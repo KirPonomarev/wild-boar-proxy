@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import plistlib
 import shutil
 import stat
 import subprocess
@@ -34,6 +35,15 @@ def valid_status():
 
 
 class DiskImageTests(unittest.TestCase):
+    def test_only_native_launcher_declares_microphone_for_custom_dictation(self):
+        from wild_boar_proxy.runtime import render_launchable_package_info_plist
+        native = plistlib.loads(render_launchable_package_info_plist(
+            workflow_release=True, native_launcher=True).encode())
+        self.assertIn("диктов", native.get("NSMicrophoneUsageDescription", ""))
+        for release in (False, True):
+            other = plistlib.loads(render_launchable_package_info_plist(workflow_release=release).encode())
+            self.assertNotIn("NSMicrophoneUsageDescription", other)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

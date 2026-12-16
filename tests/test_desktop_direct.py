@@ -36,6 +36,111 @@ def title_format():
                                   "required": ["title"], "additionalProperties": False}}}
 
 
+class NaturalAddressTests(unittest.TestCase):
+    """Use the actual picker and team without a listener or a provider."""
+    def setUp(self):
+        self.fx = fixture.TeamTests()
+        self.addCleanup(self.fx.doCleanups)
+        self.fx.setUp()
+        self.fx.providers.save([slot(alias="Шерлок", nicknames=["Sherlock"]),
+                                slot(alias="Сова", nicknames=["Owl"])], 1)
+        self.team = self.fx.make("api_only", {"Шерлок": "free", "Сова": "free"})
+        self.turns = responses.DirectTurns(self.team)
+        self.first, self.second = self.turns.entries
+        self.thread = str(uuid.uuid4())
+
+    def send(self, text, model=None):
+        model = model or self.second
+        meta = {"turn_id": str(uuid.uuid4()), "model": model, "request_kind": "turn",
+                "agent_name": "/root", "thread_id": self.thread}
+        return self.turns.send({"model": model, "stream": True, "input": [message(text)]}, meta, self.thread)
+
+    def test_selected_greeting_and_prose_keep_the_original_free_message(self):
+        for model, text in (
+            (self.second, "Привет, Сова, проверь сумму"),
+            (self.second, "Добрый день! @Owl, проверь таблицу"),
+            (self.first, "Hello Sherlock, check 4+2"),
+            (self.first, "Привет 👋 @SHERLOCK проверь 3 + 5"),
+            (self.second, "Доброе утро, Owl! Проверь вводные."),
+            (self.first, "Шерлок, уточни, пожалуйста, сумму"),
+            (self.second, "Помоги, пожалуйста, проверить расчёт"),
+            (self.second, "Оцени, насколько вероятен такой исход."),
+            (self.second, "Сова, проверь цитату «Шерлок, ответь»"),
+            (self.second, "Сова - вычисли -2 + 5"),
+            (self.second, "Сова, -2 + 5"),
+            (self.second, "Добрый вечер, протокол http/2 работает?"),
+            (self.second, "Покажи пример с @Шерлок внутри текста"),
+            (self.second, "Доброго дня, сколько будет 2 / 3?"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.send(text, model), "323")
+                self.assertEqual(self.team.deliveries[-1]["recipient"], self.turns.entries[model]["name"])
+                self.assertEqual(self.fx.network.call_args.kwargs["payload"]["messages"],
+                                 [{"role": "user", "content": text}])
+
+    def test_leading_list_unknown_and_conflicting_selection_never_dispatch(self):
+        for text in ("Сова, Шерлок проверьте сумму", "Сова/Шерлок, проверьте", "Owl|Sherlock, compare",
+                     "Шерлок/Сова, проверь", "Сова — Шерлок, сверьте", "Сова; Шерлок, сверьте",
+                     "Сова: Шерлок, проверь", "Сова Шерлок, проверьте", "Сова, привет, @Шерлок проверь",
+                     "Привет, пожалуйста, @Шерлок посчитай", "Good morning, @Sherlock check",
+                     "Сова и Ghost проверьте", "Сова + Кими проверь", "Сова, а также Шерлок, проверьте",
+                     "Сова, пожалуйста, @Ghost проверь", "Доброго дня, @Шерлок, проверь",
+                     "Привет, @Сова и Шерлок, сверьте", "Привет, @Ghost объясни",
+                     "Hi there, @Ghost compare", "Кими - проверь сумму", "Привет, Дип, объясни",
+                     "Сова - @Шерлок проверь", "Owl - /team", "Сова -", "Кими/Лео, проверьте",
+                     "Добрый вечер! Кими или Лео, сверьте ответ",
+                     "Hello Owl, /team", "Привет! @Сова", "Привет, @Сова, пожалуйста, /review @Шерлок проверь"):
+            with self.subTest(text=text), self.assertRaises(CompanionError):
+                self.send(text)
+        self.fx.network.assert_not_called()
+        self.assertFalse(self.turns.history)
+        self.assertFalse(self.turns.seen)
+
+    def test_greeting_does_not_bypass_the_missing_context_guard(self):
+        for text in ("Привет! Сова, продолжи предыдущий расчёт.", "Hi @Owl, continue.",
+                     "Добрый день! Продолжи расчёт.", "Сова, пожалуйста, продолжи", "Сова - продолжи"):
+            with self.subTest(text=text):
+                with self.assertRaises(CompanionError) as stopped:
+                    self.send(text)
+                self.assertEqual(stopped.exception.code, "WBP_DIRECT_CONTEXT")
+        self.fx.network.assert_not_called()
+
+    def test_help_separates_short_address_from_task_even_when_another_name_includes_its_first_word(self):
+        self.fx.providers.save([slot(alias="Ёж"), slot(alias="Ёж проверь")], 2)
+        turns = responses.DirectTurns(self.fx.make("api_only", {"Ёж": "free", "Ёж проверь": "free"}))
+        for alias in ("Ёж", "Ёж проверь"):
+            for command in ("/help", "/roles"):
+                draft = turns._local_info(alias, command).split("На один шаг — ")[1]
+                self.assertEqual(turns._step(alias, draft), ("проверь расчёт", {"role": "reviewer"}))
+        self.fx.network.assert_not_called()
+
+    def test_longest_address_and_unicode_spelling_agree_with_the_picker_without_rewriting_the_task(self):
+        self.fx.providers.save([slot(alias="Сова Дозор", nicknames=["Ёж", "José", "Синий Кит"]),
+                                slot(alias="Сова", nicknames=["Еж", "Кот-AI", "Дозор_1"])], 2)
+        self.team = self.fx.make("api_only", {"Сова Дозор": "free", "Сова": "free"})
+        self.turns = responses.DirectTurns(self.team)
+        self.first, self.second = self.turns.entries
+        for text in ("Е\u0308ж, проверь", "привет, @СОВА  ДОЗОР проверь", "Jose\u0301, check",
+                     "＠Синий\u00a0Кит：ответь", "@Сова, @Синий Кит, проверьте",
+                     "Синий Кит и Сова, ответьте", "/review @Сова Дозор проверь", "@Синий Кит, продолжай"):
+            with self.subTest(text=text), self.assertRaises(CompanionError):
+                self.send(text, self.second)
+        self.fx.network.assert_not_called()
+        for text in ("Кот－AI, проверь", "＠\u00a0Кот－AI：проверь", "Дозор＿1, ответь"):
+            with self.subTest(text=text), self.assertRaises(CompanionError):
+                self.send(text, self.first)
+            self.assertTrue(self.turns._check_address("Сова", text))
+        self.fx.network.assert_not_called()
+        for text in ("Е\u0308ж, проверь -5", "@ Сова   ДОЗОР, привет", "Привет, ＠Синий Кит：проверь"):
+            self.assertEqual(self.send(text, self.first), "323")
+            self.assertEqual(self.team.deliveries[-1]["recipient"], "Сова Дозор")
+            self.assertEqual(self.fx.network.call_args.kwargs["payload"]["messages"], [{"role": "user", "content": text}])
+        self.assertEqual(self.send("Еж, проверь", self.second), "323")
+        self.assertEqual(self.team.deliveries[-1]["recipient"], "Сова")
+        task = "Проверь Е\u0308 и Ｄ,  не меняя запись"
+        self.assertEqual(self.turns._step("Сова Дозор", "/review @Сова  Дозор " + task), (task, {"role": "reviewer"}))
+
+
 class DirectTests(unittest.TestCase):
     def setUp(self):
         self.fx = fixture.TeamTests()

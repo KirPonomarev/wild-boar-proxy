@@ -9,6 +9,7 @@ the same verified WBP adapter as an explicit MCP ask.
 from __future__ import annotations
 
 from collections import Counter, OrderedDict
+from dataclasses import dataclass
 import fcntl
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -39,18 +40,34 @@ _INTERNAL = re.compile(
     r"<(?:environment_context|permissions[ _]|skills_instructions|app-context|user_instructions|"
     r"subagent_notification|turn_aborted|system-reminder|ide_context|sandbox_mode|context_fragment)"
     r"|^# AGENTS\.md instructions for |^# Files mentioned by the user:", re.I | re.M)
-_ADDRESS = re.compile(r"^(@?)((?:agent|агент)[ \t]+\d+|[\w-]+(?:\.[\w-]+)*)(?=[,.:;—–!?+&…]|\s|$)", re.I)
-_NAME_SEPARATORS = (":", ",", "—", "–", "\n", "\r")
-_SEPARATORS = _NAME_SEPARATORS + ("!", "?", ".", ";", "…")
-_JOIN = re.compile(r"^(?:(?:и|или|and|or)\s+|[&+]\s*)", re.I)
-_GREETING = re.compile(r"^(?:привет|здравствуй(?:те)?|добрый (?:день|вечер)|доброе утро|пожалуйста|hi|hello|hey|please)"
-                       r"[\s!,.:;…—–👋🏻-🏿\ufe0f]+", re.I)
+# Include decomposed accents and the compatibility forms of '-' and '_'
+# before folding, so a pasted fullwidth name cannot bypass the picker check.
+_WORD = r"[\w\u0300-\u036f\ufe33\ufe34\ufe4d-\ufe4f\ufe63\uff0d\uff3f-]+"
+_BOUNDARY = r"(?=[,.:;—–!?+&…/|，：！？]|\s|$)"
+_ADDRESS = re.compile(r"^([@＠]?[^\S\r\n]*)((?:agent|агент)[^\S\r\n]+\d+|" + _WORD +
+                      r"(?:\." + _WORD + r")*)" + _BOUNDARY, re.I)
+_NEXT_WORD = re.compile(r"[^\S\r\n]+" + _WORD + _BOUNDARY)
+_NAME_SEPARATORS = (":", ",", "：", "，", "—", "–", "\n", "\r", "- ", "-\t")
+_SEPARATORS = _NAME_SEPARATORS + ("!", "?", "！", "？", ".", ";", "…")
+_JOIN = re.compile(r"^(?:(?:и|или|либо|а\s+также|and|or|as\s+well\s+as)(?=\s|@)|[&+/|])\s*", re.I)
+_GREETING = re.compile(
+    r"^(?:привет|здравствуй(?:те)?|добрый (?:день|вечер)|доброе утро|доброго дня|пожалуйста"
+    r"|(?:hi|hello|hey)(?: there)?|good (?:morning|afternoon|evening)|please)[\s!,.:;…—–👋🏻-🏿\ufe0f]+", re.I
+)
 _LOCAL = {"/team", "/status", "/model", "/roles", "/help"}
 _ONCE = {"критиком": "reviewer", "ревьюером": "reviewer", "тестировщиком": "tester",
          "планировщиком": "planner", "разработчиком": "developer", "исследователем": "researcher",
          "аналитиком": "reasoner", "сканером": "scanner", "оркестратором": "orchestrator"}
 _SPOKEN = re.compile(r"^на этот раз\s+(выступи|будь)\s+([\w-]+)(?=$|[\s,.:;!?…—–])", re.I)
-_USAGE = "Запрос не отправлен. Укажите роль, одного участника и задачу. Пример — /review @Дип проверь сумму."
+_USAGE = "Запрос не отправлен. Укажите роль, одного участника и задачу. Пример — /review @Дип, проверь сумму."
+
+
+def _after_address(rest):
+    # A separate dash can introduce a task. Keep negative numbers intact.
+    tail = rest.lstrip(" \t\r\n:,.!?;—–…，：！？")
+    if tail == "-" or tail.startswith(("- ", "-\t", "-\n")):
+        tail = tail[1:].lstrip()
+    return tail
 
 
 def _control(text):
@@ -84,6 +101,8 @@ def _custom_step(text):
 _OPENERS = frozenset({
     "привет", "здравствуй", "здравствуйте", "спасибо", "пожалуйста", "скажи",
     "подскажи", "ответь", "проверь", "объясни", "расскажи", "смотри", "слушай",
+    "помоги", "помогите", "уточни", "уточните", "оцени", "сравни", "проверьте",
+    "можешь", "можете", "подскажите", "объясните", "скажите", "посчитай",
     "да", "нет", "хорошо", "ладно", "например", "модель", "вот", "ок",
     "продолжи", "продолжай", "продолжите", "continue", "resume",
     "hi", "hello", "hey", "thanks", "please", "yes", "no", "ok", "okay",
@@ -205,87 +224,116 @@ def _claim_turn(path, thread, turn):
         raise CompanionError("WBP_DIRECT_JOURNAL", "Не удалось проверить журнал повторов WBP. Запрос не отправлен.") from None
 
 
+@dataclass(frozen=True)
+class _Address:
+    marked: bool
+    label: str
+    rest: str
+
+
 class DirectTurns:
     def __init__(self, team):
         self.team = team
         self.entries = models(team)
+        self.names = set(team.targets) | team.ambiguous_names | _NATIVE
+        self.prefixes = {name[:i] for name in self.names for i, char in enumerate(name) if char == " "}
         self.seen = set()
         # Only fingerprints of confirmed exchanges survive between turns.
         self.history = OrderedDict()
 
+    def _address(self, text: str) -> _Address | None:
+        """Return the longest declared address with offsets in the original text."""
+        first = _ADDRESS.match(text)
+        if not first:
+            return None
+        start, end = first.span(2)
+        best = end
+        while _fold(text[start:end]) in self.prefixes:
+            word = _NEXT_WORD.match(text, end)
+            if not word:
+                break
+            end = word.end()
+            if _fold(text[start:end]) in self.names:
+                best = end
+        # Slice the original text. Unicode folding can change the name length.
+        return _Address(bool(first[1]), _fold(text[start:best]), text[best:].lstrip(" \t"))
+
+    def _after_greetings(self, text):
+        """Look only at an opening salutation, never search inside the task."""
+        while greeting := _GREETING.match(text):
+            candidate = self._address(text)
+            if candidate and candidate.label in self.names:
+                break
+            text = text[greeting.end():]
+        return text
+
     def _recipient_list(self, rest, *, first_known):
         """Only inspect the address prefix. Names inside a task are content."""
-        comma = rest.startswith(",")
-        tail = rest.lstrip(" \t\r\n:,.!?;—–…")
+        comma = rest.startswith((",", "，"))
+        tail = _after_address(rest)
+        if first_known:
+            tail = self._after_greetings(tail)
         join = _JOIN.match(tail)
         if join:
             tail = tail[join.end():]
-        if tail.startswith("@"):
+        if tail.startswith(("@", "＠")):
             return bool(first_known or comma or join)
-        if not (comma or join):
+        if not (first_known or comma or join):
             return False
-        other = _ADDRESS.match(tail)
+        other = self._address(tail)
         if not other:
             return False
-        label = _fold(other[2])
-        after = tail[other.end():].lstrip(" \t")
+        label, after = other.label, other.rest
         if label.isdecimal() and not after.startswith(":"):
             return False
-        known = label in self.team.targets or label in self.team.ambiguous_names or label in _NATIVE
-        if known:
-            return bool(join) or not after or after.startswith(_SEPARATORS)
+        if first_known and join:
+            return True
+        member = label in self.team.targets or label in self.team.ambiguous_names
+        if member or label in _NATIVE:
+            return bool(join) or not after or after.startswith(_SEPARATORS) or (first_known and comma and member)
         # A second name can also be absent, for example "DIP, Kimi, …".
-        return first_known and label not in _OPENERS and after.startswith(_NAME_SEPARATORS)
+        return (first_known or bool(join)) and label not in _OPENERS and after.startswith(_NAME_SEPARATORS)
 
     def _check_address(self, alias, raw):
         """Validate the destination without rewriting the user's own message."""
-        text = raw.strip()
-        match = _ADDRESS.match(text)
+        original = raw.strip()
+        text = self._after_greetings(original)
+        if _control(text):
+            raise CompanionError("WBP_DIRECT_COMMAND", _USAGE)
+        if _INTERNAL.search(text):
+            raise ValueError
+        match = self._address(text)
         if not match:
-            if text.startswith("@"):
+            if text.startswith(("@", "＠")):
                 raise CompanionError("WBP_DIRECT_UNKNOWN", "После @ укажите имя участника и задание.")
             return
-        at, name = match.groups()
-        label = _fold(name)
-        rest = text[match.end():].lstrip(" \t")
+        at, label, rest = match.marked, match.label, match.rest
         # A number in an expression is not an agent number. A model can be
         # the subject of a sentence, e.g. "DeepSeek API работает?".
-        if not at and name.isdecimal() and (not rest.startswith((":", ",")) or re.match(r":\d|,\s*\d", rest)):
+        if not at and label.isdecimal() and (not rest.startswith((":", ",")) or re.match(r":\d|,\s*\d", rest)):
             return
         explicit = bool(at or not rest or rest.startswith(_SEPARATORS))
         if label in self.team.ambiguous_names:
             raise CompanionError("WBP_DIRECT_AMBIGUOUS", "Имя подходит нескольким участникам. Укажите точное имя.")
         addressed = self.team.targets.get(label)
         if addressed is None:
-            greeting = _GREETING.match(text)
-            if greeting:
-                # "Привет @Сова" and "Добрый день, Кими, ..." have an
-                # address after the salutation. Do not scan the task body.
-                tail = text[greeting.end():].lstrip()
-                second = _ADDRESS.match(tail)
-                if tail.startswith("@") or (second and not second[2].isdecimal()
-                        and (_fold(second[2]) in self.team.targets
-                             or _fold(second[2]) in self.team.ambiguous_names | _NATIVE
-                             or (_fold(second[2]) not in _OPENERS
-                                 and tail[second.end():].lstrip(" \t").startswith(_NAME_SEPARATORS)))):
-                    raise CompanionError("WBP_DIRECT_AMBIGUOUS", "Начните запрос с @имени одного выбранного участника.")
-                if _control(tail):
-                    raise CompanionError("WBP_DIRECT_COMMAND", _USAGE)
-            if (at or rest.startswith(":") or (label in _NATIVE and explicit)
+            if (at or rest.startswith((":", "：")) or (label in _NATIVE and (explicit or text != original))
                     or (rest.startswith(_NAME_SEPARATORS) and label not in _OPENERS)
                     or re.fullmatch(r"(?:agent|агент)[ _]\d+", label)):
                 raise CompanionError("WBP_DIRECT_UNKNOWN", "Адресат не подтверждён. Выберите модель и начните "
                                      "с @имени участника. Запрос не отправлен.")
         elif addressed["alias"] != alias:
+            if text != original:
+                raise CompanionError("WBP_DIRECT_AMBIGUOUS", "Выберите модель адресата в Codex.")
             raise CompanionError("WBP_DIRECT_DIFFERENT", "Сначала выберите модель адресата в Codex.")
         if self._recipient_list(rest, first_known=addressed is not None):
             raise CompanionError("WBP_DIRECT_AMBIGUOUS", "В «Только API» выберите одного адресата. Запрос не отправлен.")
         if addressed is None:
             return
-        task = rest.lstrip(" \t\r\n:,.!?;—–…")
+        task = _after_address(rest)
         if not task:
             raise CompanionError("WBP_DIRECT_EMPTY", "После имени добавьте задание.")
-        if _control(task):
+        if _control(self._after_greetings(task)):
             raise CompanionError("WBP_DIRECT_COMMAND", _USAGE)
         if _INTERNAL.search(task):
             raise ValueError
@@ -298,7 +346,7 @@ class DirectTurns:
             text = re.sub(r"^\$wbp(?:\s+|$)", "", text, flags=re.I)
             parts = text.split(None, 1)
             commands = {r["command"]: r["value"] for r in desktop_panel.roster([])["roles"]}
-            if len(parts) != 2 or parts[0] not in (*commands, "/custom") or not parts[1].startswith("@"):
+            if len(parts) != 2 or parts[0] not in (*commands, "/custom") or not parts[1].startswith(("@", "＠")):
                 raise CompanionError("WBP_DIRECT_COMMAND", _USAGE)
             task = self._check_address(alias, parts[1])
             if not task:
@@ -331,7 +379,7 @@ class DirectTurns:
             lines.append(" · ".join(row[k] for k in ("name", "provider", "model", "role")))
         if command in ("/roles", "/help"):
             lines += [r["command"] + " · " + r["title"] for r in roster["roles"]]
-            lines += ["/custom · Своя инструкция", f"На один шаг — /review @{alias} проверь расчёт"]
+            lines += ["/custom · Своя инструкция", f"На один шаг — /review @{alias}, проверь расчёт"]
         return "\n".join(lines)
 
     def _context(self, key, inputs, current) -> tuple[str, tuple[str, ...]]:
@@ -367,9 +415,10 @@ class DirectTurns:
         return f"Предыдущие реплики с этим участником:\n{history}\nТекущее задание:\n{current}", ()
 
     def _require_context(self, alias, text):
-        match = _ADDRESS.match(text.strip())
-        if match and self.team.targets.get(_fold(match[2]), {}).get("alias") == alias:
-            text = text.strip()[match.end():].lstrip(" \t\r\n:,.!?;—–…")
+        text = self._after_greetings(text.strip())
+        match = self._address(text)
+        if match and self.team.targets.get(match.label, {}).get("alias") == alias:
+            text = self._after_greetings(_after_address(match.rest))
         if _FOLLOWUP.fullmatch(" ".join(text.split())):
             raise CompanionError("WBP_DIRECT_CONTEXT", "Контекст не подтверждён. Вставьте цитату или полное задание. Запрос не отправлен.")
 

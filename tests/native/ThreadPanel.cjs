@@ -26,7 +26,12 @@ function run(writes,group,theme) {
  if (group===1) roster.participants.pop();
  if (group>=3) {
    roster.participants.push({name:'<script>fake</script>',aliases:['@foo'],role:'Сканер',model:'glm-5.3'});
-   if (group===4) roster.participants.push({name:'Кими',aliases:['Ким'],role:'Глубокий анализ',model:'kimi'});
+   if (group===4) {
+     // Extra words after a short name must not complete a different recipient.
+     roster.participants[1].name='Ёж Дозор';
+     roster.participants[2].name='Ёж Дозор и';
+     roster.participants.push({name:'Ёж Дозор реализацию',aliases:['Ким'],role:'Глубокий анализ',model:'kimi'});
+   }
  }
  w.eval(d.querySelector('script').textContent);
  assert.equal(sent.shift().frame.method,'ui/initialize');
@@ -100,7 +105,7 @@ function run(writes,group,theme) {
       insert();tests++;
       id('delegate').click();
       assert.equal(id('instruction').value,direction);
-      assert.ok(id('draft').textContent.includes('@'+name));
+      assert.ok(id('draft').textContent.includes('@'+name+','));
       assert.ok(id('draft').textContent.includes(JSON.stringify(direction)));
       insert();tests++;
       id('chain').click();
@@ -118,13 +123,13 @@ function run(writes,group,theme) {
       id('delegate').click();
       assert.equal(d.querySelectorAll('.person').length,group-1);
       assert.ok(id('draft').textContent.startsWith('Codex,'));
-      assert.ok(id('draft').textContent.includes(roster.participants[index].name));
+      assert.ok(id('draft').textContent.includes('@'+roster.participants[index].name+','));
       assert.ok(id('draft').textContent.includes('free'));
       insert();tests++;
       id('chain').click();
       for(const entry of ['build','handoff','audit']){
         id('scenario').value=entry;id('scenario').dispatchEvent(new w.Event('change'));
-        assert.ok(id('draft').textContent.includes(roster.participants[index].name));
+        assert.ok(id('draft').textContent.includes('@'+roster.participants[index].name+','));
         assert.equal(/\((developer|reasoner|researcher)\)/.test(id('draft').textContent), index !== 1);
         insert();tests++;
       }

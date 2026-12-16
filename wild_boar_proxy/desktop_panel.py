@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .custom_agent_bindings import _canonical_alias_key
 from .custom_client import API_ROLES
 
 TAB = "ui://wild-boar-proxy/team"
@@ -44,10 +45,10 @@ def links(actors: list, query: str = "") -> list:
     if not isinstance(query, str) or len(query) > 120:
         raise ValueError
     results = []
-    prefix = query.strip().removeprefix("@").casefold()
+    prefix = _canonical_alias_key(query).removeprefix("@").strip()
     for i, row in enumerate(actors):
         labels = (row["name"], row["role"], row.get("model", ""), row.get("provider", ""), *row["aliases"])
-        if any(prefix in label.casefold() for label in labels):
+        if any(prefix in _canonical_alias_key(label) for label in labels):
             results.append({"type": "resource_link", "uri": _PREFIX + str(i + 1),
                             "name": row["name"], "title": f'{row["name"]} · {row["role"]}',
                             "mimeType": "text/plain"})

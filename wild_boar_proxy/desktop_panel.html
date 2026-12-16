@@ -114,6 +114,8 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
     const label = roleTitle(role);
     const instruction = label ? 'Роль на этот шаг — «' + label + '» (' + role + '). ' : '';
     const name = target.name;
+    // End the mention before prose can extend it into another participant's name.
+    const delegate = 'Codex, подготовь задание для @' + name + ', затем проверь ответ. ';
     const custom = mode !== 'chain' && !target.native && roster.customStep === true && role === 'custom';
     const field = el('instruction');
     el('oneStep').hidden = !custom;
@@ -125,17 +127,16 @@ label{display:block;color:var(--sub);font-size:12px;font-weight:550;margin:16px 
       // The workflow sets the task. Keep a free participant's role intact.
       const preset = id => target.role === roleTitle('free') ? '' : ' (' + id + ')';
       const flow = {
-        build: 'Codex, составь план. Поручи @' + name + ' реализацию' + preset('developer') + ', затем сам проверь её и подведи итог. ',
-        audit: 'Codex, найди риски. Поручи @' + name + ' их анализ' + preset('reasoner') + ', затем сам предложи тесты. ',
-        handoff: 'Codex, поручи @' + name + ' исследование' + preset('researcher') + ', проверь факты и дай итог. '
+        build: 'Codex, составь план. Поручи реализацию' + preset('developer') + ' участнику @' + name + ', затем сам проверь её и подведи итог. ',
+        audit: 'Codex, найди риски. Поручи их анализ' + preset('reasoner') + ' участнику @' + name + ', затем сам предложи тесты. ',
+        handoff: 'Codex, поручи исследование' + preset('researcher') + ' участнику @' + name + ', проверь факты и дай итог. '
       };
       draft = flow[el('scenario').value];
     } else if (custom) {
-      const start = mode === 'delegate' ? 'Codex, подготовь задание для @' + name + ' и проверь ответ. Инструкция ' : '@' + name + ' ';
+      const start = mode === 'delegate' ? delegate + 'Инструкция ' : '@' + name + ' ';
       draft = missing ? '' : '$wbp /custom ' + start + JSON.stringify(text) + ' ';
     } else if (mode === 'delegate') {
-      draft = 'Codex, подготовь задание для @' + name + ' и проверь ответ. ' +
-        (label ? 'Роль исполнителя — «' + label + '» (' + role + '). ' : '');
+      draft = delegate + (label ? 'Роль исполнителя — «' + label + '» (' + role + '). ' : '');
     } else {
       draft = '@' + name + ' — ' + instruction;
     }
