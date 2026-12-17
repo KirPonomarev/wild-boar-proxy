@@ -11,7 +11,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from wild_boar_proxy import desktop_profile, workflow_desktop_release as release
+from wild_boar_proxy import desktop_profile, personal_install, workflow_desktop_release as release
+from wild_boar_proxy.workflow_companion import COMPANION_CONFIG
 
 
 class FirstCheckTests(unittest.TestCase):
@@ -54,7 +55,9 @@ class FirstCheckTests(unittest.TestCase):
 
     def test_first_check_without_settings_or_client_is_read_only(self):
         with patch.object(release, "load_workflow_companion", side_effect=AssertionError):
-            self.assertEqual(self.status()["machine_error_code"], "WBP_SETUP_CLIENT_MISSING")
+            missing = self.status()
+            self.assertEqual(missing["machine_error_code"], "WBP_SETUP_CLIENT_MISSING")
+            self.assertIn("Обновить", missing["human_message"])
             self.signature.assert_not_called()
             self.assertFalse(self.config.parent.exists())
             self.assertIsNone(self.status("open"))
@@ -64,6 +67,9 @@ class FirstCheckTests(unittest.TestCase):
             self.assertIn("26.101.1234", result["human_message"])
             self.assertFalse(self.config.parent.exists())
             self.signature.side_effect = ValueError("never-emit")
+            self.assertEqual(self.status()["machine_error_code"], "WBP_SETUP_CLIENT_UNVERIFIED")
+            self.app.rmdir()
+            self.app.symlink_to(self.home / "missing-target")
             self.assertEqual(self.status()["machine_error_code"], "WBP_SETUP_CLIENT_UNVERIFIED")
 
     def test_invalid_or_offline_deployment_is_not_new(self):
@@ -80,7 +86,21 @@ class FirstCheckTests(unittest.TestCase):
         self.assertEqual(self.status()["machine_error_code"], "WBP_SETUP_CONFIG_INVALID")
         self.signature.assert_not_called()
 
-    def test_missing_or_unreadable_companion_never_grants_launch(self):
+    def test_signed_out_profile_can_reinstall_the_client(self):
+        self.config.parent.mkdir(parents=True, mode=0o700)
+        selector = self.config.parent / personal_install.SELECTOR
+        account = {"id": "p-" + "a" * 32, "receipt": "b" * 64, "external": False,
+                   "state": "out", "site": "d" * 64}
+        for active in (account["id"], None):
+            with self.subTest(active=active):
+                record = json.dumps({"v": 3, "profiles": [account], "active": active, "revision": "c" * 64})
+                selector.write_text(record)
+                selector.chmod(0o600)
+                self.assertEqual(self.status()["machine_error_code"], "WBP_SETUP_CLIENT_MISSING")
+                self.assertEqual(selector.read_text(), record)
+        self.signature.assert_not_called()
+
+    def test_existing_deployment_distinguishes_binding_errors_from_missing_client(self):
         self.config.parent.mkdir(parents=True, mode=0o700)
         root = self.home / "data"
         root.mkdir(mode=0o700)
@@ -92,4 +112,11 @@ class FirstCheckTests(unittest.TestCase):
         self.assertEqual(self.status()["machine_error_code"], "WBP_SETUP_BINDING_MISSING")
         with patch.object(release, "load_workflow_companion", side_effect=ValueError("never-emit")):
             self.assertEqual(self.status()["machine_error_code"], "WBP_SETUP_BINDING_INVALID")
+        binding = root / COMPANION_CONFIG
+        binding.write_text(json.dumps({"profile_directory": "personal", "label": "Fixture",
+            "sign_in": {"st_ino": 1, "st_mtime_ns": 2, "st_size": 3}, "account_sha256": "a" * 64}))
+        binding.chmod(0o600)
+        original = (binding.read_bytes(), self.config.read_bytes())
+        self.assertEqual(self.status()["machine_error_code"], "WBP_SETUP_CLIENT_MISSING")
+        self.assertEqual((binding.read_bytes(), self.config.read_bytes()), original)
         self.signature.assert_not_called()

@@ -599,6 +599,7 @@ class InstallTests(unittest.TestCase):
         with (os.fdopen(incoming, "rb") as source, os.fdopen(receive, "rb") as response,
               os.fdopen(outgoing, "wb") as target, patch.dict(os.environ, WBP_BOOT_EVENTS="1"),
               patch.object(release.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(self.home))),
+              patch.object(desktop, "APP", self.home / "ChatGPT.app"),
               patch.object(release, "load_deployment", side_effect=AssertionError),
               patch.object(release, "load_workflow_companion", side_effect=AssertionError),
               patch("wild_boar_proxy.mac_credentials.controller_store", capture),
@@ -606,6 +607,7 @@ class InstallTests(unittest.TestCase):
               patch.object(sys, "platform", "darwin"),
               patch.object(sys, "stdin", SimpleNamespace(buffer=source)),
               patch.object(sys, "stdout", SimpleNamespace(buffer=target))):
+            desktop.APP.mkdir()
             with os.fdopen(send, "wb") as sender:
                 sender.write(b'{"action":"status"}\n')
             os.environ["WBP_DRAFT_WINDOW"] = "635e734a-8bd1-4291-bdd0-c79ff1c72140"

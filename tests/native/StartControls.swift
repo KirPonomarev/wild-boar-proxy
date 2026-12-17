@@ -409,6 +409,20 @@ struct StartChecks {
         func button(_ name: String) -> NSButton? {
             elements().compactMap { $0 as? NSButton }.first { $0.title == name && $0.isEnabled }
         }
+        if !lifecycle {
+            var pages = [URL]()
+            panel.openDownloadPage = { pages.append($0); return true }
+            panel.check()
+            require(sent.removeFirst().s("action") == "status")
+            panel.receive(["status":"blocked", "machine_error_code":"WBP_SETUP_CLIENT_MISSING",
+                           "human_message":"Для этой установки нужен Codex."])
+            panel.monitor.diagnostics.performClick(nil)
+            wait("download action in Diagnostics") { button("Сайт загрузки OpenAI") != nil }
+            require(pages.isEmpty && sent.isEmpty)
+            button("Сайт загрузки OpenAI")!.performClick(nil)
+            wait("public page requested") { pages.count == 1 && window.attachedSheet == nil }
+            require(pages[0].absoluteString == "https://chatgpt.com/download/" && sent.isEmpty)
+        }
         if lifecycle {
             panel.deliver = { request in
                 let action = request.s("action")
@@ -981,6 +995,32 @@ struct StartChecks {
         let unavailable = ["status": "blocked", "machine_error_code": "WBP_LAUNCHER_OFFLINE",
                            "human_message": "Контроллер недоступен."]
         require(!view.start.isEnabled)
+        var pages = [URL]()
+        var browserAvailable = false
+        view.openDownloadPage = { pages.append($0); return browserAvailable }
+        refresh(["status":"blocked", "machine_error_code":"WBP_SETUP_CLIENT_MISSING",
+                 "human_message":"Codex входит в ChatGPT для Mac.", "url":"https://example.invalid/"])
+        require(pages.isEmpty && !view.ready && view.start.title == "Скачать Codex")
+        require(view.start.accessibilityLabel() == "Скачать Codex" && view.start.glyph == "arrow.up.right")
+        click(view.start)
+        require(pages.map(\.absoluteString) == ["https://chatgpt.com/download/"] && packets.isEmpty)
+        require(view.info.isSelectable && view.info.stringValue.contains(pages[0].absoluteString))
+        click(view.toggle)
+        browserAvailable = true
+        click(view.start)
+        require(pages.count == 2 && pages[1] == pages[0] && packets.isEmpty && !view.ready)
+        require(view.info.stringValue.contains("Обновить"))
+        click(view.compactRefresh)
+        require(expect("status").count == 1 && !view.start.isEnabled)
+        view.launch()
+        require(pages.count == 2 && packets.isEmpty)
+        view.receive(["status":"blocked", "machine_error_code":"WBP_SETUP_CLIENT_UNVERIFIED",
+                      "human_message":"Проверьте подпись приложения."])
+        click(view.toggle)
+        require(view.start.title == "Проверить ещё раз" && !view.info.isSelectable)
+        click(view.start)
+        require(expect("status").count == 1 && pages.count == 2)
+        view.receive(unavailable)
         refresh(["status":"blocked","machine_error_code":"WBP_SETUP_PROFILE_REQUIRED",
                  "human_message":"Для этой установки нужен отдельный профиль."])
         require(view.start.isEnabled && view.start.title == "Войти в отдельный профиль")
@@ -988,7 +1028,7 @@ struct StartChecks {
         var setupResult: ((String?) -> Void)?
         view.beginSetup = { setupResult = $0 }
         click(view.start)
-        require(setupResult != nil && packets.isEmpty && !view.start.isEnabled && !view.refresh.isEnabled)
+        require(setupResult != nil && packets.isEmpty && pages.count == 2 && !view.start.isEnabled && !view.refresh.isEnabled)
         setupResult?(nil)
         require(expect("status").count == 1 && packets.isEmpty)
         view.receive(unavailable)

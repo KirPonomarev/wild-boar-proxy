@@ -274,6 +274,8 @@ final class BoarPanel: Surface {
     var adjustSize: () -> Void = {}
     var chooseStorage: (@escaping (Bool?) -> Void) -> Void = { $0(false) }
     var beginSetup: (@escaping (String?) -> Void) -> Void = { $0("Повторите проверку установки.") }
+    private static let codexDownloadURL = URL(string: "https://chatgpt.com/download/")!
+    var openDownloadPage: (URL) -> Bool = { NSWorkspace.shared.open($0) }
     var addProfile: (String, @escaping (String?) -> Void) -> Void = { _, done in done("Повторите проверку установки.") }
     var manageProfile: (String, String, @escaping (String?) -> Void) -> Void = {
         _, _, done in done("Не удалось открыть управление профилем.")
@@ -297,6 +299,7 @@ final class BoarPanel: Surface {
     private(set) var opened = false
     private var valid = false
     private var setupCode = ""
+    private var clientMissing: Bool { setupCode == "WBP_SETUP_CLIENT_MISSING" }
     private var note = ""
     private var noteError = false
     private(set) var focusRevision = 0
@@ -530,10 +533,17 @@ final class BoarPanel: Surface {
             start.emphasize("Проверить статус")
             start.toolTip = "Повторить проверку отдельного окна (⌘O)"
         }
-        if !setupCode.isEmpty {
-            let signup = setupCode == "WBP_SETUP_PROFILE_REQUIRED"
-            start.emphasize(signup ? "Войти в отдельный профиль" : "Проверить ещё раз")
-            start.toolTip = signup ? "Получить код входа через OpenAI" : "Повторить проверку установки без запуска Codex"
+        start.glyph = clientMissing ? "arrow.up.right" : "play"
+        info.isSelectable = clientMissing
+        if clientMissing {
+            start.emphasize("Скачать Codex")
+            start.toolTip = "Открыть официальную страницу загрузки ChatGPT с Codex для macOS"
+        } else if setupCode == "WBP_SETUP_PROFILE_REQUIRED" {
+            start.emphasize("Войти в отдельный профиль")
+            start.toolTip = "Получить код входа через OpenAI"
+        } else if !setupCode.isEmpty {
+            start.emphasize("Проверить ещё раз")
+            start.toolTip = "Повторить проверку установки без запуска Codex"
         }
         if !accountState.isEmpty {
             start.isEnabled = idle
@@ -995,6 +1005,15 @@ final class BoarPanel: Surface {
         if !compact { refreshMetrics() }
         needsLayout = true
     }
+    private func downloadCodex() {
+        guard clientMissing, waiting.isEmpty, !opened else { return }
+        if openDownloadPage(Self.codexDownloadURL) {
+            show("После установки ChatGPT в папку «Программы» вернитесь сюда и нажмите «Обновить».")
+        } else {
+            show("Не удалось открыть браузер. Скопируйте адрес и откройте его вручную.\n\(Self.codexDownloadURL.absoluteString)", error: true)
+        }
+    }
+
     func details() {
         let sheet = NSAlert()
         if !setupCode.isEmpty {
@@ -1017,14 +1036,12 @@ final class BoarPanel: Surface {
             sheet.informativeText = [ProcessInfo.processInfo.operatingSystemVersionString, note, help]
                 .joined(separator: "\n\n")
             sheet.addButton(withTitle: "Готово")
-            if setupCode == "WBP_SETUP_CLIENT_MISSING" {
+            if clientMissing {
                 sheet.addButton(withTitle: "Сайт загрузки OpenAI")
             }
             if let window {
-                sheet.beginSheetModal(for: window) { answer in
-                    if answer == .alertSecondButtonReturn, let url = URL(string: "https://chatgpt.com/download/") {
-                        NSWorkspace.shared.open(url)
-                    }
+                sheet.beginSheetModal(for: window) { [weak self] answer in
+                    if answer == .alertSecondButtonReturn { self?.downloadCodex() }
                 }
             }
             return
@@ -1051,6 +1068,7 @@ final class BoarPanel: Surface {
 
     func launch() {
         guard start.isEnabled else { return }
+        if clientMissing { downloadCodex(); return }
         switch accountState {
         case "select": chooseProfile(); return
         case "out": accountRequest("profile_renew"); return
@@ -1245,7 +1263,7 @@ final class BoarPanel: Surface {
         }
         guard result.s("status") == "ok" else {
             let code = result.s("machine_error_code")
-            if request == "status", code.hasPrefix("WBP_SETUP_"), !opened {
+            if request == "status", result.s("status") == "blocked", code.hasPrefix("WBP_SETUP_"), !opened {
                 reset()
                 setupCode = code
                 offerFolder = false

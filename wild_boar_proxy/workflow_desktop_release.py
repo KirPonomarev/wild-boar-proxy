@@ -29,14 +29,22 @@ def _pipes(source: BinaryIO, sink: BinaryIO) -> bool:
         return False
 
 
+_MISSING_CLIENT = ("CLIENT_MISSING",
+                   "Codex входит в ChatGPT для Mac. Установите приложение в «Программы», затем нажмите «Обновить».")
+
+
+def _client_missing() -> bool:
+    from .desktop_profile import APP
+    from .personal_install import _absent
+    return _absent(APP)
+
+
 def _new_install() -> tuple[str, str]:
     """Only inspect the installed binary. No user profile or sign-in is opened."""
     from . import desktop_profile
 
-    try:
-        desktop_profile.APP.lstat()
-    except FileNotFoundError:
-        return "CLIENT_MISSING", "Установите ChatGPT с Codex в «Приложения» и обновите статус."
+    if _client_missing():
+        return _MISSING_CLIENT
     try:
         _, version, _ = desktop_profile.signature()
         desktop_profile._parts(version)
@@ -190,7 +198,10 @@ def main(argv: list[str]) -> int:
                 from .personal_lifecycle import Offline, mode
                 from .native_launcher import controller_lease, serve
                 roster = personal_install._selection(config.parent)
-                if mode(config.parent, roster):
+                account_state = mode(config.parent, roster)
+                if account_state:
+                    if account_state in ("out", "select") and _client_missing():
+                        return _setup_failure(events, *_MISSING_CLIENT)
                     if not _pipes(sys.stdin.buffer, sys.stdout.buffer):
                         return 2
                     report("profile")
@@ -232,6 +243,8 @@ def main(argv: list[str]) -> int:
             companion = None
         if native and companion is None:
             return _setup_failure(events, "BINDING_MISSING", "Отдельный профиль WBP ещё не привязан. Запуск остановлен.")
+        if native and _client_missing():
+            return _setup_failure(events, *_MISSING_CLIENT)
         report("controller")
         from .mac_credentials import controller_store
         # Resolve the macOS default once before isolating HOME. Keep it alive
