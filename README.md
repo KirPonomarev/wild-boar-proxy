@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.40**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.41**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.40 · Graphite Compact for macOS.** The Apple Silicon DMG targets
+**0.9.41 · Graphite Compact for macOS.** The Apple Silicon DMG targets
 macOS 14.0 for both WBP interfaces. This is a compilation target.
 The separately installed official Codex client has its own requirements.
 Keep an existing approved
@@ -319,9 +319,10 @@ With an approved profile and no external participants, the native launcher
 selects **Только Codex**. Choosing **Codex + API** or **Только API** opens
 setup. If external access is off, confirm **Разрешить API**, then choose the
 desired mode again. On a new personal setup with external access enabled
-and no active key or ready CLI, this opens **Провайдеры**.
+and no external participants, this opens **Провайдеры**.
 You can also choose **Участники → Подключить API**. Save or enable the
-service key, select its model and add your agent in **Участники**.
+service key, select its model and add your agent in **Участники**. Click
+**К пульту** when finished, then select **Codex + API** or **Только API**.
 If you disable a key shared by several agents, you can still remove
 those agents one at a time. Reconnect any remaining unavailable agents
 before using their API modes. If the team changes while Custom is open,
@@ -534,9 +535,9 @@ secure field or select the service first. Local suggestions use
 public examples from [Vercel Labs](https://github.com/vercel-labs/deepsec/blob/main/docs/vercel-setup.md),
 [OpenRouter](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-key)
 and [Groq](https://console.groq.com/docs/production-readiness/security-onboarding).
-WBP cannot verify a key from its format. Other formats require an explicit
-selection. Confirm the displayed domain, region and any Qwen workspace
-before saving. Participants using that connection share a key. Other
+WBP cannot verify a key from its format. **Сохранить ключ** asks you to
+confirm the displayed service, domain, region and any Qwen workspace.
+Participants using that connection share a key. Other
 regions and Qwen workspaces need their own confirmation and key. Changing
 panes clears the draft. **Сохранить ключ** uses the personal macOS Keychain.
 **Действия** checks local access, disables, enables or removes a binding.

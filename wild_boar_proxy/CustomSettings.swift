@@ -542,7 +542,7 @@ final class Settings: Surface, NSTextFieldDelegate {
             panel = SettingsPanel(self, config)
         }
         if !providers.isEmpty { populate(false) }
-        show(config.s("pane") == "profiles" ? 2 : needsFirstConnection ? 1 : 0)
+        showPane(config.s("pane"))
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -600,6 +600,10 @@ final class Settings: Surface, NSTextFieldDelegate {
         loginName.rect(0, 279, half, 29)
         login.rect(half + 9, 275, 189, 36)
         deviceLogin.rect(1, 328, w, 82)
+    }
+
+    func showPane(_ name: String) {
+        show(name == "profiles" ? 2 : (name == "providers" || needsFirstConnection ? 1 : 0))
     }
 
     func show(_ i: Int) {
@@ -700,7 +704,7 @@ final class Settings: Surface, NSTextFieldDelegate {
         addService.options(choices, value:choices[0])
         discover.isEnabled = ready && !draft && (endpoint.connected(spec) || (selected == "vercel" && endpoint.name.isEmpty))
         saveKey.isEnabled = ready && !inspectOnly && ((!personalKeys && !draft) ||
-            (draft && (known || explicit) && !destination.isEmpty))
+            (draft && !selected.isEmpty && !destination.isEmpty))
         saveKey.emphasize(saved ? "Заменить ключ" : "Сохранить ключ")
         keyActions.isHidden = binding == nil || inspectOnly
         keyActions.isEnabled = ready && !draft && !keyActions.isHidden
@@ -722,10 +726,9 @@ final class Settings: Surface, NSTextFieldDelegate {
                 "Один ключ для участников Vercel. Маршрут и списание зависят от настроек Gateway. Прямые ключи хранятся отдельно." :
                 "Вставьте ключ для подсказки или выберите провайдера вручную. Ключ хранится локально в WBP."
         } else if !known && !explicit {
-            keyStatus.stringValue = "Выберите провайдера"
-            providerIntro.stringValue = secret.stringValue.clean.hasPrefix("sk-") ?
-                "Формат подходит нескольким сервисам. Выберите провайдера и регион. Ключ остаётся на Mac." :
-                "Сервис не определён. Выберите его в списке выше. Ключ остаётся на Mac."
+            keyStatus.stringValue = "Провайдер · \(label)"
+            providerIntro.stringValue = destination.isEmpty ? "Проверьте регион и ID рабочего пространства." :
+                "\(destination)\nНажмите «Сохранить ключ» и подтвердите сервис и адрес."
         } else {
             keyStatus.stringValue = known ? "По формату · \(label)" : "Выбрано вручную · \(label)"
             let note: String
@@ -995,7 +998,7 @@ final class Settings: Surface, NSTextFieldDelegate {
                 view.status.stringValue = "Защищённый канал недоступен. Откройте настройки заново."
             }
         }
-        if personalKeys || saved || mismatch != nil {
+        if personalKeys || saved || hint != spec.s("id") {
             let verb = saved ? "Заменить" : "Сохранить"
             var note = mismatch.map { "Формат похож на \($0.s("label")). Вы выбрали другой сервис.\n" } ?? ""
             if personalKeys {

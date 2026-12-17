@@ -416,7 +416,7 @@ final class BoarPanel: Surface {
         valid && opened && snapshot.b("official") && officialState == "running"
             && modes.contains(snapshot.s("liveMode")) && !snapshot.p("liveRoles").isEmpty
     }
-    private var settingsOpen: Bool {
+    var settingsOpen: Bool {
         opened && snapshot.s("helperMode") == "settings" && officialState.isEmpty
     }
     private var nextMode: Bool { live && selectedMode != snapshot.s("liveMode") }
@@ -449,14 +449,22 @@ final class BoarPanel: Surface {
     private var needsAPISetup: Bool {
         snapshot["externalConsent"] as? Bool == false || (rows.count == 1 && rows[0].actor.b("primary"))
     }
+    private var canConfigureAPI: Bool {
+        valid && waiting.isEmpty && !opened && (!snapshot.b("official") || officialState == "ready")
+    }
+    private var offerAPISetup: Bool {
+        snapshot.b("official") && canConfigureAPI && selectedMode != "chatgpt_only" && !snapshot.b("apiReady")
+    }
     @objc func selectLaunchMode() {
         if needsAPISetup && mode.selectedSegment != 1 {
             mode.selectedSegment = 1
             guard valid, waiting.isEmpty else { return }
-            if opened {
+            if settingsOpen {
+                send(["action": "focus"])
+            } else if opened {
                 show("Закройте окно Codex Custom, затем снова выберите режим с API.")
-            } else if !snapshot.b("official") || officialState == "ready" {
-                settings()
+            } else if canConfigureAPI {
+                settings(providers: true)
             }
             return
         }
@@ -489,7 +497,7 @@ final class BoarPanel: Surface {
         let canEdit = idle && (valid || preview) && (!opened || live || settingsOpen)
         let visible = activeRows
         mode.isEnabled = canEdit
-        let canSetUpAPI = valid && (live || (!opened && (!snapshot.b("official") || officialState == "ready")))
+        let canSetUpAPI = valid && (live || settingsOpen || canConfigureAPI)
         for i in [0, 2] { mode.setEnabled(!needsAPISetup || canSetUpAPI, forSegment: i) }
         for row in rows {
             row.useDirectRole(directAPI)
@@ -508,7 +516,7 @@ final class BoarPanel: Surface {
         storage.isHidden = !offerFolder || valid || opened
         storage.isEnabled = idle && !storage.isHidden
         preferences.isEnabled = canEdit || (idle && valid && !snapshot.b("official"))
-        start.isEnabled = idle && (!setupCode.isEmpty || verifyingUpdate || ((opened || ready) && officialState != "blocked"
+        start.isEnabled = idle && (!setupCode.isEmpty || verifyingUpdate || offerAPISetup || ((opened || ready) && officialState != "blocked"
             && (valid || snapshot.s("helperMode") == "settings")))
         profileButton.isEnabled = preferences.isEnabled || (idle && !accountState.isEmpty)
         profileButton.title = valid || !accountState.isEmpty || (preview && !snapshot.s("profile").isEmpty) ? profile.stringValue :
@@ -528,6 +536,10 @@ final class BoarPanel: Surface {
         start.emphasize(verifyingUpdate ? verificationTitle : (opened ? "Перейти в " : "Открыть ") + destination)
         start.toolTip = verifyingUpdate ? "\(verificationTitle) без открытия окна (⌘O)" :
             (opened ? "Вернуться в своё окно (⌘O)" : "Открыть отдельное окно (⌘O)")
+        if offerAPISetup {
+            start.emphasize("Настроить API")
+            start.toolTip = "Открыть настройки провайдера и модели"
+        }
         if opened && !valid && !preview {
             start.isEnabled = idle
             start.emphasize("Проверить статус")
@@ -604,7 +616,7 @@ final class BoarPanel: Surface {
                     info.stringValue = "Штатный Codex открыт · \(tools)\nПосле обновления откройте его заново через WBP."
                 }
             } else if settingsOpen {
-                info.stringValue = "Закройте настройки перед запуском.\nПри смене команды проверьте роли заново."
+                info.stringValue = "Сохраните ключ и участника. Затем нажмите «К пульту» в настройках."
             } else if opened {
                 info.stringValue = official ? "Закройте дополнительное окно, чтобы изменить команду." :
                     "Показаны роли при запуске. Текущие роли можно изменить в Codex Custom."
@@ -661,7 +673,7 @@ final class BoarPanel: Surface {
         monitor.state.stringValue = !idle ? "●  Проверка…" :
             (warning || officialState == "blocked") ? "●  Не готов" :
             verifyingUpdate ? "●  Обновление" :
-            opened ? "●  Открыто" : ready ? "●  Готов" : "●  Не готов"
+            settingsOpen ? "●  Настройки" : opened ? "●  Открыто" : ready ? "●  Готов" : "●  Не готов"
         monitor.state.textColor = info.textColor == Graphite.alert ? Graphite.alert : Graphite.text
         monitor.stamp.stringValue = valid ? String(checkedAt.prefix(5)) : ""
         mode.needsDisplay = true
@@ -949,7 +961,7 @@ final class BoarPanel: Surface {
         }
     }
 
-    func settings(profile: Bool = false) {
+    func settings(profile: Bool = false, providers: Bool = false) {
         if profile && !accountState.isEmpty && profileButton.isEnabled {
             if snapshot.rows("personalChoices").isEmpty { launch() } else { chooseProfile() }
             return
@@ -986,6 +998,7 @@ final class BoarPanel: Surface {
         }
         var packet: Packet = ["action": "settings"]
         if profile { packet["pane"] = "profiles" }
+        else if providers { packet["pane"] = "providers" }
         if let plotChoice { packet["graph"] = plotChoice }
         send(packet)
     }
@@ -1088,6 +1101,7 @@ final class BoarPanel: Surface {
         }
         if !setupCode.isEmpty || (opened && !valid) { check(); return }
         if opened { send(["action": "focus"]); return }
+        if offerAPISetup { settings(providers: true); return }
         if verifyingUpdate {
             send(["action": "verify_update", "version": snapshot.s("desktopVersion"),
                   "revision": snapshot.s("revision")])

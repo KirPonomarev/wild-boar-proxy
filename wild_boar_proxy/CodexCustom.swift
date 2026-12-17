@@ -162,7 +162,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard settings?.awaitingProviderReply != true else { return }
             preferences()
             if setup.b("settingsOnly") && !busyNow && settings?.secret.stringValue.isEmpty == true {
-                settings?.show(data.s("pane") == "profiles" ? 2 : 0)
+                settings?.showPane(data.s("pane"))
             }
         case "device": settings?.device(data)
         case "step":

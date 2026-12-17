@@ -79,6 +79,10 @@ class NativeStartTests(unittest.TestCase):
         self.assertEqual(self.panel.handle({"action": "settings", "pane": "profiles", "graph": 7})["status"], "ok")
         self.assertEqual((self.client.settings_pane, self.client.graph_options), ("profiles", 7))
         self.client.launch.assert_called_once_with("settings", {})
+        self.assertEqual(self.panel.handle({"action": "settings", "pane": "providers"})["status"], "ok")
+        self.assertEqual(self.client.settings_pane, "providers")
+        self.assertEqual(self.client.launch.call_count, 2)
+        self.client.launch.assert_called_with("settings", {})
 
     def test_active_desktop_keeps_verified_target_during_preferences_and_role_changes(self):
         desktop = Mock(opened=True)

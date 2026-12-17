@@ -1187,9 +1187,9 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
                 check(v.keyStatus.stringValue.contains("формату"))
             }
             pasteTestValue("sk-example-only")
-            check(!v.saveKey.isEnabled && v.providerIntro.stringValue.contains("нескольким"))
+            check(v.saveKey.isEnabled && v.providerIntro.stringValue.contains("подтвердите"))
             pasteTestValue("unknown-example-only")
-            check(!v.saveKey.isEnabled)
+            check(v.saveKey.isEnabled && v.providerIntro.stringValue.contains("подтвердите"))
             choose(v.provider, v.providers.firstIndex { $0.s("id") == "kimi" }!)
             check(v.saveKey.isEnabled && v.secret.stringValue == "unknown-example-only")
             check(v.providerIntro.stringValue.contains("api.moonshot.ai"))
@@ -1349,11 +1349,18 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         click(panel.add)
         check(v.index == 1 && panel.editing == nil && !v.slots[0].active)
         check(ControlFixture.packets.isEmpty && v.secret.isEnabled && !v.addService.isHidden)
-        choose(v.provider, 0)
-        v.secret.stringValue = "synthetic-only"
-        v.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: v.secret))
-        ControlFixture.accept = true
-        click(v.saveKey)
+        // The default DeepSeek selection must work without choosing it again.
+        check(v.spec.s("id") == "deepseek")
+        for accepted in [false, true] {
+            check(app.window.makeFirstResponder(v.secret))
+            guard let editor = v.secret.currentEditor() as? NSTextView else { fatalError("missing secure editor") }
+            editor.insertText("sk-synthetic-only", replacementRange: NSRange(location: 0, length: 0))
+            check(v.saveKey.isEnabled && v.providerIntro.stringValue.contains("api.deepseek.com"))
+            check(!v.discover.isEnabled && ControlFixture.packets.isEmpty)
+            ControlFixture.accept = accepted
+            click(v.saveKey)
+            if !accepted { check(ControlFixture.packets.isEmpty && !app.busyNow) }
+        }
         let key = expect("connectionKey")
         check(key.s("operation") == "add" && key.s("provider") == "deepseek")
         var binding: Packet = ["provider":"deepseek", "workspace":"", "base":key.s("base"),
@@ -1381,6 +1388,7 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         check(disabled.slots[0].enabled.isEnabled && disabled.slots[0].alias.stringValue == "Шерлок")
         click(disabled.panel!.cancel)
         check(open(["keyBindings":connected.rows("keyBindings")]).index == 0)
+        check(open(["pane":"providers", "keyBindings":connected.rows("keyBindings")]).index == 1)
         check(open(["pane":"profiles"]).index == 2)
         check(open(["inspectOnly":true]).index == 0)
         var cli = empty.rows("providers")

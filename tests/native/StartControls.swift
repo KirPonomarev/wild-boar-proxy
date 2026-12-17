@@ -1078,8 +1078,16 @@ struct StartChecks {
         require(view.mode.isEnabled(forSegment: 0) && view.mode.isEnabled(forSegment: 2))
         for index in [0, 2] {
             select(index)
-            require(expect("settings").s("mode").isEmpty && view.selectedMode == "chatgpt_only")
-            view.receive(["status":"ok","opened":true,"helperMode":"settings"])
+            let settings = expect("settings")
+            require(settings.s("pane") == "providers" && settings.s("mode").isEmpty)
+            require(view.selectedMode == "chatgpt_only")
+            let helper: Packet = ["status":"ok","opened":true,"helperMode":"settings"]
+            view.receive(helper)
+            require(view.settingsOpen && view.info.stringValue.contains("К пульту"))
+            require(view.mode.isEnabled(forSegment: 0) && view.mode.isEnabled(forSegment: 2))
+            select(index)
+            require(expect("focus").count == 1 && view.selectedMode == "chatgpt_only")
+            view.receive(helper)
             refresh(solo)
         }
         view.openWorkspace()
@@ -1101,6 +1109,24 @@ struct StartChecks {
         click(view.start)
         require(expect("status").count == 1)
         view.receive(solo)
+        var notConnected = config
+        notConnected["official"] = true
+        notConnected["desktopState"] = "ready"
+        notConnected["apiReady"] = false
+        refresh(notConnected)
+        select(0)
+        require(!view.ready && view.start.title == "Настроить API")
+        click(view.start)
+        require(expect("settings").s("pane") == "providers")
+        view.receive(["status":"ok","opened":true,"helperMode":"settings"])
+        var configured = notConnected
+        configured["apiReady"] = true
+        configured["revision"] = "saved-connection"
+        refresh(configured)
+        for index in [0, 2] {
+            select(index)
+            require(view.ready && view.start.title == "Открыть Codex Custom" && packets.isEmpty)
+        }
         refresh(config)
         require(view.mode.isEnabled(forSegment: 0) && view.mode.isEnabled(forSegment: 2))
         var launches = [Packet]()

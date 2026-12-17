@@ -67,7 +67,7 @@ def run_suite(binary, data):
                                     input=json.dumps(data).encode(), cwd=binary.parent,
                                     stdout=subprocess.PIPE, check=True, timeout=120)
         # Three window sizes plus first setup. No writes on cancel or stale revision.
-        if reader.read() != b"synthetic-only" * 4 or b"synthetic-only" in output.stdout:
+        if reader.read() != b"synthetic-only" * 3 + b"sk-synthetic-only" or b"synthetic-only" in output.stdout:
             raise AssertionError("Unexpected provider confirmation or provisioning channel")
     return json.loads(output.stdout)
 

@@ -159,6 +159,25 @@ class ConnectionsTests(TestCase):
         self.assertEqual(self.ws.settings()["keyBindings"][0]["affected"], [])
         self.assertEqual(self.change("check")["status"], "ok")
 
+    def test_first_deepseek_key_and_participant_remain_ready_after_settings_close(self):
+        key = "sk-synthetic-only"
+        self.assertEqual(self.ws.settings()["slots"], [])
+        stored = self.change(provider="deepseek", value=key)
+        self.assertEqual(stored["status"], "ok", stored)
+        self.assertTrue(stored["keyBindings"][0]["enabled"])
+        self.assertTrue(stored["keyBindings"][0]["hasItem"])
+        self.assertEqual(self.api.connections(), [])
+        slot = dict(actor("DIP"), provider="deepseek", model=providers.PROVIDERS["deepseek"].models[0])
+        saved = self.ws.handle(dict(action="saveSlots", slots=[slot], revision=stored["revision"]), mock.Mock())
+        self.assertEqual(saved["status"], "ok", saved)
+        self.restart()
+        self.assertEqual(self.ws.settings()["slots"], [slot])
+        ready, = self.api.connections()
+        self.assertTrue(ready["ready"])
+        self.assertEqual((ready["alias"], ready["provider"]), ("DIP", "deepseek"))
+        self.assertEqual(list(self.store.items.values()), [key])
+        self.net.assert_not_called()
+
     def test_explicit_compatible_service_catalogue_manual_id_and_no_surprise_authorization(self):
         target = dict(provider="compatible", name="My service", base="https://models.example.org/api/v1")
         for bad in ("http://models.example.org", "https://127.0.0.1", "https://localhost",

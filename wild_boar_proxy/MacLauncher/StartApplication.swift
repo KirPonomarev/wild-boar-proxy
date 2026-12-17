@@ -599,7 +599,15 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
     func applicationDidBecomeActive(_ notification: Notification) {
         if area.refreshOnActivation { area.check() }
-        else { refreshGraph() }
+        else if area.settingsOpen && tracked == nil {
+            // A helper can exit before AppKit registers it in the application
+            // list. Recheck on return even if there was no exit observer.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self, self.area.settingsOpen, self.tracked == nil,
+                      self.window.attachedSheet == nil, !self.area.editingInstruction else { return }
+                self.area.check()
+            }
+        } else { refreshGraph() }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if area.opened || !area.waiting.isEmpty {

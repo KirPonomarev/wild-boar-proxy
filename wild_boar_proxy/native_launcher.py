@@ -311,7 +311,7 @@ class Launcher:
                 return snapshot
             if (isinstance(request, dict) and request.get("action") == "settings"
                     and request.keys() <= {"action", "graph", "pane"}
-                    and request.get("pane", "team") in ("team", "profiles")
+                    and request.get("pane", "team") in ("team", "profiles", "providers")
                     and type(request.get("graph", 31)) is int and 0 <= request.get("graph", 31) < 32):
                 live = self.official is not None and self.official.opened
                 if live and (not self.presented or self.official.status().get("desktopState") != "running"):
