@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.38**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.39**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.38 · Graphite Compact for macOS.** The Apple Silicon DMG targets
+**0.9.39 · Graphite Compact for macOS.** The Apple Silicon DMG targets
 macOS 14.0 for both WBP interfaces. This is a compilation target.
 The separately installed official Codex client has its own requirements.
 Keep an existing approved
@@ -148,9 +148,12 @@ repeats it without launching a client. This check creates no account and
 grants no API access.
 
 On a clean Mac with a supported signed client, select **Войти в отдельный
-профиль**. Enter a local name and press **Получить код**. In a private
-browser window use the address shown in WBP to complete the OpenAI device
-login. Verify the browser identity before approving. Review the masked
+профиль**. Enter a local name and press **Получить код**. Click the OpenAI
+link beside the code. WBP asks macOS for a private browser session.
+Check the account on the website, then enter the code shown in WBP.
+You can also copy the link from its menu and open it in a private window
+yourself. If private browsing is unavailable or you close it, you can copy the
+address or explicitly open it in your default browser. Review the masked
 account, workspace suffix, plan and available model count in WBP. Cancel
 if anything looks wrong. WBP checks these using a dedicated Codex home.
 It does not search for an existing login. **Сохранить профиль** only
@@ -759,7 +762,7 @@ close Custom, check the selection in WBP and open Custom again.
 
 - In deployments with the separate account helper, **Аккаунты** lets you
   name a new, dedicated profile, press
-  **Получить код**, sign in manually in a private browser window, then
+  **Получить код**, click the OpenAI link and enter the displayed code, then
   choose **Сделать активным**. Use only a separate account. Verify the
   browser identity before approving. WBP neither imports an existing
   login nor switches on its own. Each added account is pinned to its own

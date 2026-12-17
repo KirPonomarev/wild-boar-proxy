@@ -544,7 +544,7 @@ final class SettingsPanel: NSObject, NSTextFieldDelegate {
         v.notice.rect(-1, 154, w, 56)
         v.loginName.rect(0, 221, half, 32)
         v.login.rect(half + 24, 218, 196, 38)
-        v.deviceText.rect(0, 271, w, 76)
+        v.deviceLogin.rect(0, 271, w, 76)
 
         graph.rect(x, 56, w, height - 56)
         periodTitle.rect(w - 198, 0, 196, 18)

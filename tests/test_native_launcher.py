@@ -709,7 +709,8 @@ class NativeMacTests(unittest.TestCase):
                        "from tests.test_personal_install import simulated_setup; raise SystemExit(simulated_setup())")
             script.write_text("#!/bin/sh\n"
                               "test \"$#\" = 1 && test \"$1\" = --native-setup && test -z \"$FIXTURE_PARENT\" || exit 2\n"
-                              "exec " + shlex.join([sys.executable, "-I", "-B", "-c", fixture]) + "\n")
+                              "exec " + shlex.join([sys.executable, "-I", "-B", "-c", fixture,
+                                                  str(script) + ".clicked"]) + "\n")
             script.chmod(0o700)
             subprocess.run([exe, "--personal", script], cwd=folder, timeout=30, check=True,
                            env=dict(os.environ, FIXTURE_PARENT="not-in-the-child"))

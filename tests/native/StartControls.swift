@@ -493,7 +493,34 @@ struct StartChecks {
             }
             label.stringValue = "Native Fixture"
             button("Получить код")?.performClick(nil)
+            wait("clickable verification URL") { button("https://auth.openai.com/codex/device") != nil }
+            guard let device = elements().compactMap({ $0 as? DeviceLoginView }).first else {
+                require(false, "missing device login"); return
+            }
+            require(device.link === button("https://auth.openai.com/codex/device") && device.code.isSelectable)
+            require(device.code.stringValue.contains("MOCK-1234") && device.link.accessibilityRole() == .link)
+            require(device.copyLink.isHiddenOrHasHiddenAncestor && device.ordinaryBrowser.isHiddenOrHasHiddenAncestor && sent.isEmpty)
+            var clicks = 0
+            device.startSession = { session in
+                clicks += 1
+                require(session.prefersEphemeralWebBrowserSession && session.presentationContextProvider === device)
+                require(device.presentationAnchor(for: session) === window.attachedSheet)
+                return clicks == 2
+            }
+            device.link.performClick(nil)
+            require(clicks == 1 && !device.copyLink.isHiddenOrHasHiddenAncestor && device.link.isEnabled)
+            var destinations = [URL]()
+            device.openInBrowser = { url in destinations.append(url); return true }
+            device.ordinaryBrowser.performClick(nil)
+            require(destinations.map(\.absoluteString) == ["https://auth.openai.com/codex/device"] && sent.isEmpty)
+            device.link.performClick(nil)
+            require(clicks == 2 && device.copyLink.isHiddenOrHasHiddenAncestor && !device.link.isEnabled && sent.isEmpty)
+            device.link.performClick(nil)
+            require(clicks == 2)
+            require(FileManager.default.createFile(atPath: path + ".clicked", contents: nil))
             wait("review after device event") { button("Сохранить профиль") != nil }
+            require(device.isHidden && device.code.stringValue.isEmpty && !device.link.isEnabled)
+            device.startSession = { _ in require(false, "stale login link"); return false }
             require(sent.isEmpty && !panel.start.isEnabled, "no implicit open")
             let fields = elements().compactMap { $0 as? NSTextField }.map { $0.stringValue }.joined()
             require(fields.contains("Native Fixture") && fields.contains("plus") && fields.contains("a41f67"))

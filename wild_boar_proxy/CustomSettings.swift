@@ -472,7 +472,8 @@ final class Settings: Surface, NSTextFieldDelegate {
     let loginName = entry("accountLabel", "Название нового профиля")
     let login = Click("Получить код", "enroll", primary: true)
     let notice = wrap("У каждого профиля свои вход и история. Для нового аккаунта используйте приватное окно браузера. Перед подтверждением проверьте, какой аккаунт выбран на сайте.")
-    let deviceText = wrap("", 15)
+    let deviceLogin = DeviceLoginView()
+    private var awaitingDevice = false
     let status = wrap("", 13)
     let column = Surface(), right = Surface()
 
@@ -499,7 +500,7 @@ final class Settings: Surface, NSTextFieldDelegate {
         addService.target = self
         addService.action = #selector(registerService)
         right.add(catalogHeading, list, discover, catalogInfo)
-        panes[2].add(accountHeading, chosen, current, activate, addTitle, loginName, login, notice, deviceText)
+        panes[2].add(accountHeading, chosen, current, activate, addTitle, loginName, login, notice, deviceLogin)
         back.bind { [weak self] in
             self?.clearKeyDraft()
             self?.app.showChat()
@@ -513,7 +514,6 @@ final class Settings: Surface, NSTextFieldDelegate {
         list.setAccessibilityLabel("Модели провайдера")
         list.target = self
         list.action = #selector(chooseModel)
-        deviceText.identify("deviceLogin")
         provider.target = self
         provider.action = #selector(changeProvider)
         region.target = self
@@ -599,7 +599,7 @@ final class Settings: Surface, NSTextFieldDelegate {
         notice.rect(1, 204, w - 26, 73)
         loginName.rect(0, 279, half, 29)
         login.rect(half + 9, 275, 189, 36)
-        deviceText.rect(1, 328, w, 82)
+        deviceLogin.rect(1, 328, w, 82)
     }
 
     func show(_ i: Int) {
@@ -1017,17 +1017,29 @@ final class Settings: Surface, NSTextFieldDelegate {
     }
     func beginLogin() {
         guard !inspectOnly, !data.b("managedProfile") else { return }
-        if app.busy == "enroll" { app.stop(); return }
+        if app.busy == "enroll" {
+            awaitingDevice = false
+            deviceLogin.clear()
+            app.stop()
+            return
+        }
         let name = loginName.stringValue.clean
         guard !name.isEmpty else {
             status.textColor = .systemRed
             status.stringValue = "Укажите имя нового профиля."
             return
         }
+        awaitingDevice = true
         app.request(["action": "enroll", "label": name])
     }
     func device(_ packet: Packet) {
-        deviceText.stringValue = "В приватном окне откройте " + packet.s("url") + "\nВведите одноразовый код  " + packet.s("code")
+        guard awaitingDevice, app.busy == "enroll" else { return }
+        awaitingDevice = false
+        if !deviceLogin.display(packet) {
+            app.stop()
+            status.stringValue = "Не удалось проверить адрес или код входа."
+            status.textColor = .systemRed
+        }
     }
     func switchAccount() {
         let i = chosen.indexOfSelectedItem
@@ -1071,7 +1083,10 @@ final class Settings: Surface, NSTextFieldDelegate {
     }
     func receive(_ reply: Packet) {
         if reply.s("action") == "activate" && reply.s("status") == "ok" { panel?.clearGraph() }
-        if reply.s("action") == "enroll" { deviceText.stringValue = "" }
+        if reply.s("action") == "enroll" {
+            awaitingDevice = false
+            deviceLogin.clear()
+        }
         if reply.s("status") == "ok" && ["saveSlots","resetSlots"].contains(reply.s("action")) {
             panel?.editing = nil
         }

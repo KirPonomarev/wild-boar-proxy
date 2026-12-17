@@ -1586,8 +1586,37 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         settings.loginName.stringValue = "Fixture"
         click(settings.login)
         check(expect("enroll").s("label") == "Fixture")
+        let link = settings.deviceLogin
+        let challenge: Packet = ["event":"device", "url":"https://auth.openai.com/codex/device", "code":"MOCK-1234"]
+        for invalid in [["url":"https://example.test"], ["url":DeviceLoginView.address.absoluteString + "?code=MOCK-1234"],
+                        ["code":"MOCK-1234\n"], ["event":"review"]] {
+            check(!link.display(challenge.merging(invalid) { _, rhs in rhs }))
+            check(link.isHidden && !link.link.isEnabled && link.code.stringValue.isEmpty)
+        }
+        var opens = 0
+        link.startSession = { session in
+            opens += 1
+            check(session.prefersEphemeralWebBrowserSession && link.presentationAnchor(for: session) === self.app.window)
+            return false
+        }
+        app.receive(challenge)
+        check(opens == 0 && !link.isHidden && link.link.title == DeviceLoginView.address.absoluteString)
+        click(link.link)
+        check(opens == 1 && !link.copyLink.isHiddenOrHasHiddenAncestor && app.busy == "enroll" && ControlFixture.packets.isEmpty)
+        var destinations = [URL]()
+        link.openInBrowser = { url in destinations.append(url); return false }
+        click(link.ordinaryBrowser)
+        check(destinations.map(\.absoluteString) == ["https://auth.openai.com/codex/device"] &&
+              link.ordinaryBrowser.isHiddenOrHasHiddenAncestor)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        link.pasteboard = board
+        click(link.copyLink)
+        check(board.string(forType: .string) == DeviceLoginView.address.absoluteString && opens == 1)
         click(settings.login)
         expect("stop")
+        app.receive(challenge)
+        check(link.isHidden && link.code.stringValue.isEmpty && !link.link.isEnabled)
         finish(["status":"blocked"])
         choose(settings.chosen, 1)
         ControlFixture.accept = false

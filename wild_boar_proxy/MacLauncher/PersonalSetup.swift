@@ -9,6 +9,7 @@ final class PersonalSetup {
     private var operation = ""
     private let executable: URL
     private let parent: NSWindow
+    private let deviceLogin = DeviceLoginView()
     private var running: Process?
     private var input: FileHandle?
     private var progress: NSAlert?
@@ -123,21 +124,24 @@ final class PersonalSetup {
     }
 
     private func hideProgress() {
+        deviceLogin.clear()
         guard let current = progress else { return }
         progress = nil
         if current.window.sheetParent === parent { parent.endSheet(current.window, returnCode: .abort) }
     }
 
-    private func showProgress(_ title: String, _ detail: String) {
+    private func showProgress(_ title: String, _ detail: String, accessory: NSView? = nil) {
         if let sheet = progress {
             sheet.messageText = title
             sheet.informativeText = detail
+            sheet.accessoryView = accessory
             sheet.layout()
             return
         }
         let sheet = NSAlert()
         sheet.messageText = title
         sheet.informativeText = detail
+        sheet.accessoryView = accessory
         sheet.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
         progress = sheet
         sheet.beginSheetModal(for: parent) { [weak self, weak sheet] answer in
@@ -168,14 +172,14 @@ final class PersonalSetup {
             }
             confirmAccount(packet, nonce: nonce)
         case .requesting:
-            let code = packet.s("code")
-            guard packet.s("event") == "device", packet.s("url") == "https://auth.openai.com/codex/device",
-                  code.range(of: "^[A-Z0-9-]{6,20}$", options: .regularExpression) != nil else {
+            guard deviceLogin.display(packet) else {
                 finish(failure)
                 return
             }
             phase = .device
-            showProgress("Код входа  \(code)", "Откройте в приватном окне браузера\nhttps://auth.openai.com/codex/device\n\nВведите код только на этой странице OpenAI. Проверьте выбранный аккаунт. После входа вернитесь в WBP.")
+            showProgress("Вход в Codex Custom",
+                         "Нажмите ссылку, проверьте аккаунт на сайте OpenAI и введите код. Затем вернитесь в WBP.",
+                         accessory: deviceLogin)
         case .device:
             let nonce = packet.s("nonce")
             guard packet.s("event") == "review", !packet.s("label").isEmpty, !packet.s("account").isEmpty,

@@ -8,6 +8,7 @@ from pathlib import Path
 import select
 import sys
 import tempfile
+import time
 from threading import Thread
 from types import SimpleNamespace
 import unittest
@@ -662,6 +663,20 @@ def simulated_setup():
     test = InstallTests()
     try:
         test.setUp()
+        # Keep the challenge visible until the AppKit test has clicked its link.
+        gate = Path(sys.argv[1])
+        receive = accounts._Channel.receive
+
+        def after_click(channel):
+            deadline = time.monotonic() + 8
+            while not gate.exists():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("The test did not activate the device link")
+                time.sleep(0.01)
+            gate.unlink()
+            return receive(channel)
+
+        test.enterContext(patch.object(accounts._Channel, "receive", after_click))
         with patch.object(release.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(test.home))):
             result = release.main(["--native-setup"])
             if result == 0:
