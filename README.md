@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.41**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.42**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.41 · Graphite Compact for macOS.** The Apple Silicon DMG targets
+**0.9.42 · Graphite Compact for macOS.** The Apple Silicon DMG targets
 macOS 14.0 for both WBP interfaces. This is a compilation target.
 The separately installed official Codex client has its own requirements.
 Keep an existing approved
@@ -317,9 +317,8 @@ names to single words or restore the earlier settings in the new version.
 
 With an approved profile and no external participants, the native launcher
 selects **Только Codex**. Choosing **Codex + API** or **Только API** opens
-setup. If external access is off, confirm **Разрешить API**, then choose the
-desired mode again. On a new personal setup with external access enabled
-and no external participants, this opens **Провайдеры**.
+setup. If external access is off, confirm **Разрешить API**. WBP checks
+the current profile again and opens **Провайдеры**.
 You can also choose **Участники → Подключить API**. Save or enable the
 service key, select its model and add your agent in **Участники**. Click
 **К пульту** when finished, then select **Codex + API** or **Только API**.
@@ -541,6 +540,8 @@ Participants using that connection share a key. Other
 regions and Qwen workspaces need their own confirmation and key. Changing
 panes clears the draft. **Сохранить ключ** uses the personal macOS Keychain.
 **Действия** checks local access, disables, enables or removes a binding.
+If the Keychain item is missing, **Заменить ключ** can restore it for the
+same connection. The app asks for confirmation before writing the new key.
 
 If the launcher says **Нужен API-ключ**, open **Настройки → Провайдеры**
 and add or enable a key for that destination. **Отключено** on a participant

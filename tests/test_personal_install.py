@@ -304,6 +304,7 @@ class InstallTests(unittest.TestCase):
                                              "revision": revision})["status"], "blocked")
                 status = app.handle({"action": "status"})
                 self.assertNotEqual(status["revision"], revision)
+                self.assertEqual(answer.get("selection"), status["selection"])
                 revision = status["revision"]
 
     def test_device_pipe_confirmation_or_cancel(self):

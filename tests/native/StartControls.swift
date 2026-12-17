@@ -552,10 +552,17 @@ struct StartChecks {
             "roles":[["id":"orchestrator", "title":"Оркестратор"]], "externalConsent":false
         ]
         panel.receive(fixture)
-        for enable in [true, false] {
+        panel.mode.selectedSegment = 2
+        require(panel.mode.sendAction(panel.mode.action!, to: panel.mode.target))
+        wait("first API consent can be cancelled") { button("Отмена") != nil }
+        button("Отмена")!.performClick(nil)
+        wait("consent closed") { window.attachedSheet == nil }
+        require(sent.isEmpty && panel.selectedMode == "chatgpt_only")
+        let consentSelection = String(repeating: "a", count: 64)
+        // A delayed reply for a different selection must never open Settings.
+        for (enable, sameSelection) in [(true, false), (false, true), (true, true), (false, true)] {
             panel.layoutSubtreeIfNeeded()
             require(panel.selectedMode == "chatgpt_only" && panel.start.isEnabled)
-            require(panel.info.stringValue.contains("Внешние API отключены") == enable)
             require(panel.mode.isEnabled(forSegment: 0) && panel.mode.isEnabled(forSegment: 2))
             if enable {
                 panel.mode.selectedSegment = 0
@@ -571,11 +578,24 @@ struct StartChecks {
             let request = sent.removeFirst()
             require(request.s("action") == "api_consent" && request.b("enabled") == enable)
             require(request.s("revision") == fixture.s("revision"))
-            panel.receive(["status":"ok", "consentSaved":true])
+            panel.receive(["status":"ok", "machine_error_code":"OK", "consentSaved":true, "selection":consentSelection])
             require(sent.removeFirst().s("action") == "status")
             fixture["externalConsent"] = enable
             fixture["revision"] = enable ? "opened" : "revoked"
+            fixture["selection"] = sameSelection ? consentSelection : String(repeating: "b", count: 64)
             panel.receive(fixture)
+            if enable && sameSelection {
+                require(sent.count == 1 && sent[0].s("action") == "settings" && sent[0].s("pane") == "providers",
+                        "first API setup must continue to its verified Providers pane")
+                sent.removeAll()
+                panel.receive(["status":"ok", "machine_error_code":"OK", "opened":true, "helperMode":"settings"])
+                panel.check()
+                require(sent.removeFirst().s("action") == "status")
+                panel.receive(fixture)
+                require(!panel.opened && panel.start.isEnabled)
+            } else {
+                require(sent.isEmpty, "no settings and no chat after a different profile or revocation")
+            }
         }
         // The menu exposes only ordinal, local label and plan. A profile change
         // closes the controller first, then refreshes without launching a chat.

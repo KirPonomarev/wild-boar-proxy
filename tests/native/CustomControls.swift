@@ -1371,10 +1371,24 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         finish(connected)
         check(v.use[0].isEnabled && v.discover.isEnabled && v.secret.stringValue.isEmpty)
         check(ControlFixture.packets.isEmpty)
+        let kimi = v.providers.firstIndex { $0.s("id") == "kimi" }!
+        choose(v.provider, kimi)
+        check(!v.use[0].isEnabled && !v.discover.isEnabled, "DeepSeek's key must not activate a Kimi assignment")
+        choose(v.provider, 0)
+        check(app.window.makeFirstResponder(v.secret))
+        guard let editor = v.secret.currentEditor() as? NSTextView else { fatalError("missing replacement draft") }
+        editor.insertText("sk-unsaved-fixture", replacementRange: NSRange(location: 0, length: 0))
+        check(!v.use[0].isEnabled && !v.discover.isEnabled, "assigning a model must not clear a key draft")
+        click(v.links[0])
+        click(v.links[1])
         click(v.use[0])
         check(panel.editing == 0 && v.slots[0].active)
         v.slots[0].alias.stringValue = "Шерлок"
         v.slots[0].shortNames.stringValue = "Sherlock"
+        app.receive(["event":"settings", "pane":"providers"])
+        layout()
+        check(v.index == 0 && panel.editing == 0 && v.apply.isEnabled)
+        check(v.slots[0].alias.stringValue == "Шерлок" && v.slots[0].shortNames.stringValue == "Sherlock")
         click(v.apply)
         let saved = expect("saveSlots")
         connected["slots"] = saved.rows("slots")
@@ -1389,6 +1403,16 @@ func check(_ condition: @autoclosure () -> Bool, _ why: String = "", line: Int =
         click(disabled.panel!.cancel)
         check(open(["keyBindings":connected.rows("keyBindings")]).index == 0)
         check(open(["pane":"providers", "keyBindings":connected.rows("keyBindings")]).index == 1)
+        let regional = open(["pane":"providers", "keyBindings":[
+            ["provider":"kimi", "workspace":"", "base":"https://api.moonshot.ai", "region":"Global",
+             "enabled":true, "hasItem":true]
+        ]])
+        choose(regional.provider, kimi)
+        check(regional.use[0].isEnabled && regional.discover.isEnabled)
+        choose(regional.region, 1)
+        check(!regional.use[0].isEnabled && !regional.discover.isEnabled)
+        choose(regional.region, 0)
+        check(regional.use[0].isEnabled && ControlFixture.packets.isEmpty)
         check(open(["pane":"profiles"]).index == 2)
         check(open(["inspectOnly":true]).index == 0)
         var cli = empty.rows("providers")

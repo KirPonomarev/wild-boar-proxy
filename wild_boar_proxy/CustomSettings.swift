@@ -603,6 +603,7 @@ final class Settings: Surface, NSTextFieldDelegate {
     }
 
     func showPane(_ name: String) {
+        guard panel?.editing == nil else { return }
         show(name == "profiles" ? 2 : (name == "providers" || needsFirstConnection ? 1 : 0))
     }
 
@@ -645,9 +646,6 @@ final class Settings: Surface, NSTextFieldDelegate {
             slot.enabled.isEnabled = editable && previous && !next
             slot.enabled.toolTip = !previous ? "Сначала подключите предыдущего участника." :
                 next ? "Сначала отключите следующего участника." : nil
-            use[i].isEnabled = editable && previous && !needsFirstConnection
-            use[i].toolTip = needsFirstConnection ? "Сначала сохраните или включите ключ." :
-                previous ? nil : "Сначала подключите предыдущего участника."
         }
         back.isEnabled = !app.busyNow
         restore.isHidden = data.p("defaults").s("id").isEmpty
@@ -703,6 +701,14 @@ final class Settings: Surface, NSTextFieldDelegate {
         if !destination.isEmpty && selected != "compatible" { choices.append("Ещё один ключ · " + label + "…") }
         addService.options(choices, value:choices[0])
         discover.isEnabled = ready && !draft && (endpoint.connected(spec) || (selected == "vercel" && endpoint.name.isEmpty))
+        let needsKey = personalKeys && !endpoint.connected(spec)
+        for (i, button) in use.enumerated() {
+            let previous = i == 0 || slots[i - 1].active
+            button.isEnabled = ready && !inspectOnly && previous && !draft && !needsKey
+            button.toolTip = draft ? "Сначала сохраните или очистите введённый ключ." :
+                needsKey ? "Сохраните или включите ключ для выбранного подключения." :
+                previous ? nil : "Сначала подключите предыдущего участника."
+        }
         saveKey.isEnabled = ready && !inspectOnly && ((!personalKeys && !draft) ||
             (draft && !selected.isEmpty && !destination.isEmpty))
         saveKey.emphasize(saved ? "Заменить ключ" : "Сохранить ключ")

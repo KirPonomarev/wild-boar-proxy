@@ -235,7 +235,7 @@ def check(base: WorkflowCompanion) -> None:
         raise CompanionError("WBP_SETUP_CHANGED", "Привязка изменилась. Перезапустите WBP.")
 
 
-def change_consent(client, enabled: bool) -> None:
+def change_consent(client, enabled: bool) -> str:
     """Only on the native controller's serialized pipe, with no working window."""
     base = client.companion
     parent = base.root.parent.parent
@@ -246,9 +246,13 @@ def change_consent(client, enabled: bool) -> None:
     entries = old.entries.copy()
     entries[old.current] = dict(entries[old.current], external=enabled)
     _save(parent, old, entries, old.current)
-    base.personal = load(parent).personal
+    saved = _selection(parent)
+    if saved.entries != entries or saved.current != old.current:
+        desktop.refuse()
+    base.personal = saved.profile(parent, saved.current).personal
     check(base)
     client.state.live_dispatch_authorized = enabled
+    return saved.revision
 
 
 def before_launch(base: WorkflowCompanion, state: desktop.Inspection) -> None:

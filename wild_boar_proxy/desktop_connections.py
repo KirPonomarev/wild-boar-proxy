@@ -173,7 +173,15 @@ class Connections:
             if operation == "add":
                 self.store.add(account, credential(args[0]))
             elif operation == "replace":
-                self.store.replace(account, credential(args[0]))
+                value = credential(args[0])
+                try:
+                    self.store.replace(account, value)
+                except CompanionError as error:
+                    if error.code != "WBP_KEY_MISSING" or scope != self._scope():
+                        raise
+                    # The verified replacement can recreate its exact missing
+                    # item. Access denial and other failures are never retried.
+                    self.store.add(account, value)
             elif operation == "delete":
                 self.store.delete(account)
             else:

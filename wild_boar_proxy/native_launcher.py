@@ -286,8 +286,8 @@ class Launcher:
                             choose(self.client.companion, request["selection"], request.get("position"))
                         self.metric_scope = ""
                         return {"status": "ok", "machine_error_code": "OK", "changeProfile": action}
-                    change_consent(self.client, request["enabled"])
-                    return {"status": "ok", "machine_error_code": "OK", "consentSaved": True}
+                    selection = change_consent(self.client, request["enabled"])
+                    return {"status": "ok", "machine_error_code": "OK", "consentSaved": True, "selection": selection}
                 if not personal.external and (request.get("action") in ("workspace", "settings")
                                               or request.get("mode", "chatgpt_only") != "chatgpt_only"):
                     return _blocked("WBP_SETUP_CONSENT", "Разрешите внешние API в настройках профиля.")

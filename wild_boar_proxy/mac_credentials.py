@@ -26,7 +26,7 @@ def _check(status: int) -> None:
     if status == _NO_DEFAULT:
         raise CompanionError("WBP_KEY_ACCESS", "Связка ключей по умолчанию не найдена. Проверьте её и перезапустите WBP.")
     if status == _MISSING:
-        raise CompanionError("WBP_KEY_MISSING", "Запись отсутствует в Связке ключей. Удалите привязку и добавьте ключ.")
+        raise CompanionError("WBP_KEY_MISSING", "Запись отсутствует в Связке ключей. Замените ключ для этого подключения.")
     if status:
         raise CompanionError("WBP_KEY_ACCESS", "Связка ключей недоступна или доступ отменён. Проверьте доступ на Mac.")
 

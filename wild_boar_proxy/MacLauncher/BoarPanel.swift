@@ -282,6 +282,11 @@ final class BoarPanel: Surface {
     }
     private var accountState: String { snapshot.s("accountState") }
     private var profileMessage: String?
+    private enum ProviderSetup {
+        case consent
+        case refresh(selection: String)
+    }
+    private var providerSetup: ProviderSetup?
     private var offerFolder = false
     private(set) var rows = [RoleRow]()
     private struct DraftScope: Equatable {
@@ -870,8 +875,13 @@ final class BoarPanel: Surface {
     }
 
     func send(_ packet: Packet) {
+        send(packet, providerSetup: nil)
+    }
+
+    private func send(_ packet: Packet, providerSetup: ProviderSetup?) {
         guard waiting.isEmpty else { return }
         focusRevision &+= 1
+        self.providerSetup = providerSetup
         offerFolder = false
         waiting = packet.s("action")
         transferRequest = waiting.hasPrefix("settings_") ? (packet.s("revision"), packet.s("confirm")) : nil
@@ -972,8 +982,10 @@ final class BoarPanel: Surface {
             let sheet = NSAlert()
             sheet.messageText = profileButton.title
             let locked = opened || !valid || officialState != "ready"
+            let openProviders = !profile && !allowed
             sheet.informativeText = (allowed ? "Внешние API разрешены." : "Включён только Codex.") +
                 "\n\nЗадачи, отправленные участникам API, обрабатываются внешними сервисами и могут быть платными." +
+                (openProviders && !locked ? "\n\nПосле подтверждения откроются настройки провайдеров." : "") +
                 (locked ? "\n\nСохраните черновик, дождитесь ответа и закройте отдельное окно перед изменением профиля или доступа." : "")
             let revision = snapshot.s("revision")
             let manage = !locked && !snapshot.s("selection").isEmpty
@@ -992,7 +1004,8 @@ final class BoarPanel: Surface {
                     return
                 }
                 guard answer == .alertFirstButtonReturn else { return }
-                self.send(["action":"api_consent", "enabled": !allowed, "revision":revision])
+                self.send(["action":"api_consent", "enabled": !allowed, "revision":revision],
+                          providerSetup: openProviders ? .consent : nil)
             }
             return
         }
@@ -1236,6 +1249,8 @@ final class BoarPanel: Surface {
     }
     func receive(_ result: Packet) {
         let request = waiting
+        let resumeProviders = providerSetup
+        providerSetup = nil
         waiting = ""
         if request == "profile_switch" || request == "profile_add" || PersonalSetup.operations.contains(request) {
             let selection = snapshot.s("selection")
@@ -1268,7 +1283,14 @@ final class BoarPanel: Surface {
             return
         }
         if request == "api_consent" && result.b("consentSaved") && result.s("status") == "ok" {
-            check()
+            let selection = result.s("selection")
+            let continuation: ProviderSetup?
+            if case .consent = resumeProviders, result.s("machine_error_code") == "OK", validDigest(selection) {
+                continuation = .refresh(selection: selection)
+            } else {
+                continuation = nil
+            }
+            send(["action": "status"], providerSetup: continuation)
             return
         }
         if request == "restore_profile" && result.b("restored") && result.s("status") == "ok" {
@@ -1365,6 +1387,10 @@ final class BoarPanel: Surface {
             return
         }
         applyTeam(result, request: request, restricted: false)
+        if case .refresh(let selection) = resumeProviders, request == "status", canConfigureAPI,
+           result.s("machine_error_code") == "OK", snapshot.b("externalConsent"), snapshot.s("selection") == selection {
+            settings(providers: true)
+        }
     }
 
     private func applyOffline(_ result: Packet) {

@@ -352,6 +352,25 @@ class ConnectionsTests(TestCase):
         self.net.assert_not_called()
         self.legacy.assert_not_called()
 
+    def test_confirmed_replacement_restores_only_the_missing_keychain_item(self):
+        self.assertEqual(self.change(value="fixture-original-key")["status"], "ok")
+        self.api.save([actor()], 1)
+        self.assertEqual(self.change(value="fixture-neighbour-key", region="China")["status"], "ok")
+        previous_revision = self.ws.settings()["keyRevision"]
+        orphan = next(item for item in self.store.items if self.store.items[item] == "fixture-original-key")
+        self.store.items.pop(orphan)
+        self.restart()
+        missing = CompanionError("WBP_KEY_MISSING", "Synthetic missing item")
+        with mock.patch.object(self.store, "replace", side_effect=missing) as replace:
+            result = self.change("replace", "fixture-recovered-key")
+        self.assertEqual(result["status"], "ok", result)
+        replace.assert_called_once_with(orphan, "fixture-recovered-key")
+        self.assertEqual(self.store.items[orphan], "fixture-recovered-key")
+        self.assertIn("fixture-neighbour-key", self.store.items.values())
+        self.assertEqual(self.ws.settings()["slots"], [actor()])
+        self.assertNotEqual(self.ws.settings()["keyRevision"], previous_revision)
+        self.net.assert_not_called()
+
     def test_native_submit_uses_only_bound_item_even_with_preexisting_legacy_file(self):
         from tests.test_custom_workspace import WorkspaceTests
         case = WorkspaceTests()
