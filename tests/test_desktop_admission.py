@@ -562,7 +562,9 @@ class AdmissionTests(unittest.TestCase):
         lease = SkillLease(self.base)
         lease.install()
         self.base._desktop_config = None  # a freshly started WBP controller
-        interrupted = self.cfg.read_bytes()
+        native_edit = b'\n[desktop]\nconversationDetailMode = "STEPS_COMMANDS"\n'
+        interrupted = self.cfg.read_bytes().removesuffix(b"# End WBP\n") + native_edit + b"# End WBP\n"
+        self.cfg.write_bytes(interrupted)
         proof = profile.Inspection({"version": 3, "workspace": hashlib.sha256(WORKSPACE.encode()).hexdigest(),
                                     "number": 125}, "digest", "26.1", "fixture", 125, False, "", 3, "key")
         probe = desktop_skill.InterruptedTeam.inspect
@@ -601,7 +603,7 @@ class AdmissionTests(unittest.TestCase):
             self.assertEqual(lease.path.read_bytes(), original)
             inspect.side_effect = None
             probe(self.base, []).restore(self.base, [])
-            self.assertEqual(self.cfg.read_bytes(), before)
+            self.assertEqual(self.cfg.read_bytes(), before + native_edit)
             self.assertFalse(lease.directory.exists())
             archived = list((self.root / "runtime").glob("wbp-recovered-*/wbp/SKILL.md"))
             self.assertEqual(len(archived), 1)

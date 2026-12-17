@@ -515,8 +515,14 @@ struct StartChecks {
             panel.layoutSubtreeIfNeeded()
             require(panel.selectedMode == "chatgpt_only" && panel.start.isEnabled)
             require(panel.info.stringValue.contains("Внешние API отключены") == enable)
-            require(!panel.mode.isEnabled(forSegment: 0) && !panel.mode.isEnabled(forSegment: 2))
-            (enable ? panel.preferences : panel.profileButton).performClick(nil)
+            require(panel.mode.isEnabled(forSegment: 0) && panel.mode.isEnabled(forSegment: 2))
+            if enable {
+                panel.mode.selectedSegment = 0
+                require(panel.mode.sendAction(panel.mode.action!, to: panel.mode.target))
+                require(panel.selectedMode == "chatgpt_only" && sent.isEmpty)
+            } else {
+                panel.profileButton.performClick(nil)
+            }
             let title = enable ? "Разрешить API" : "Отключить API"
             wait(title) { button(title) != nil }
             button(title)?.performClick(nil)
@@ -1002,13 +1008,32 @@ struct StartChecks {
         solo["desktopState"] = "ready"
         refresh(solo)
         require(view.rows.count == 1 && view.start.isEnabled && view.selectedMode == "chatgpt_only")
-        require(!view.mode.isEnabled(forSegment: 0) && !view.mode.isEnabled(forSegment: 2))
+        require(view.mode.isEnabled(forSegment: 0) && view.mode.isEnabled(forSegment: 2))
+        for index in [0, 2] {
+            select(index)
+            require(expect("settings").s("mode").isEmpty && view.selectedMode == "chatgpt_only")
+            view.receive(["status":"ok","opened":true,"helperMode":"settings"])
+            refresh(solo)
+        }
         view.openWorkspace()
         require(packets.isEmpty && view.selectedMode == "chatgpt_only")
         click(view.start)
         let single = expect("open")
         require(single.s("mode") == "chatgpt_only" && single.p("roles").count == 1)
-        view.receive(["status":"ok","opened":true])
+        view.receive(["status":"ok","opened":true,"desktopState":"running","liveMode":"chatgpt_only",
+                      "liveRoles":single.p("roles")])
+        select(2)
+        require(view.live && view.selectedMode == "chatgpt_only" && packets.isEmpty)
+        require(view.info.stringValue.contains("Закройте окно Codex Custom"))
+        click(view.refresh)
+        _ = expect("status")
+        view.receive(["status":"blocked","machine_error_code":"WBP_LAUNCHER_PROFILE",
+                      "human_message":"Настройки не подтверждены."])
+        require(view.start.isEnabled && view.start.attributedTitle.string == "Проверить статус")
+        require(!view.mode.isEnabled && !view.preferences.isEnabled)
+        click(view.start)
+        require(expect("status").count == 1)
+        view.receive(solo)
         refresh(config)
         require(view.mode.isEnabled(forSegment: 0) && view.mode.isEnabled(forSegment: 2))
         var launches = [Packet]()

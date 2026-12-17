@@ -619,12 +619,23 @@ class Overlay:
         )
 
     def plain(self, text: str) -> str:
-        if (text.count(self.header) != 1 or (self.tail and text.count(self.tail) != 1)
+        end_line = f"{_END}\n"
+        tail = self.tail.removesuffix(end_line)
+        if (text.count(self.header) != 1 or (tail and text.count(tail) != 1)
                 or text.count(_GUARD) != 1 or text.count(_MCP) != self.tail.count(_MCP)):
             refuse()
-        # A first model choice can insert a native top-level key before
-        # our block. Remove only exact WBP text, then compare parsed tables.
-        body = text.replace(self.header, "", 1).replace(self.tail, "", 1)
+        body = text.replace(self.header, "", 1)
+        if tail:
+            before, _, after = body.partition(tail)
+            if tail != self.tail:
+                # Codex inserts new tables before the trailing TOML comment.
+                # Preserve those bytes. The entire WBP settings block must still
+                # match, and removing it must preserve the native table meanings.
+                added, marker, rest = after.partition(end_line)
+                if not marker or body.count(_END) != 1 or (added and not added.endswith("\n")):
+                    refuse()
+                after = added + rest
+            body = before + after
         full = tomllib.loads(text)
         guarded = tomllib.loads(self.header + self.tail)
         native = tomllib.loads(body)

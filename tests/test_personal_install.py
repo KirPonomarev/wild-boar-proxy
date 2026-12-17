@@ -176,6 +176,54 @@ class InstallTests(unittest.TestCase):
             self.create()
         self.assertTrue(setup.load(self.parent).personal.external)
 
+    def test_native_first_write_before_end_comment_keeps_running_profile_and_restores_settings(self):
+        base = self.create()
+        root = base.root.parent
+        cfg = base.root / "codex-home/config.toml"
+        with patch.dict(os.environ):
+            release.configure_process(root)
+            providers = launcher.DesktopProviders.for_native(root)
+            state = launcher.WorkflowControlState(registry_loader=providers.registry, adapter=providers,
+                                                  live_dispatch_authorized=False)
+            client = launcher.NativeClient(base, state)
+            official = OfficialDesktop(client)
+            app = launcher.Launcher(client, official)
+            first = app.handle({"action": "status"})
+            team = DesktopTeam(client, "chatgpt_only", {"Codex": "orchestrator"}, first["revision"])
+            layer = desktop.Overlay(base, desktop.confirm(base), self.home / "test.sock")
+            layer.install()
+            # The signed config writer inserts a new table before the trailing comment.
+            native = '\n[desktop]\nconversationDetailMode = "STEPS_COMMANDS"\n'
+            guarded = cfg.read_text()
+            content = guarded.removesuffix("# End WBP\n") + native + "# End WBP\n"
+            cfg.write_text(content)
+            with (patch.object(OfficialDesktop, "opened", new=property(lambda _: True)),
+                  patch.object(official, "status", return_value={"desktopState": "running",
+                                                                  "liveMode": "chatgpt_only"})):
+                current = app.handle({"action": "status"})
+                self.assertEqual(current["status"], "ok", current)
+                self.assertEqual(current["desktopState"], "running")
+                self.assertEqual((current["profile"], current["revision"]), (first["profile"], first["revision"]))
+                self.assertFalse(current["externalConsent"])
+                team.verify()
+                desktop.vendor_settings(base)
+                cfg.write_text(content.replace('default_tools_approval_mode = "prompt"',
+                                               'default_tools_approval_mode = "approve"'))
+                denied = app.handle({"action": "status"})
+                self.assertEqual(denied["machine_error_code"], "WBP_LAUNCHER_PROFILE")
+                self.assertIn("закройте окно Custom", denied["human_message"])
+                self.assertNotIn("revision", denied)
+                cfg.write_text(content)
+            for bad in (content.replace('approval_mode = "approve"', 'approval_mode = "prompt"', 1),
+                        content.replace(native, 'unexpected = true\n' + native),
+                        content + "# End WBP\n", content.removesuffix("# End WBP\n"),
+                        content.replace(native, 'mcp_servers.other.command = "elsewhere"\n' + native)):
+                with self.subTest(change=bad[-60:]), self.assertRaises((ValueError, engine.CompanionError)):
+                    layer.plain(bad)
+            layer.restore()
+            self.assertEqual(cfg.read_text(), engine._LOGIN_CONFIG + native)
+            self.assertEqual(app.handle({"action": "status"})["desktopState"], "ready")
+
     def test_client_or_workspace_changed_during_review(self):
         def drift():
             self.current = dict(self.user, workspaceRouting={"chatgptAccountId": "1" + self.user["workspaceRouting"]["chatgptAccountId"][1:]})

@@ -390,6 +390,11 @@ class Launcher:
             self.presented = ""
             if isinstance(error, CompanionError) and error.code == SPEED_UNSUPPORTED:
                 return _blocked("WBP_LAUNCHER_PROFILE", SPEED_MESSAGE)
+            if (request == {"action": "status"} and self.official is not None and self.official.opened
+                    and isinstance(error, CompanionError) and error.code == "WBP_DESKTOP_PROFILE"):
+                return _blocked("WBP_LAUNCHER_PROFILE",
+                                "WBP не подтвердил настройки открытого Codex Custom. "
+                                "Сохраните работу, закройте окно Custom и нажмите «Обновить».")
             if isinstance(error, CompanionError) and error.code == "WBP_COMPANION_PROFILE_UNAVAILABLE":
                 return _blocked("WBP_LAUNCHER_PROFILE",
                                 "Отдельный профиль изменился или недоступен. Запуск остановлен.\n"

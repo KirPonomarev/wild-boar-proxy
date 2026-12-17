@@ -443,7 +443,20 @@ final class BoarPanel: Surface {
             && (selectedMode == "api_only" || snapshot.b("primaryReady"))
             && (selectedMode == "chatgpt_only" || snapshot.b("apiReady"))
     }
+    private var needsAPISetup: Bool {
+        snapshot["externalConsent"] as? Bool == false || (rows.count == 1 && rows[0].actor.b("primary"))
+    }
     @objc func selectLaunchMode() {
+        if needsAPISetup && mode.selectedSegment != 1 {
+            mode.selectedSegment = 1
+            guard valid, waiting.isEmpty else { return }
+            if opened {
+                show("Закройте окно Codex Custom, затем снова выберите режим с API.")
+            } else if !snapshot.b("official") || officialState == "ready" {
+                settings()
+            }
+            return
+        }
         note = ""
         roster.scroll(.zero)
         update()
@@ -473,6 +486,8 @@ final class BoarPanel: Surface {
         let canEdit = idle && (valid || preview) && (!opened || live || settingsOpen)
         let visible = activeRows
         mode.isEnabled = canEdit
+        let canSetUpAPI = valid && (live || (!opened && (!snapshot.b("official") || officialState == "ready")))
+        for i in [0, 2] { mode.setEnabled(!needsAPISetup || canSetUpAPI, forSegment: i) }
         for row in rows {
             row.useDirectRole(directAPI)
             let hidden = !visible.contains(row)
@@ -510,6 +525,11 @@ final class BoarPanel: Surface {
         start.emphasize(verifyingUpdate ? verificationTitle : (opened ? "Перейти в " : "Открыть ") + destination)
         start.toolTip = verifyingUpdate ? "\(verificationTitle) без открытия окна (⌘O)" :
             (opened ? "Вернуться в своё окно (⌘O)" : "Открыть отдельное окно (⌘O)")
+        if opened && !valid && !preview {
+            start.isEnabled = idle
+            start.emphasize("Проверить статус")
+            start.toolTip = "Повторить проверку отдельного окна (⌘O)"
+        }
         if !setupCode.isEmpty {
             let signup = setupCode == "WBP_SETUP_PROFILE_REQUIRED"
             start.emphasize(signup ? "Войти в отдельный профиль" : "Проверить ещё раз")
@@ -607,9 +627,13 @@ final class BoarPanel: Surface {
                 if directAPI {
                     info.stringValue = check + "\nТекст в новом чате получит выбранная API-модель."
                 } else if official && selectedMode != "api_only" {
-                    info.stringValue = snapshot["externalConsent"] as? Bool == false
-                        ? "Профиль готов · Внешние API отключены"
-                        : "Отдельный профиль готов к запуску"
+                    if needsAPISetup {
+                        info.stringValue = snapshot["externalConsent"] as? Bool == false
+                            ? "Внешние API отключены. Выберите режим с API, чтобы разрешить доступ."
+                            : "Для подключения участника выберите режим с API."
+                    } else {
+                        info.stringValue = "Отдельный профиль готов к запуску"
+                    }
                     detail = check + "\nВ активном окне ищите «WBP» в строке меню."
                 } else {
                     info.stringValue = check
@@ -1044,7 +1068,7 @@ final class BoarPanel: Surface {
             }
             return
         }
-        if !setupCode.isEmpty { check(); return }
+        if !setupCode.isEmpty || (opened && !valid) { check(); return }
         if opened { send(["action": "focus"]); return }
         if verifyingUpdate {
             send(["action": "verify_update", "version": snapshot.s("desktopVersion"),
@@ -1064,7 +1088,7 @@ final class BoarPanel: Surface {
         sendRoles("open")
     }
     func openWorkspace() {
-        guard valid && waiting.isEmpty && !opened && mode.isEnabled && mode.isEnabled(forSegment: 2) else { return }
+        guard valid && waiting.isEmpty && !opened && !needsAPISetup && mode.isEnabled && mode.isEnabled(forSegment: 2) else { return }
         mode.selectedSegment = 2
         selectLaunchMode()
         guard snapshot.b("apiReady") && !activeRows.isEmpty else { return }
@@ -1406,11 +1430,8 @@ final class BoarPanel: Surface {
         }
         profile.toolTip = profile.stringValue
         let anyCLI = actors.contains { $0.s("transport") == "cli" }
-        let solo = (actors.count == 1 && actors[0].b("primary")) || (result["externalConsent"] as? Bool == false)
-        for i in [0, 2] { mode.setEnabled(!solo, forSegment: i) }
-        if solo { mode.selectedSegment = 1 }
-        mode.toolTip = result["externalConsent"] as? Bool == false ? "Разрешите внешние API в настройках профиля." :
-            (solo ? "Добавьте участника в настройках, чтобы включить режимы с API." : nil)
+        if needsAPISetup { mode.selectedSegment = 1 }
+        mode.toolTip = needsAPISetup ? "Выберите режим с API, чтобы настроить подключение." : nil
         mode.setLabel(anyCLI && !result.b("official") ? "Codex + агенты" : "Codex + API", forSegment: 0)
         mode.setLabel(anyCLI ? "Только агенты" : "Только API", forSegment: 2)
         if let message = profileMessage {
