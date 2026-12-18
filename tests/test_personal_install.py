@@ -225,6 +225,60 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(cfg.read_text(), engine._LOGIN_CONFIG + native)
             self.assertEqual(app.handle({"action": "status"})["desktopState"], "ready")
 
+    def test_idle_approved_profile_can_recover_an_unaccepted_launch_config(self):
+        base = self.create()
+        root = base.root.parent
+        directory = base.root / "codex-home"
+        config, auth = directory / "config.toml", directory / "auth.json"
+        original_auth = auth.read_bytes(), auth.stat().st_ino
+        original_selection = (self.parent / setup.SELECTOR).read_bytes()
+        incompatible = config.read_bytes() + b'\n[desktop]\nconversationDetailMode = "future-fixture"\n'
+        config.write_bytes(incompatible)
+        with patch.dict(os.environ):
+            release.configure_process(root)
+            providers = launcher.DesktopProviders.for_native(root)
+            state = launcher.WorkflowControlState(registry_loader=providers.registry, adapter=providers,
+                                                  live_dispatch_authorized=False)
+            client = launcher.NativeClient(base, state)
+            official = OfficialDesktop(client)
+            panel = launcher.Launcher(client, official)
+            status = panel.handle({"action": "status"})
+            self.assertEqual(status["machine_error_code"], "WBP_LAUNCHER_PROFILE")
+            self.assertNotIn("revision", status)
+            self.assertEqual(status["preview"]["recoveryKind"], "local_config", status)
+            self.assertEqual(config.read_bytes(), incompatible)
+            with patch.object(desktop, "check_window", return_value=False):
+                busy = panel.handle({"action": "status"})
+                self.assertFalse(busy["preview"].get("canRestore", False))
+                self.assertEqual(panel.handle({"action": "restore_profile"})["status"], "blocked")
+            panel.handle({"action": "status"})
+            config.write_bytes(incompatible + b"# changed after review\n")
+            self.assertEqual(panel.handle({"action": "restore_profile"})["status"], "blocked")
+            self.assertEqual(config.read_bytes(), incompatible + b"# changed after review\n")
+            config.write_bytes(incompatible)
+            panel.handle({"action": "status"})
+            self.assertTrue(panel.handle({"action": "restore_profile"})["restored"])
+            self.assertEqual(panel.handle({"action": "restore_profile"})["status"], "blocked")
+            self.assertEqual(panel.handle({"action": "status"})["desktopState"], "ready")
+            self.assertFalse(official.opened)
+            self.assertEqual(config.read_text(), engine._LOGIN_CONFIG)
+            backup, = (base.root / "runtime").glob("wbp-recovered-*/config.toml")
+            self.assertEqual(backup.read_bytes(), incompatible)
+            self.assertEqual((auth.read_bytes(), auth.stat().st_ino), original_auth)
+            self.assertEqual((self.parent / setup.SELECTOR).read_bytes(), original_selection)
+
+    def test_personal_profile_survives_removal_of_transient_auth_locks(self):
+        base = self.create()
+        directory = base.root / "codex-home"
+        locks = [directory / name for name in ("auth.json.lock", "auth.lock")]
+        for path in locks:
+            path.unlink()
+        base._verify_profile()
+        self.assertTrue(all(not path.exists() for path in locks))
+        locks[0].symlink_to("auth.json")
+        with self.assertRaises(engine.CompanionError):
+            base._verify_profile()
+
     def test_client_or_workspace_changed_during_review(self):
         def drift():
             self.current = dict(self.user, workspaceRouting={"chatgptAccountId": "1" + self.user["workspaceRouting"]["chatgptAccountId"][1:]})

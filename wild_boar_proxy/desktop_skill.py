@@ -14,10 +14,23 @@ import tempfile
 import tomllib
 
 from . import desktop_profile as profile
-from .workflow_companion import _private_directory, _private_file
+from .workflow_companion import _LOGIN_CONFIG, _private_directory, _private_file
 
 _SOURCE = Path(__file__).with_name("desktop_skills") / "wbp/SKILL.md"
 _LIMIT = 16384
+
+
+def _backup_config(base, content: bytes) -> Path:
+    backup = Path(tempfile.mkdtemp(prefix="wbp-recovered-", dir=base.root / "runtime"))
+    path = backup / "config.toml"
+    with path.open("xb") as out:
+        os.fchmod(out.fileno(), 0o600)
+        out.write(content)
+        out.flush()
+        os.fsync(out.fileno())
+    if _private_file(path, 65536) != content:
+        profile.refuse()
+    return backup
 
 
 class SkillLease:
@@ -163,14 +176,8 @@ class InterruptedTeam:
         lease = SkillLease(base)
         previous = tomllib.loads(self.before.decode()).get("developer_instructions") == profile._GUIDE_036
         path = lease.home / "config.toml"
-        backup = Path(tempfile.mkdtemp(prefix="wbp-recovered-", dir=base.root / "runtime"))
-        with (backup / "config.toml").open("xb") as out:
-            os.fchmod(out.fileno(), 0o600)
-            out.write(self.before)
-            out.flush()
-            os.fsync(out.fileno())
-        if (_private_file(backup / "config.toml", 65536) != self.before
-                or not profile.check_window(base.root) or self._guide(lease, previous=previous) != self.skill):
+        backup = _backup_config(base, self.before)
+        if not profile.check_window(base.root) or self._guide(lease, previous=previous) != self.skill:
             profile.refuse()
         profile._swap(path, self.before, self.after)
         try:
@@ -184,4 +191,59 @@ class InterruptedTeam:
         except Exception:
             if profile.check_window(base.root):
                 profile._swap(path, self.after, self.before)
+            raise
+
+
+@dataclass(frozen=True, repr=False)
+class PersonalLaunchConfig:
+    """Rebuild only a verified personal profile's local launch config."""
+
+    before: bytes
+    proof: profile.Inspection
+
+    @classmethod
+    def inspect(cls, base, _actors):
+        from .personal_install import check
+
+        home = base.root / "codex-home"
+        if (base.custom is not True or base.personal is None or base._desktop_config is not None
+                or home.resolve(strict=True) != home or not _private_directory(home)
+                or not profile.check_window(base.root)):
+            profile.refuse()
+        check(base)
+        before = _private_file(home / "config.toml", 65536)
+        if before == _LOGIN_CONFIG.encode():
+            profile.refuse()
+        original = before.decode()
+
+        def verify_baseline(current: str) -> str:
+            if current != original:
+                profile.refuse()
+            return _LOGIN_CONFIG
+
+        # Verify the original pinned login and signed installation with the
+        # proposed configuration in memory. Never run the rejected config.
+        probe = copy(base)
+        probe._desktop_config = verify_baseline
+        return cls(before, profile.inspection(probe))
+
+    def restore(self, base, actors):
+        from .personal_install import check
+
+        if self != self.inspect(base, actors):
+            profile.refuse()
+        path = base.root / "codex-home/config.toml"
+        after = _LOGIN_CONFIG.encode()
+        _backup_config(base, self.before)
+        check(base)
+        if not profile.check_window(base.root):
+            profile.refuse()
+        profile._swap(path, self.before, after)
+        try:
+            check(base)
+            if profile.inspection(base) != self.proof or not profile.check_window(base.root):
+                profile.refuse()
+        except Exception:
+            if profile.check_window(base.root):
+                profile._swap(path, after, self.before)
             raise

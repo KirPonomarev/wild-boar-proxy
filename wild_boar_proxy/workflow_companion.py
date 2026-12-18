@@ -361,7 +361,13 @@ class WorkflowCompanion:
             ):
                 raise error
             for name in ("auth.json.lock", "auth.lock", "installation_id"):
-                info = (profile / name).lstat()
+                try:
+                    info = (profile / name).lstat()
+                except FileNotFoundError:
+                    if self.personal is None or name == "installation_id":
+                        raise
+                    # The engine may remove its own transient locks on exit.
+                    continue
                 if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
                     raise error
             # Keep ordinary selections made in the official client. A model

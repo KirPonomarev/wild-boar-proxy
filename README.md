@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.42**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.43**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.42 · Graphite Compact for macOS.** The Apple Silicon DMG targets
+**0.9.43 · Graphite Compact for macOS.** The Apple Silicon DMG targets
 macOS 14.0 for both WBP interfaces. This is a compilation target.
 The separately installed official Codex client has its own requirements.
 Keep an existing approved
@@ -140,6 +140,11 @@ The 1180 × 620 launcher and settings window support 976 × 560. When the
 controller can read the roster but cannot verify the profile, you can still
 inspect settings, choose roles and check diagnostics. Launch remains blocked.
 A fresh check can reset local choices after the profile or team changes.
+If the signed client and pinned login still match, a rejected personal launch
+configuration can be repaired from **Восстановить профиль** with Custom closed.
+WBP backs up the old configuration inside that profile before restoring the
+enrollment settings. Choices stored in that configuration can be set again
+in Codex. The repair leaves the account, chats and provider keys in place.
 
 On a new Mac, the first status check distinguishes missing Python, a
 missing or unverified client, an offline deployment and a missing profile

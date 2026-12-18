@@ -148,10 +148,11 @@ class Launcher:
             # Fresh, public, editable selections only. No launch revision, no
             # identity claim and no fallback to another desktop or API window.
             from .desktop_direct import InterruptedDirect
-            from .desktop_skill import InterruptedTeam
+            from .desktop_skill import InterruptedTeam, PersonalLaunchConfig
+            recovery_kind = ""
             if (self.client.process is None and engine is self.client.companion
                     and not self.official.problem):
-                for kind in (InterruptedDirect, InterruptedTeam):
+                for kind in (InterruptedDirect, InterruptedTeam, PersonalLaunchConfig):
                     if kind is InterruptedDirect and not desktop_supported:
                         continue
                     try:
@@ -160,10 +161,19 @@ class Launcher:
                         continue
                     self.recovery = revision, pending, team
                     public.update(canRestore=True, profile=binding.label)
+                    recovery_kind = "local_config" if kind is PersonalLaunchConfig else "session"
                     break
             public.update(primaryReady=False, apiReady=False)
-            message = ("Остались временные настройки прошлого сеанса WBP."
-                       if self.recovery else "Отдельный профиль недоступен. Закройте окно Custom и повторите проверку.")
+            if recovery_kind:
+                public["recoveryKind"] = recovery_kind
+            if recovery_kind == "local_config":
+                message = "Кабан не может загрузить настройки запуска отдельного профиля. Нажмите «Восстановить профиль»."
+            elif recovery_kind == "session":
+                message = "Остались временные настройки прошлого сеанса WBP."
+            elif self.official.problem:
+                message = "Сохраните работу в Custom и перезапустите Кабан, чтобы проверить восстановление."
+            else:
+                message = "Кабан не подтвердил файлы отдельного профиля. Закройте Custom, если оно открыто, и повторите проверку."
             return {**_blocked("WBP_LAUNCHER_PROFILE", message), "preview": public}
         desktop = {}
         if self.official is not None and (self.client.process is None or self.official.opened):

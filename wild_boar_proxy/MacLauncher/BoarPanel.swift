@@ -264,6 +264,7 @@ final class BoarPanel: Surface {
     let cost = label("", 12, .regular, Graphite.small)
     private var preview = false
     private var canRestore: Bool { preview && snapshot.b("canRestore") && !opened }
+    private var canRepairConfig: Bool { canRestore && snapshot.s("recoveryKind") == "local_config" }
     var confirmRestore: (@escaping (Bool) -> Void) -> Void = { $0(false) }
     var confirmDirectTest: (@escaping (Bool) -> Void) -> Void = { $0(false) }
     let preferences = Click("Настройки", "start-settings", symbol: "gearshape", flat: true)
@@ -347,10 +348,12 @@ final class BoarPanel: Surface {
         recheck.style(.recheck,"arrow.right")
         recheck.bind { [weak self] in self?.review() }
         confirmRestore = { [weak self] reply in
-            guard let window = self?.window else { reply(false); return }
+            guard let self, let window = self.window else { reply(false); return }
             let alert = NSAlert()
-            alert.messageText = "Завершить прерванный сеанс WBP?"
-            alert.informativeText = "WBP уберёт свои временные настройки из отдельного профиля и заново проверит его. Вход и история сохранятся. Codex останется закрытым."
+            alert.messageText = self.canRepairConfig ? "Восстановить настройки запуска?" : "Завершить прерванный сеанс WBP?"
+            alert.informativeText = self.canRepairConfig
+                ? "Кабан сохранит копию текущего файла и вернёт исходные настройки запуска отдельного Codex. Выбор модели и другие настройки Codex из этого файла придётся применить заново. Вход, чаты и ключи API сохранятся."
+                : "WBP уберёт свои временные настройки из отдельного профиля и заново проверит его. Вход и история сохранятся. Codex останется закрытым."
             alert.addButton(withTitle: "Восстановить")
             alert.addButton(withTitle: "Отмена")
             alert.beginSheetModal(for: window) { reply($0 == .alertFirstButtonReturn) }
@@ -521,7 +524,7 @@ final class BoarPanel: Surface {
         storage.isHidden = !offerFolder || valid || opened
         storage.isEnabled = idle && !storage.isHidden
         preferences.isEnabled = canEdit || (idle && valid && !snapshot.b("official"))
-        start.isEnabled = idle && (!setupCode.isEmpty || verifyingUpdate || offerAPISetup || ((opened || ready) && officialState != "blocked"
+        start.isEnabled = idle && (canRepairConfig || !setupCode.isEmpty || verifyingUpdate || offerAPISetup || ((opened || ready) && officialState != "blocked"
             && (valid || snapshot.s("helperMode") == "settings")))
         profileButton.isEnabled = preferences.isEnabled || (idle && !accountState.isEmpty)
         profileButton.title = valid || !accountState.isEmpty || (preview && !snapshot.s("profile").isEmpty) ? profile.stringValue :
@@ -545,12 +548,16 @@ final class BoarPanel: Surface {
             start.emphasize("Настроить API")
             start.toolTip = "Открыть настройки провайдера и модели"
         }
+        if canRepairConfig {
+            start.emphasize("Восстановить профиль")
+            start.toolTip = "Проверить и восстановить настройки запуска отдельного Codex"
+        }
         if opened && !valid && !preview {
             start.isEnabled = idle
             start.emphasize("Проверить статус")
             start.toolTip = "Повторить проверку отдельного окна (⌘O)"
         }
-        start.glyph = clientMissing ? "arrow.up.right" : "play"
+        start.glyph = clientMissing ? "arrow.up.right" : canRepairConfig ? "arrow.uturn.backward" : "play"
         info.isSelectable = clientMissing
         if clientMissing {
             start.emphasize("Скачать Codex")
@@ -572,11 +579,12 @@ final class BoarPanel: Surface {
         cost.stringValue = selectedMode != "chatgpt_only" && visible.contains { $0.actor.s("transport") == "api" }
             ? "Запросы к API платные" : ""
         recheck.isEnabled = idle && (!opened || nextMode || rolesChanged)
-        recheck.title = nextMode ? "Вернуть" : rolesChanged ? "Применить" : canRestore ? "Восстановить" : "Проверить"
+        recheck.title = nextMode ? "Вернуть" : rolesChanged ? "Применить" :
+            canRestore && !canRepairConfig ? "Восстановить" : "Проверить"
         recheck.setAccessibilityLabel(recheck.title)
         recheck.toolTip = nextMode ? "Показать режим открытого окна" :
             rolesChanged ? "Применить роли в открытом окне без перезапуска" :
-            canRestore ? "Проверить и убрать только временные настройки WBP" : "Повторить проверку"
+            canRestore && !canRepairConfig ? "Проверить и убрать только временные настройки WBP" : "Повторить проверку"
         info.textColor = .secondaryLabelColor
         var detail: String?
         if !idle {
@@ -592,7 +600,8 @@ final class BoarPanel: Surface {
         } else {
             progress.stopAnimation(nil)
             if preview && !opened {
-                info.stringValue = canRestore ? "Сеанс WBP не завершён" : "Профиль не подтверждён"
+                info.stringValue = canRepairConfig ? "Проверьте настройки запуска" :
+                    canRestore ? "Сеанс WBP не завершён" : "Профиль не подтверждён"
                 info.textColor = .systemRed
             } else if !note.isEmpty {
                 info.stringValue = note
@@ -899,9 +908,14 @@ final class BoarPanel: Surface {
             return
         }
         if rolesChanged { sendRoles("apply_roles"); return }
-        guard canRestore else { check(); return }
+        guard canRestore && !canRepairConfig else { check(); return }
+        restoreProfile()
+    }
+    private func restoreProfile() {
+        let kind = snapshot.s("recoveryKind")
         confirmRestore { [weak self] confirmed in
-            guard let self, confirmed, self.waiting.isEmpty, self.canRestore else { return }
+            guard let self, confirmed, self.waiting.isEmpty, self.canRestore,
+                  self.snapshot.s("recoveryKind") == kind else { return }
             self.send(["action": "restore_profile"])
         }
     }
@@ -1079,7 +1093,7 @@ final class BoarPanel: Surface {
             "Профиль    " + name, "Подключение API    " + api,
             valid ? "Последняя проверка    " + checkedAt : "",
             info.toolTip ?? info.stringValue,
-            monitor.plot.statusText,
+            preview ? "Код проверки    WBP_LAUNCHER_PROFILE" : monitor.plot.statusText,
             "График учитывает обращения к API через WBP. Обычные ответы Codex идут напрямую. " +
             "Среднее время рассчитано по успешным ответам. Отмены не входят в долю успеха."
         ].filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -1095,6 +1109,7 @@ final class BoarPanel: Surface {
     func launch() {
         guard start.isEnabled else { return }
         if clientMissing { downloadCodex(); return }
+        if canRepairConfig { restoreProfile(); return }
         switch accountState {
         case "select": chooseProfile(); return
         case "out": accountRequest("profile_renew"); return
@@ -1566,7 +1581,7 @@ final class BoarPanel: Surface {
         }
         progress.rect(side,statusY-8,16,16)
         checked.rect(side,statusY-7,14,14)
-        let buttonWidth: CGFloat = canRestore ? 127 : 109
+        let buttonWidth: CGFloat = canRestore && !canRepairConfig ? 127 : 109
         recheck.rect(side+col-buttonWidth,statusY-14,buttonWidth,28)
         let shift: CGFloat = checked.isHidden && progress.isHidden ? 0 : 22
         let available = col-shift-(recheck.isHidden ? 0 : buttonWidth+8)

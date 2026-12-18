@@ -1669,6 +1669,21 @@ struct StartChecks {
         view.receive(["status":"ok","restored":true])
         _ = expect("status")
         view.receive(upgrade)
+        var damaged = interrupted
+        preview["recoveryKind"] = "local_config"
+        damaged["preview"] = preview
+        refresh(damaged)
+        require(view.start.title == "Восстановить профиль" && view.start.isEnabled && !view.ready)
+        require(view.recheck.title == "Проверить")
+        view.confirmRestore = { $0(false) }
+        click(view.start)
+        require(packets.isEmpty)
+        view.confirmRestore = { $0(true) }
+        click(view.start)
+        require(expect("restore_profile").count == 1)
+        view.receive(["status":"ok","machine_error_code":"OK","restored":true])
+        _ = expect("status")
+        view.receive(upgrade)
         require(view.ready && view.start.isEnabled && packets.isEmpty)
         host.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
         require(packets.isEmpty && view.start.isEnabled && view.mode.isEnabled,
