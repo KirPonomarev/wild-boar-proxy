@@ -70,4 +70,4 @@ We introduce external-models first as a bounded compatibility adapter contract.
   - `CANON.md`
   - `RUNTIME_CONTRACT.md`
   - `COMMAND_API.md`
-  - `EXTERNAL_AGENT_LAB.md`
+  - [EXTERNAL_AGENT_LAB.md](../external_agent_lab/EXTERNAL_AGENT_LAB.md)

@@ -74,19 +74,19 @@ HISTORICAL_SOURCES = [
     },
     {
         "id": "external_lab_readme",
-        "path": "EXTERNAL_AGENT_LAB.md",
+        "path": "external_agent_lab/EXTERNAL_AGENT_LAB.md",
         "kind": "markdown_seed",
         "summary": "isolated lane boundary and non-integration narrative",
     },
     {
         "id": "external_lab_audit",
-        "path": "EXTERNAL_AGENT_LAB_AUDIT.md",
+        "path": "external_agent_lab/EXTERNAL_AGENT_LAB_AUDIT.md",
         "kind": "markdown_seed",
         "summary": "isolated lane audit and truth relock narrative",
     },
     {
         "id": "external_lab_acceptance_verification",
-        "path": "external_agent_lab_acceptance_verification.md",
+        "path": "external_agent_lab/external_agent_lab_acceptance_verification.md",
         "kind": "markdown_seed",
         "summary": "unittest-first acceptance verification narrative",
     },
