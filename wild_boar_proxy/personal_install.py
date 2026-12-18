@@ -291,15 +291,29 @@ def _publish(parent: Path, selected: dict) -> None:
             path.unlink(missing_ok=True)
 
 
+def _check_setup_directory(path: Path) -> None:
+    info = path.lstat()
+    if (path.resolve(strict=True) != path or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.getuid() or info.st_mode & 0o022):
+        raise ValueError("Invalid local setup directory")
+
+
 def _create(parent: Path, label: str, channel, *, adding_to: str | None = None) -> None:
     from .native_launcher import controller_lease
     label = accounts._name(label)
     ancestor = parent.parent
-    info = ancestor.lstat()
-    if (ancestor.resolve(strict=True) != ancestor or not stat.S_ISDIR(info.st_mode)
-            or info.st_uid != os.getuid() or info.st_mode & 0o022):
-        raise ValueError("Invalid Application Support directory")
-    parent.mkdir(mode=0o700, exist_ok=True)
+    try:
+        if adding_to is None and _absent(ancestor):
+            library = ancestor.parent
+            _check_setup_directory(library.parent)
+            library.mkdir(mode=0o700, exist_ok=True)
+            _check_setup_directory(library)
+            ancestor.mkdir(mode=0o700, exist_ok=True)
+        _check_setup_directory(ancestor)
+        parent.mkdir(mode=0o700, exist_ok=True)
+    except (OSError, ValueError, RuntimeError) as error:
+        raise CompanionError("WBP_SETUP_STORAGE_ACCESS",
+                             "Не удалось подготовить папку настроек WBP.") from error
     _check_parent(parent, empty=adding_to is None)
     with controller_lease(parent), contextlib.ExitStack() as stack:
         _check_parent(parent, empty=adding_to is None)
@@ -476,6 +490,10 @@ def setup(parent: Path, source: BinaryIO, sink: BinaryIO) -> int:
         "WBP_SETUP_DUPLICATE": "Этот аккаунт с той же рабочей областью уже есть. Выберите его в списке профилей.",
         "WBP_SETUP_TIMEOUT": "Время подтверждения истекло. Начните вход заново.",
         "WBP_SETUP_BUSY": "Вход уже выполняется в другом окне WBP.",
+        "WBP_SETUP_STORAGE_ACCESS": (
+            "WBP не смог подготовить папку «Library/Application Support» в домашней папке. "
+            "Проверьте доступ и начните вход заново."
+        ),
     }
     if code not in messages:
         code = "WBP_SETUP_UNVERIFIED"

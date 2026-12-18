@@ -163,6 +163,43 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(desktop.inspection(setup.load(self.parent)), state)
         setup.before_launch(base, state)
 
+    def test_enrollment_creates_storage_in_an_empty_home(self):
+        support = self.parent.parent
+        support.rmdir()
+        support.parent.rmdir()
+
+        base = self.create()
+
+        self.assertEqual(base.label, "Мой профиль")
+        for folder in (support.parent, support, self.parent):
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+
+    def test_enrollment_rejects_noncanonical_or_shared_storage(self):
+        support = self.parent.parent
+        support.rmdir()
+        library = support.parent
+        library.rmdir()
+        other = self.home / "other"
+        other.mkdir(mode=0o700)
+        library.symlink_to(other, target_is_directory=True)
+        with self.assertRaises(engine.CompanionError) as link:
+            self.create()
+        self.assertEqual(link.exception.code, "WBP_SETUP_STORAGE_ACCESS")
+        self.assertFalse(list(other.iterdir()))
+        library.unlink()
+        library.mkdir(mode=0o755)
+        support.mkdir()
+        support.chmod(0o777)
+        with self.assertRaises(engine.CompanionError) as shared:
+            self.create()
+        self.assertEqual(shared.exception.code, "WBP_SETUP_STORAGE_ACCESS")
+        self.assertEqual(support.stat().st_mode & 0o777, 0o777)
+        self.assertFalse(self.parent.exists())
+        self.signature.assert_not_called()
+        support.rmdir()
+        self.create()
+        self.assertEqual(library.stat().st_mode & 0o777, 0o755)
+
     def test_review_is_mandatory_and_exclusive(self):
         def pending():
             self.assertFalse((self.parent / setup.SELECTOR).exists())
@@ -754,7 +791,6 @@ def simulated_lifecycle():
                 or not (home.parent / "lifecycle simulator").is_file()):
             raise AssertionError("Invalid fixture")
         test.home, test.parent = home, (home / release.DEPLOYMENT_CONFIG).parent
-        test.parent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (patch.object(release.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(home))),
               patch.object(desktop, "APP", home),
               patch.object(release, "load_deployment", side_effect=AssertionError),
