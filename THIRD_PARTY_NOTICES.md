@@ -1,37 +1,30 @@
 <!-- SPDX-FileCopyrightText: 2026 Kirill Ponomarev -->
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 
-# Third Party Notices
+# Licensing / Лицензии
 
-Repo-authored Wild Boar Proxy material is licensed separately under
-`AGPL-3.0-or-later`.
+Wild Boar Proxy code and documentation © 2026 Kirill Ponomarev · [AGPL-3.0-or-later](LICENSE) since 2026-05-05 · [Last MIT version](https://github.com/KirPonomarev/wild-boar-proxy/tree/pre-agpl-mit-final)
 
-Third-party components remain under their own upstream license terms.
+Код и документация Wild Boar Proxy доступны по [AGPL-3.0-or-later](LICENSE) с 5 мая 2026 года. [Последняя версия под MIT](https://github.com/KirPonomarev/wild-boar-proxy/tree/pre-agpl-mit-final).
 
-At the time of this repo license switch, no vendored `CLIProxyAPI` source tree
-is included in this repository.
+## Network access / Доступ по сети
 
-## CLIProxyAPI
+If users interact with a modified version over a network, prominently offer them the corresponding source at no charge ([§13](LICENSE#L540)). Link to the exact deployed revision, including changes and required build, installation and run scripts, from the service interface and deployment documentation.
 
-- Project: `router-for-me/CLIProxyAPI`
-- Role in this project: proxy engine
-- Expected usage: external dependency or bundled helper
-- Upstream license at bootstrap time: MIT
-- Boundary: upstream engine dependency; not relicensed by the Wild Boar Proxy
-  repo license switch
+При доступе пользователей к изменённой версии по сети разместите в интерфейсе и документации сервиса заметную ссылку на бесплатную копию исходного кода ([§13](LICENSE#L540)). Укажите точную ревизию и включите все изменения и необходимые скрипты сборки, установки и запуска.
 
-If the engine is bundled into a release artifact, the corresponding upstream
-license text must ship with that artifact.
+## Third-party components / Сторонние компоненты
 
-## Optional CPython distribution for local arm64 builds
+Keep the original notices when redistributing these components. При распространении компонентов сохраните исходные уведомления.
 
-The local Apple Silicon build can include CPython 3.14.11 from
-[Astral python-build-standalone, release 20261211](https://github.com/astral-sh/python-build-standalone/releases/tag/20261211).
-The input is `cpython-3.14.11+20261211-aarch64-apple-darwin-pgo+lto-full.tar.zst`
-with SHA-256 `c88fd7744ea4bed98844996d84e43656545c247fe708ee040fdc57e93acff07e`.
-The interpreter and selected standard-library files are copied unmodified.
-The distribution's notices are included under
-`Contents/Resources/Python/licenses/` and
-`Contents/Resources/Python/lib/python3.14/LICENSE.txt` inside the bundle.
-Pip, development headers, Tcl/Tk, site packages and the upstream test suite
-are excluded. No interpreter archive is checked into this repository.
+| Component / Компонент | License / Лицензия |
+| --- | --- |
+| [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | [MIT](LICENSES/CLIProxyAPI-MIT.txt) |
+| [Phosphor Icons](https://github.com/phosphor-icons/core) | [MIT](LICENSES/Phosphor-MIT.txt) |
+| [Iosevka Term](https://github.com/be5invis/Iosevka) | [SIL OFL 1.1](wild_boar_proxy/Graphite/OFL.md) |
+| [CPython 3.14.11](https://github.com/astral-sh/python-build-standalone/releases/tag/20261211) | [PSF and bundled licenses / PSF и лицензии компонентов](https://docs.python.org/3.14/license.html) |
+
+When Python is bundled, its notices are inside the app. Если Python входит в сборку, его лицензии находятся внутри приложения.
+
+- `Contents/Resources/Python/lib/python3.14/LICENSE.txt`
+- `Contents/Resources/Python/licenses/`

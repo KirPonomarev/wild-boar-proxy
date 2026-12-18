@@ -24,7 +24,7 @@ APP = "WildBoarProxy.app"
 APPLICATIONS = Path("/Applications")
 SOURCE = "https://github.com/KirPonomarev/wild-boar-proxy"
 INPUTS = ("wild_boar_proxy", "wbp_codex_auth_command.py", "CANON.md", "README.md",
-          "LICENSE", "NETWORK_SOURCE_OFFER.md", "THIRD_PARTY_NOTICES.md", "EXPERIMENT_NOTICE.md")
+          "LICENSE", "THIRD_PARTY_NOTICES.md")
 GUIDE = "Установка.txt"
 NOTICES = ("LICENSE", "THIRD_PARTY_NOTICES.md", GUIDE)
 LAUNCHER = "Contents/MacOS/WildBoarProxy"

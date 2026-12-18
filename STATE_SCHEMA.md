@@ -92,7 +92,7 @@ Lifecycle values stored in `pool`:
 - `retired`
 
 `manual_hold` is a required registry field.
-Transition and routing semantics for hold are defined in `STATE_TRANSITIONS.md`.
+Transition and routing semantics for hold are defined in [STATE_TRANSITIONS.md](docs/STATE_TRANSITIONS.md).
 
 ## Runtime state
 

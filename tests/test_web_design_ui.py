@@ -12358,53 +12358,22 @@ if (nodes.diagnosticsRecordsModeChip.lastElementChild.textContent !== "отло�
         readme = (ROOT / "README.md").read_text()
         combined = readme + "\n" + html
 
-        self.assertIn("## First useful release claim matrix", readme)
-        self.assertIn(
-            "`Review packet preview`: supported; local JSON review packet only",
-            readme,
-        )
-        self.assertIn(
-            "`Exact-text safe apply`: supported; one exact text change only, with receipt and recovery",
-            readme,
-        )
-        self.assertIn(
-            "`Import-existing lane`: supported; explicit confirm required, narrow lane only",
-            readme,
-        )
-        self.assertIn(
-            "`DOCX export baseline`: not claimed in this first useful release",
-            readme,
-        )
-        self.assertIn(
-            "`Markdown export`: not claimed in this first useful release",
-            readme,
-        )
-        self.assertIn(
-            "`Text export`: not claimed in this first useful release",
-            readme,
-        )
-        self.assertIn("`DOCX review import`: not supported yet", readme)
-        self.assertIn("`Word / Google Docs roundtrip`: not claimed", readme)
-        self.assertIn("`Structural auto-apply`: not claimed", readme)
-        self.assertIn("`Mass apply`: not claimed", readme)
-        self.assertIn("`Full sync`: not claimed", readme)
-
-        self.assertIn(
-            "supported · local JSON review packet only",
-            html,
-        )
-        self.assertIn(
-            "supported · one exact text change only, with receipt and recovery",
-            html,
-        )
-        self.assertIn(
-            "supported · explicit confirm required, narrow lane only",
-            html,
-        )
-        self.assertIn("DOCX review import", html)
-        self.assertIn("not supported yet", html)
-        self.assertIn("Word / Google Docs roundtrip", html)
-        self.assertIn("not claimed", html)
+        # Each capability must be paired with its actual limitation in the UI.
+        for feature, status in (
+            ("review packet preview", "supported · local JSON review packet only"),
+            ("exact-text safe apply", "supported · one exact text change only, with receipt and recovery"),
+            ("import-existing lane", "supported · explicit confirm required, narrow lane only"),
+            ("DOCX export baseline", "not claimed in this first useful release"),
+            ("Markdown export", "not claimed in this first useful release"),
+            ("Text export", "not claimed in this first useful release"),
+            ("DOCX review import", "not supported yet"),
+            ("Word / Google Docs roundtrip", "not claimed"),
+            ("Structural auto-apply", "not claimed"),
+            ("Mass apply", "not claimed"),
+            ("Full sync", "not claimed"),
+        ):
+            with self.subTest(feature=feature):
+                self.assertIn(f"<span>{feature}</span><strong>{status}</strong>", html)
 
         for forbidden in (
             "DOCX review import supported",
@@ -12414,7 +12383,7 @@ if (nodes.diagnosticsRecordsModeChip.lastElementChild.textContent !== "отло�
             "full sync supported",
             "import-existing lane supported without explicit confirm",
         ):
-            self.assertNotIn(forbidden, combined)
+            self.assertNotIn(forbidden.casefold(), combined.casefold())
 
     def test_settings_data_layout_subflow_is_bounded_and_section_routed(self) -> None:
         html = (WEB_DESIGN_UI / "index.html").read_text()
