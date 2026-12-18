@@ -54,6 +54,15 @@ class CapabilityEntry:
 # Must be refreshed by live discovery before PHYSICAL_PROVEN.
 CATALOG: list[CapabilityEntry] = [
     CapabilityEntry(
+        provider="deepseek", upstream_model="deepseek-flash",
+        wbp_alias="DIP", modalities=("text",),
+        tool_capable=True, streaming=True,
+        thinking_dialect="deepseek_thinking", web_search=False,
+        context_window=1000000, intelligence_levels=("default", "fast", "high", "max"),
+        proof_level="DECLARED",
+        docs_source="https://api-docs.deepseek.com/quick_start/pricing/",
+    ),
+    CapabilityEntry(
         provider="deepseek", upstream_model="deepseek-chat",
         wbp_alias="DIP", modalities=("text",),
         tool_capable=True, streaming=True,
@@ -144,6 +153,7 @@ INTELLIGENCE_MAPPINGS: dict[str, dict[str, str | None]] = {
     f"kimi-k2.6": {"default": None, "fast": "disabled", "high": "enabled"},
     f"glm-4.6": {"default": None, "fast": "disabled", "high": "enabled", "max": "enabled"},
     "deepseek-chat": {"default": None, "fast": "disabled", "high": "high", "max": "max"},
+    "deepseek-flash": {"default": None, "fast": "disabled", "high": "high", "max": "max"},
     "qwen3-max": {"default": None, "fast": "disabled", "high": "enabled"},
 }
 

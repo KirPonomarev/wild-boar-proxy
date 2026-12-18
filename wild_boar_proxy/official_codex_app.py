@@ -21,6 +21,11 @@ DEFAULT_OFFICIAL_CODEX_APP_PATHS = (
     Path("/Applications/Codex.app"),
     Path.home() / "Applications/Codex.app",
 )
+BUNDLED_CODEX_CLI_PATHS = (
+    Path("Contents/Resources/codex-cli/bin/codex"),
+    Path("Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
+    Path("Contents/Resources/codex"),
+)
 CODE_SIGN_TIMEOUT_SECONDS = 10.0
 
 
@@ -32,10 +37,15 @@ class OfficialCodexAppError(RuntimeError):
 
 def app_root_for_path(path: Path) -> Path | None:
     candidate = path.expanduser().resolve(strict=False)
-    for item in (candidate, *candidate.parents):
-        if item.suffix == ".app" and (item / "Contents").is_dir():
-            return item
-    return None
+    app_roots = [
+        item
+        for item in (candidate, *candidate.parents)
+        if item.suffix == ".app" and (item / "Contents").is_dir()
+    ]
+    return next(
+        (app for app in app_roots if candidate.relative_to(app) in BUNDLED_CODEX_CLI_PATHS),
+        app_roots[0] if app_roots else None,
+    )
 
 
 def _codesign_team_id(app_path: Path) -> tuple[str, str]:
@@ -75,7 +85,21 @@ def _codesign_valid(app_path: Path) -> tuple[bool, str]:
     return result.returncode == 0, "" if result.returncode == 0 else "codesign_verify_failed"
 
 
-def attest_official_codex_app(app_path: Path) -> dict[str, Any]:
+def _is_bundled_executable(app: Path, candidate: Path) -> bool:
+    try:
+        executable = candidate.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    return (
+        executable.is_relative_to(app)
+        and executable.is_file()
+        and os.access(executable, os.X_OK)
+    )
+
+
+def attest_official_codex_app(
+    app_path: Path, *, preferred_cli: Path | None = None
+) -> dict[str, Any]:
     app = app_path.expanduser().resolve(strict=False)
     packet: dict[str, Any] = {
         "packet_kind": "wbp_official_codex_app_attestation",
@@ -125,13 +149,21 @@ def attest_official_codex_app(app_path: Path) -> dict[str, Any]:
         packet["machine_error_code"] = "OFFICIAL_CODEX_APP_SIGNATURE_INVALID"
         return packet
     app_executable = app / "Contents/MacOS" / executable_name
-    cli_path = app / "Contents/Resources/codex"
+    cli_candidates = [app / path for path in BUNDLED_CODEX_CLI_PATHS]
+    if preferred_cli is not None and preferred_cli in cli_candidates:
+        cli_candidates.remove(preferred_cli)
+        cli_candidates.insert(0, preferred_cli)
+    cli_path = next(
+        (path for path in cli_candidates if _is_bundled_executable(app, path)), None
+    )
     packet["app_executable"] = str(app_executable)
     packet["app_executable_present"] = bool(
-        executable_name and app_executable.is_file() and os.access(app_executable, os.X_OK)
+        executable_name
+        and executable_name == Path(executable_name).name
+        and _is_bundled_executable(app, app_executable)
     )
-    packet["cli_path"] = str(cli_path)
-    packet["cli_executable"] = cli_path.is_file() and os.access(cli_path, os.X_OK)
+    packet["cli_path"] = str(cli_path) if cli_path else ""
+    packet["cli_executable"] = cli_path is not None
     if not packet["app_executable_present"] or not packet["cli_executable"]:
         packet["machine_error_code"] = "OFFICIAL_CODEX_APP_EXECUTABLE_MISSING"
         return packet
@@ -159,21 +191,31 @@ def resolve_official_codex_app(
     *,
     candidates: Sequence[Path] | None = None,
 ) -> dict[str, Any]:
+    source = os.environ if env is None else env
+    explicit_bin = str(source.get("WBP_CODEX_BIN") or "").strip()
+    explicit_app = str(source.get("WBP_CODEX_APP_PATH") or "").strip()
+    preferred_cli = (
+        Path(explicit_bin).expanduser().resolve(strict=False)
+        if explicit_bin and not explicit_app and candidates is None
+        else None
+    )
     attempted: list[dict[str, Any]] = []
-    for app_path in candidates or official_codex_app_candidates(env):
-        packet = attest_official_codex_app(Path(app_path))
+    app_paths = candidates if candidates is not None else official_codex_app_candidates(source)
+    for app_path in app_paths:
+        packet = attest_official_codex_app(Path(app_path), preferred_cli=preferred_cli)
         attempted.append(packet)
         if packet.get("status") == "ok":
             return {**packet, "candidate_count": len(attempted)}
-    machine_error_code = (
-        str(attempted[-1].get("machine_error_code"))
-        if attempted
-        else "OFFICIAL_CODEX_APP_PATH_INVALID"
+    present_failure = next(
+        (packet for packet in attempted if packet["app_present"]),
+        attempted[-1] if attempted else {},
     )
     return {
         "packet_kind": "wbp_official_codex_app_attestation",
         "status": "blocked",
-        "machine_error_code": machine_error_code,
+        "machine_error_code": present_failure.get(
+            "machine_error_code", "OFFICIAL_CODEX_APP_PATH_INVALID"
+        ),
         "candidate_count": len(attempted),
         "attempted_paths": [str(item.get("app_path") or "") for item in attempted],
         "cli_path": "",

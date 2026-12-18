@@ -12,6 +12,7 @@ import sys
 import tempfile
 from pathlib import Path
 import unittest
+from unittest import mock
 
 from wild_boar_proxy import real_custom_codex_hook_proof as proof
 from wild_boar_proxy import router_hook_entry as hook_entry
@@ -308,11 +309,83 @@ def _assert_no_prompt_route_or_secret(
 
 
 class UserPromptSubmitHookProducerTests(unittest.TestCase):
+    def _startup_probe(self, outcomes, *, handshake=True, exited=False, budget=3.0):
+        """Use a synthetic child and clock. No installed Codex or profile is consulted."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            paths = _paths(root)
+            sock_dir = root / "probe"
+            sock_dir.mkdir()
+            (sock_dir / "hooks.sock").touch()
+            process = mock.Mock()
+            process.poll.return_value = 1 if exited else None
+            command = "fixture"
+            hook = {"key": producer.hook_trust_key_for_paths(paths), "command": command,
+                    "currentHash": TEST_CODEX_CURRENT_HASH, "trustStatus": "untrusted"}
+            clock = mock.Mock()
+            elapsed = 0.0
+
+            def advance(seconds):
+                nonlocal elapsed
+                self.assertGreater(seconds, 0)
+                elapsed += seconds
+                self.assertLessEqual(elapsed, budget + 0.001)
+
+            clock.monotonic.side_effect = lambda: elapsed
+            clock.sleep.side_effect = advance
+            attempts = []
+            for outcome in outcomes:
+                candidate = mock.MagicMock()
+                candidate.__enter__.return_value = candidate
+                candidate.connect.side_effect = outcome
+                attempts.append(candidate)
+            with (mock.patch.object(producer, "_codex_app_server_binary", return_value=root / "fixture"),
+                  mock.patch.object(producer, "time", clock),
+                  mock.patch.object(producer.tempfile, "mkdtemp", return_value=str(sock_dir)),
+                  mock.patch.object(producer.subprocess, "Popen", return_value=process) as launch,
+                  mock.patch.object(producer.socket, "socket", side_effect=attempts) as sockets,
+                  mock.patch.object(producer, "_websocket_upgrade", return_value=handshake) as upgrade,
+                  mock.patch.object(producer, "_websocket_send_json") as send,
+                  mock.patch.object(producer, "_websocket_recv_json", return_value={
+                      "id": 2, "result": {"data": [{"hooks": [hook]}]}
+                  })):
+                result = producer._probe_codex_hook_current_hash(
+                    paths=paths, command=command, timeout_seconds=budget)
+            launch.assert_called_once()
+            for sock in attempts[:sockets.call_count]:
+                sock.__exit__.assert_called_once()
+            return result, sockets.call_count, upgrade.call_count, [c.args[1]["method"] for c in send.call_args_list]
+
+    def test_waits_until_unix_socket_accepts_before_first_hook_request(self):
+        result, calls, handshakes, methods = self._startup_probe(
+            [ConnectionRefusedError(), FileNotFoundError(), None])
+        self.assertEqual((calls, handshakes), (3, 1))
+        self.assertEqual(methods, ["initialize", "initialized", "hooks/list"])
+        self.assertEqual(result["codex_hook_current_hash"], TEST_CODEX_CURRENT_HASH)
+        self.assertEqual(result["codex_hook_trust_status_from_app_server"], "untrusted")
+
+    def test_hook_probe_stops_on_exit_timeout_permission_error_or_failed_handshake(self):
+        for outcomes, options, code, calls, handshakes in [
+            ([], {"exited": True}, "codex_app_server_exited", 0, 0),
+            ([ConnectionRefusedError()] * 2, {"budget": 0.08}, "codex_app_server_socket_timeout", 2, 0),
+            ([PermissionError()], {}, "codex_app_server_probe_failed", 1, 0),
+            ([None], {"handshake": False}, "websocket_upgrade_failed", 1, 1),
+        ]:
+            with self.subTest(code=code):
+                result, count, upgrades, methods = self._startup_probe(outcomes, **options)
+                self.assertEqual(result["codex_hook_current_hash_error_code"], code)
+                self.assertFalse(result["codex_hook_current_hash_available"])
+                self.assertEqual((count, upgrades, methods), (calls, handshakes, []))
+
     def test_hook_current_hash_probe_considers_official_chatgpt_app_server(self) -> None:
         candidates = producer._codex_app_server_candidate_strings()
 
         self.assertIn(
             "/Applications/ChatGPT.app/Contents/Resources/codex",
+            candidates,
+        )
+        self.assertIn(
+            "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
             candidates,
         )
         self.assertLess(
@@ -360,6 +433,20 @@ class UserPromptSubmitHookProducerTests(unittest.TestCase):
         self.assertEqual(
             producer._command_class(root, root),
             "stock_codex_app_root",
+        )
+
+    def test_parent_process_classification_recognizes_nested_official_cli(self) -> None:
+        server = (
+            "/Applications/ChatGPT.app/Contents/Resources/codex-cli/"
+            "CodexCLI.app/Contents/MacOS/codex"
+        )
+        self.assertEqual(
+            producer._command_class(server, f"{server} app-server --listen stdio://"),
+            "official_codex_app_server",
+        )
+        self.assertEqual(
+            producer._command_class(server, f"{server} app-server-other"),
+            "other",
         )
 
     def test_install_apply_writes_profile_local_hooks_json_and_script_only(self) -> None:

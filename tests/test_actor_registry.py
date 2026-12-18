@@ -9,6 +9,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from wild_boar_proxy import actor_registry as ar
 from wild_boar_proxy import codex_custom_sessions as ccs
@@ -140,6 +141,29 @@ class ValidationTests(unittest.TestCase):
 
 
 class ReadAndMigrateTests(unittest.TestCase):
+    def test_token_like_names_and_ids_block_read_and_migration_before_backup(self) -> None:
+        marker = "sk-synthetic0000"
+        for field in ("agent_id", "display_name", "role", "aliases"):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as temp_dir:
+                path = Path(temp_dir) / cab.AGENT_BINDINGS_FILENAME
+                bindings = _v1_bindings()
+                bindings[1][field] = [marker] if field == "aliases" else marker
+                for doc in ({"schema_version": 1, "agent_bindings": bindings},
+                            ar.build_actor_registry_document(bindings)):
+                    original = json.dumps(doc).encode()
+                    path.write_bytes(original)
+                    for packet in (
+                        ar.read_actor_registry_packet(path),
+                        ar.run_actor_registry_migrate(path, dry_run=True),
+                        ar.run_actor_registry_migrate(path, dry_run=False),
+                        cab.read_agent_bindings_packet(path, default_bindings=[], route_records=route_records()),
+                    ):
+                        self.assertNotEqual(packet["status"], "ok")
+                        self.assertNotIn(marker, str(packet))
+                        self.assertEqual(packet["changed_files"], [])
+                    self.assertEqual(path.read_bytes(), original)
+                    self.assertEqual(list(path.parent.iterdir()), [path])
+
     def _write_v1_state(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
@@ -219,6 +243,139 @@ class ReadAndMigrateTests(unittest.TestCase):
                 Path(temp_dir) / "custom-agent-bindings.json", dry_run=False
             )
         self.assertEqual(packet["machine_error_code"], "ACTOR_REGISTRY_MIGRATION_NO_STATE")
+
+    def test_v1_refuses_unsafe_or_lossy_source_before_view_or_backup(self) -> None:
+        marker = "SYNTHETIC_FIELD_ONLY"
+        bindings = _v1_bindings()
+        source = {"schema_version": 1, "agent_bindings": bindings}
+        cases = {
+            "unknown_envelope": source | {"metadata": {"secret": marker}},
+            "wrong_kind": source | {"packet_kind": "other"},
+            "unsafe_flag": source | {"secret_value_exposed": True},
+            "nested_header": source | {"updated_at_utc": {"token": marker}},
+            "boolean_schema": source | {"schema_version": True},
+            "float_schema": source | {"schema_version": 1.0},
+            "bad_row": source | {"agent_bindings": [*bindings, 17]},
+        }
+        for label, change in (
+            ("credential", {"token": marker}),
+            ("nested", {"aliases": [{"secret": marker}]}),
+            ("missing_id", {"agent_id": ""}),
+            ("unknown_lane", {"lane": "misc"}),
+            ("disabled_type", {"enabled": "false"}),
+            ("forbidden_route", {"route_id": "wbp-deepseek-v3"}),
+            ("ambiguous", {"aliases": [marker, marker]}),
+        ):
+            cases[label] = source | {"agent_bindings": [bindings[0], bindings[1] | change]}
+        encoded = {name: json.dumps(doc) for name, doc in cases.items()}
+        encoded["duplicate_key"] = '{"agent_bindings":[{"auth":"' + marker + '"}],' + json.dumps(source)[1:]
+        for label, raw in encoded.items():
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as temp_dir:
+                path = Path(temp_dir) / cab.AGENT_BINDINGS_FILENAME
+                path.write_bytes(raw.encode())
+                packets_seen = [
+                    ar.read_actor_registry_packet(path),
+                    ar.run_actor_registry_migrate(path, dry_run=True),
+                    ar.run_actor_registry_migrate(path, dry_run=False),
+                ]
+                for packet in packets_seen:
+                    self.assertEqual(packet["status"], "blocked")
+                    self.assertEqual(packet["changed_files"], [])
+                    self.assertNotIn(marker, json.dumps(packet))
+                self.assertEqual(path.read_bytes(), raw.encode())
+                self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_v1_rejects_unavailable_route_when_catalogue_is_supplied(self) -> None:
+        for routes in ([], route_records("different"), [route_records()[0] | {"enabled": False}]):
+            with self.subTest(routes=routes), tempfile.TemporaryDirectory() as temp_dir:
+                path = Path(temp_dir) / cab.AGENT_BINDINGS_FILENAME
+                self._write_v1_state(path)
+                before = path.read_bytes()
+                for preview in (True, False):
+                    packet = ar.run_actor_registry_migrate(path, dry_run=preview, route_records=routes)
+                    self.assertEqual(packet["machine_error_code"], "ACTOR_REGISTRY_MIGRATION_VALIDATION_FAILED")
+                    self.assertFalse(packet["rollback_available"])
+                    self.assertEqual(packet["changed_files"], [])
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_v1_preserves_stored_bindings_on_repeat_and_after_restore(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / cab.AGENT_BINDINGS_FILENAME
+            self._write_v1_state(path)
+            source = json.loads(path.read_bytes())
+            source["agent_bindings"][0]["role"] = ""
+            source["agent_bindings"][1].update(
+                agent_id="reviewer_2", display_name="Советник", aliases=["Советник", "Owl"], role="Редактор",
+            )
+            original = json.dumps(source, ensure_ascii=False).encode()
+            path.write_bytes(original)
+            routes = route_records()
+            expected = cab.read_agent_bindings_packet(path, default_bindings=[], route_records=routes)
+            self.assertEqual(expected["status"], "ok")
+            for _ in range(2):
+                result = ar.run_actor_registry_migrate(path, dry_run=False, route_records=routes)
+                self.assertEqual(result["machine_error_code"], "ACTOR_REGISTRY_MIGRATED")
+                backup = Path(result["backup_path"])
+                self.assertEqual(backup.read_bytes(), original)
+                migrated = path.read_bytes()
+                self.assertNotIn(b"DEEPSEEK_API_KEY", migrated)
+                doc = json.loads(migrated)
+                self.assertEqual(ar.project_legacy_agent_bindings(doc), expected["agent_bindings"])
+                self.assertEqual(doc["agent_bindings"], expected["agent_bindings"])
+                after = cab.read_agent_bindings_packet(path, default_bindings=[], route_records=routes)
+                self.assertEqual(after["alias_to_agent_id"], expected["alias_to_agent_id"])
+                again = ar.run_actor_registry_migrate(path, dry_run=False, route_records=routes)
+                self.assertEqual(again["machine_error_code"], "ACTOR_REGISTRY_ALREADY_CURRENT")
+                self.assertEqual(path.read_bytes(), migrated)
+                self.assertEqual(backup.read_bytes(), original)
+                path.write_bytes(backup.read_bytes())
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_changed_v1_source_is_not_backed_up_or_overwritten(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / cab.AGENT_BINDINGS_FILENAME
+            self._write_v1_state(path)
+            replacement = json.loads(path.read_bytes())
+            replacement["agent_bindings"][1]["token"] = "SYNTHETIC_FIELD_ONLY"
+            migrate = ar.state_migration.migrate_json_file
+
+            def replace_before_migration(*args, **kwargs):
+                path.write_bytes(changed)
+                return migrate(*args, **kwargs)
+
+            for version in (1, 2):
+                self._write_v1_state(path)
+                changed = json.dumps(replacement | {"schema_version": version}).encode()
+                with patch.object(ar.state_migration, "migrate_json_file", side_effect=replace_before_migration):
+                    packet = ar.run_actor_registry_migrate(path, dry_run=False)
+                self.assertEqual(packet["status"], "blocked")
+                self.assertFalse(packet["rollback_available"])
+                self.assertNotIn("SYNTHETIC_FIELD_ONLY", json.dumps(packet))
+                self.assertEqual(path.read_bytes(), changed)
+                self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_write_failure_reports_only_an_existing_exact_backup(self) -> None:
+        for writer in ("write_text", "write_json"):
+            with self.subTest(writer=writer), tempfile.TemporaryDirectory() as temp_dir:
+                path = Path(temp_dir) / cab.AGENT_BINDINGS_FILENAME
+                self._write_v1_state(path)
+                original = path.read_bytes()
+                failure = ar.state_store.StateStoreError("SYNTHETIC_FIELD_ONLY", machine_error_code="STATE_WRITE_FAILED")
+                with patch.object(ar.state_store, writer, side_effect=failure):
+                    packet = ar.run_actor_registry_migrate(path, dry_run=False)
+                self.assertEqual(packet["status"], "blocked")
+                self.assertEqual(packet["machine_error_code"], "STATE_WRITE_FAILED")
+                self.assertNotIn("SYNTHETIC_FIELD_ONLY", json.dumps(packet))
+                self.assertEqual(path.read_bytes(), original)
+                if writer == "write_text":
+                    self.assertFalse(packet["rollback_available"])
+                    self.assertIsNone(packet["backup_path"])
+                    self.assertEqual(packet["changed_files"], [])
+                else:
+                    self.assertTrue(packet["rollback_available"])
+                    self.assertEqual(Path(packet["backup_path"]).read_bytes(), original)
+                    self.assertEqual(packet["changed_files"], [packet["backup_path"]])
 
     def test_write_bindings_packet_persists_v2_document(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

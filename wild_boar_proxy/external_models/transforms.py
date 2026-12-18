@@ -248,8 +248,11 @@ def build_check_request(route: dict[str, Any], *, user_prompt: str) -> tuple[dic
 
 
 def extract_check_response(
-    route: dict[str, Any], payload: Any
+    route: dict[str, Any], payload: Any, *, preserve_whitespace: bool = False
 ) -> tuple[str, dict[str, Any]]:
+    def text(value: str) -> str:
+        return value if preserve_whitespace else value.strip()
+
     metadata = route_transform_metadata(route)
     response_profile = metadata["response_profile"]
     if response_profile in {DEFAULT_RESPONSE_PROFILE, "openai_chat_completions"}:
@@ -281,7 +284,7 @@ def extract_check_response(
                 machine_error_code=errors.INVALID_UPSTREAM_RESPONSE,
                 operator_action="retry",
             )
-        return content.strip(), metadata | {"response_shape": "choices_message"}
+        return text(content), metadata | {"response_shape": "choices_message"}
     if response_profile == "top_level_output_text":
         if not isinstance(payload, dict) or not str(payload.get("output_text", "")).strip():
             raise RuntimeErrorInfo(
@@ -289,7 +292,7 @@ def extract_check_response(
                 machine_error_code=errors.INVALID_UPSTREAM_RESPONSE,
                 operator_action="retry",
             )
-        return str(payload["output_text"]).strip(), metadata | {"response_shape": "output_text"}
+        return text(str(payload["output_text"])), metadata | {"response_shape": "output_text"}
     if response_profile == "content_blocks_text":
         if not isinstance(payload, dict) or not isinstance(payload.get("content"), list):
             raise RuntimeErrorInfo(
@@ -302,7 +305,7 @@ def extract_check_response(
                 continue
             if block.get("type") in {"text", "output_text"} and str(block.get("text", "")).strip():
                 return (
-                    str(block["text"]).strip(),
+                    text(str(block["text"])),
                     metadata | {"response_shape": "content_blocks"},
                 )
         raise RuntimeErrorInfo(

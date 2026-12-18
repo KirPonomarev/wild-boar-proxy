@@ -5,11 +5,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 from wild_boar_proxy import thread_context_ledger as tcl
 
@@ -157,6 +160,129 @@ class LedgerCoreTests(unittest.TestCase):
 class RecoveryTests(unittest.TestCase):
     def _ledger(self, root: Path, **kwargs) -> tcl.ThreadContextLedger:
         return _make_ledger(root, **kwargs)
+
+    @staticmethod
+    def _add(log, i):
+        return log.append(entry_id=str(i), kind=tcl.ENTRY_USER_VISIBLE, source="user",
+                          content=str(i), context_digest="d", expected_revision=i - 1)
+
+    def test_failed_replace_does_not_consume_id_revision_or_generation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = self._ledger(Path(tmp), max_entries=1)
+            for i in (1, 2):
+                previous = log.snapshot()
+                with mock.patch.object(os, "replace", side_effect=OSError("interrupted")):
+                    with self.assertRaises(OSError):
+                        self._add(log, i)
+                self.assertEqual(log.snapshot(), previous)
+                self.assertEqual(self._add(log, i)["machine_error_code"], "ledger_entry_appended")
+                self.assertTrue(self._add(log, i)["duplicate_rejected"])
+                self.assertEqual(self._ledger(Path(tmp), max_entries=1).snapshot(), log.snapshot())
+
+    def test_uncertain_directory_sync_cannot_duplicate_committed_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = self._ledger(Path(tmp))
+            with mock.patch.object(os, "fsync", side_effect=[None, OSError("directory sync")]):
+                with self.assertRaises(OSError):
+                    self._add(log, 1)
+            self.assertTrue(self._add(log, 1)["duplicate_rejected"])
+            self.assertEqual(self._ledger(Path(tmp)).snapshot()["revision"], 1)
+
+    def test_corrupt_committed_tail_after_compaction_does_not_destroy_valid_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = self._ledger(Path(tmp), max_entries=2)
+            for i in (1, 2, 3):
+                self._add(log, i)
+            doc = json.loads(log.ledger_path.read_bytes())
+            del doc["entries"][-1]["source"]
+            original = json.dumps(doc).encode()
+            log.ledger_path.write_bytes(original)
+            for reader in (self._ledger(Path(tmp)), log):
+                self.assertNotEqual(reader.snapshot()["status"], "ok")
+                self.assertNotEqual(self._add(reader, 4)["status"], "ok")
+                self.assertEqual(log.ledger_path.read_bytes(), original)
+
+    def test_expiry_after_clock_correction_keeps_valid_events_on_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = self._ledger(Path(tmp))
+            boundary = datetime.now(timezone.utc) - timedelta(days=7)
+            for i, dt in enumerate((60, -60, 120), 1):
+                stamp = (boundary + timedelta(seconds=dt)).isoformat()
+                with mock.patch.object(tcl, "utc_now", return_value=stamp):
+                    self._add(log, i)
+            self.assertEqual(log.snapshot()["pruned_expired"], 1)
+            reloaded = self._ledger(Path(tmp))
+            self.assertEqual([e["entry_id"] for e in reloaded.snapshot()["entries"]], ["1", "3"])
+            self.assertEqual(self._add(reloaded, 4)["status"], "ok")
+            self.assertEqual(self._ledger(Path(tmp)).snapshot()["revision"], 4)
+
+    def test_active_reader_rechecks_private_mode_and_file_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = self._ledger(Path(tmp))
+            self._add(log, 1)
+            log.ledger_path.chmod(0o644)
+            self.assertEqual(log.snapshot()["status"], "failed")
+            self.assertEqual(self._add(log, 2)["status"], "failed")
+            log.ledger_path.chmod(0o600)
+            reloaded = self._ledger(Path(tmp))
+            fixture = log.ledger_path.with_suffix(".fixture")
+            log.ledger_path.rename(fixture)
+            log.ledger_path.symlink_to(fixture)
+            self.assertEqual(reloaded.snapshot()["status"], "failed")
+
+    def test_damaged_timestamp_is_not_expiry(self):
+        for timestamp in ("unreadable", "2026-01-02T03:04:05"):
+            with self.subTest(timestamp=timestamp), tempfile.TemporaryDirectory() as tmp:
+                book = self._ledger(Path(tmp))
+                self._add(book, 1)
+                doc = json.loads(book.ledger_path.read_bytes())
+                doc["entries"][0]["observed_at_utc"] = timestamp
+                bad = json.dumps(doc).encode()
+                book.ledger_path.write_bytes(bad)
+                for reader in (self._ledger(Path(tmp)), book):
+                    self.assertEqual(reader.snapshot()["machine_error_code"], "ledger_timestamp_invalid")
+                    self.assertEqual(self._add(reader, 2)["status"], "failed")
+                    self.assertEqual(book.ledger_path.read_bytes(), bad)
+
+    def test_only_a_verified_expired_staging_file_in_this_thread_is_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            book = self._ledger(Path(tmp))
+            self._add(book, 1)
+            home = book.ledger_root
+            payload = book.ledger_path.read_bytes()
+            digest = hashlib.sha256(book.thread_id.encode() + payload).hexdigest()
+            foreign = hashlib.sha256(b"thread-2" + payload).hexdigest()
+            def staged(name, *, value=payload, identity=digest, age=8):
+                path = home / f".wbp-ledger-v2-{identity}-{name}.tmp"
+                with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as f:
+                    f.write(value)
+                stamp = (datetime.now(timezone.utc) - timedelta(days=age)).timestamp()
+                os.utime(path, (stamp, stamp))
+                return path
+
+            expired = staged("owned")
+            recent = staged("recent", age=1)
+            changed = staged("changed", value=b"unrelated file")
+            other = staged("other", identity=foreign)
+            foreign_doc = json.dumps({**json.loads(payload), "thread_id": "foreign"}).encode()
+            mismatch = staged("mismatch", value=foreign_doc,
+                              identity=hashlib.sha256(book.thread_id.encode() + foreign_doc).hexdigest())
+            old_name = staged("old")
+            legacy = old_name.rename(home / "tmpabc123")
+            linked = staged("hardlink")
+            os.link(linked, home / "second-link")
+            symbolic = home / f".wbp-ledger-v2-{digest}-symbolic.tmp"
+            symbolic.symlink_to(legacy)
+            self.assertEqual(self._ledger(Path(tmp)).snapshot()["revision"], 1)
+            self.assertFalse(expired.exists())
+            # Reopen once more with only files that must not be touched.
+            self.assertEqual(self._ledger(Path(tmp)).snapshot()["revision"], 1)
+            self.assertTrue(symbolic.is_symlink())
+            for preserved in (recent, other, legacy, linked):
+                self.assertEqual(preserved.read_bytes(), payload)
+            self.assertEqual(changed.read_bytes(), b"unrelated file")
+            self.assertEqual(mismatch.read_bytes(), foreign_doc)
+
     def test_corrupt_tail_recovered(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

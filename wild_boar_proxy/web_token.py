@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import hmac
 from pathlib import Path
+import re
 import secrets
 
 from . import state_store
@@ -69,6 +70,12 @@ def verify_web_csrf(state: WebTokenState, candidate: str | None) -> bool:
     if not token:
         return False
     return hmac.compare_digest(state.csrf_token, token)
+
+
+def workflow_panel_proof(token: str, nonce: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32}", nonce):
+        return ""
+    return hmac.digest(token.encode(), f"wbp-desktop-reopen:{nonce}".encode(), "sha256").hex()
 
 
 def authorization_bearer_token(value: str | None) -> str | None:

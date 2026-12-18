@@ -90,6 +90,44 @@ class SequentialWorkflowRunnerTests(unittest.TestCase):
             self.assertEqual(receipt["binding_revision"], 2)
             self.assertEqual(receipt["assignment_id"], "assignment-7")
 
+    def test_large_reply_allowance_is_not_available_to_multi_step_workflows(self) -> None:
+        log = []
+
+        def dispatch(step, digest):
+            return {**self._ok_dispatch(log)(step, digest),
+                    "output_text": "x" * (wf.MAX_WORKFLOW_OUTPUT_CHARS + 1)}
+
+        packet = wf.run_sequential_workflow(
+            [_step("s1", repo_touching=True), _step("s2", policy=wf.CONTEXT_POLICY_CONTINUE)],
+            dispatch=dispatch, lease_root=self.lease_root, single_chat_turn=True,
+        )
+        self.assertEqual(log, ["s1"])
+        self.assertEqual(packet["machine_error_code"], wf.WF_OUTPUT_LIMIT)
+        self.assertFalse(packet["receipts"][0]["delivered"])
+        self.assertNotIn("output_text", packet["receipts"][0])
+        self.assertFalse(packet["all_steps_delivered"])
+
+    def test_oversized_context_blocks_consumers_before_dispatch_but_allows_independent_step(self) -> None:
+        for policy in (wf.CONTEXT_POLICY_CONTINUE, wf.CONTEXT_POLICY_FORK, wf.CONTEXT_POLICY_FRESH):
+            with self.subTest(policy=policy):
+                log = []
+
+                def dispatch(step, digest):
+                    return {**self._ok_dispatch(log)(step, digest), "output_text": "y " * 8900}
+
+                packet = wf.run_sequential_workflow(
+                    [_step("s1", prompt="x " * 18_000),
+                     _step("s2", policy=policy, fork_from="s1" if policy == wf.CONTEXT_POLICY_FORK else "")],
+                    dispatch=dispatch, lease_root=self.lease_root,
+                )
+                if policy == wf.CONTEXT_POLICY_FRESH:
+                    self.assertEqual(log, ["s1", "s2"])
+                    self.assertEqual(packet["status"], "ok")
+                else:
+                    self.assertEqual(log, ["s1"])
+                    self.assertEqual(packet["machine_error_code"], wf.WF_CONTEXT_LIMIT)
+                    self.assertEqual(packet["stopped_at_step"], "s2")
+
     def test_continue_chains_context_digest(self) -> None:
         steps = [
             _step("s1"),

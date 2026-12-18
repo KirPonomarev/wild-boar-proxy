@@ -21,3 +21,10 @@ Keep the original notices when redistributing these components. При расп�
 | --- | --- |
 | [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | [MIT](LICENSES/CLIProxyAPI-MIT.txt) |
 | [Phosphor Icons](https://github.com/phosphor-icons/core) | [MIT](LICENSES/Phosphor-MIT.txt) |
+| [Iosevka Term](https://github.com/be5invis/Iosevka) | [SIL OFL 1.1](wild_boar_proxy/Graphite/OFL.md) |
+| [CPython 3.14.11](https://github.com/astral-sh/python-build-standalone/releases/tag/20261211) | [PSF and bundled licenses / PSF и лицензии компонентов](https://docs.python.org/3.14/license.html) |
+
+When Python is bundled, its notices are inside the app. Если Python входит в сборку, его лицензии находятся внутри приложения.
+
+- `Contents/Resources/Python/lib/python3.14/LICENSE.txt`
+- `Contents/Resources/Python/licenses/`

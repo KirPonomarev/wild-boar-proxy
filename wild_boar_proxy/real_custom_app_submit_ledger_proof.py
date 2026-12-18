@@ -15,6 +15,7 @@ from .native_filesystem_probe import (
     collect_codex_process_inventory,
     default_persistent_custom_profile_paths,
 )
+from .official_codex_app import BUNDLED_CODEX_CLI_PATHS
 from .real_custom_codex_hook_proof import _runtime_secret_values
 from .real_user_prompt_submit_ledger_proof import (
     REAL_USER_PROMPT_SUBMIT_LEDGER_OK,
@@ -171,10 +172,10 @@ def _process_inventory_observation(
         for line in lines
     )
     wbp_server = wbp_root and any(
-        "Codex WBP Clean.app/Contents/Resources/codex app-server" in line
-        or "ChatGPT.app/Contents/Resources/codex app-server" in line
-        or "Codex.app/Contents/Resources/codex app-server" in line
+        f"{app}/{path} app-server " in f"{line} "
         for line in lines
+        for app in ("Codex WBP Clean.app", "ChatGPT.app", "Codex.app")
+        for path in BUNDLED_CODEX_CLI_PATHS
     )
     stock_root = any(
         _line_is_native_root(line)

@@ -1008,6 +1008,7 @@ def _wait_for_window_observation_via_ax(
     process_inventory: dict[str, Any],
     *,
     profile_dir: Path | None = None,
+    custom_user_data_dir: str | None = None,
     timeout_seconds: float = WINDOW_OBSERVATION_WAIT_SECONDS,
     poll_seconds: float = WINDOW_OBSERVATION_POLL_SECONDS,
 ) -> dict[str, Any]:
@@ -1019,6 +1020,10 @@ def _wait_for_window_observation_via_ax(
     attempt_count = 1
     while last_packet.get("window_observed") is not True and time.time() < deadline:
         time.sleep(poll_seconds)
+        if custom_user_data_dir is not None:
+            process_inventory = collect_codex_process_inventory(
+                custom_user_data_dir=custom_user_data_dir,
+            )
         last_packet = _window_observation_packet_for_process_inventory(
             process_inventory,
             profile_dir=profile_dir,
@@ -4479,6 +4484,7 @@ def _post_launch_usability_recheck_candidate(
             or blocked_reason.startswith("cdp_renderer_")
             or renderer_reason == "cdp_port_owner_mismatch_or_absent"
             or blocked_reason == "cdp_port_owner_mismatch_or_absent"
+            or blocked_reason == "input_capable_window_not_proven_for_pid"
         )
     )
 
@@ -5152,6 +5158,7 @@ def launch_custom_native_app_packet(
     persistent_profile_base_dir: Path | None = None,
     keep_running_on_window_observed: bool = False,
     reuse_existing_window_if_present: bool = False,
+    prepare_keychain: bool = True,
     agent_runtime_context: dict[str, Any] | None = None,
     stable_runtime_generated_config_file: Path | None = None,
 ) -> dict[str, Any]:
@@ -5417,11 +5424,13 @@ def launch_custom_native_app_packet(
                     "cleanup_error_class": cleanup_error,
                 },
             }
-        keychain_preflight = prepare_isolated_home_keychain(
-            isolated_home=layout.custom_home_dir,
+        keychain_preflight = (
+            prepare_isolated_home_keychain(isolated_home=layout.custom_home_dir)
+            if prepare_keychain
+            else {"status": "skipped", "machine_error_code": "API_ONLY_NO_KEYCHAIN_REQUIRED"}
         )
         keychain_fields = {
-            "keychain_preflight_attempted": True,
+            "keychain_preflight_attempted": prepare_keychain,
             "keychain_preflight_status": str(keychain_preflight.get("status") or ""),
             "keychain_preflight_reason_code": str(
                 keychain_preflight.get("machine_error_code") or ""
@@ -5662,6 +5671,7 @@ def launch_custom_native_app_packet(
         window_packet = _wait_for_window_observation_via_ax(
             window_inventory,
             profile_dir=layout.profile_dir,
+            custom_user_data_dir=str(layout.custom_user_data_dir),
         )
         root_window_candidate_pids = _custom_root_app_pids(window_inventory)
         all_window_candidate_pids = _custom_window_candidate_pids(window_inventory)
@@ -5743,7 +5753,6 @@ def launch_custom_native_app_packet(
         if (
             process_started
             and process_still_alive
-            and window_packet.get("window_observed") is True
             and _post_launch_usability_recheck_candidate(usability_packet)
         ):
             (
@@ -5769,6 +5778,13 @@ def launch_custom_native_app_packet(
             runtime_ready_packet,
             usability_packet,
         )
+        if (
+            window_packet.get("window_observed") is True
+            and window_packet.get("observed_pid") not in all_window_candidate_pids
+        ):
+            launch_result["stability_inventory"] = collect_codex_process_inventory(
+                custom_user_data_dir=str(layout.custom_user_data_dir),
+            )
         identity_packet = _build_identity_binding(window_packet, layout, launch_result)
         expected_identity = identity_packet.get("window_bound_to_custom_launch") is True
         native_window_observed = window_packet.get("window_observed") is True
@@ -6124,7 +6140,7 @@ def run_native_window_probe(
 
     real_runtime_paths = RuntimePaths.from_env()
     local_token = emit_local_token(real_runtime_paths)
-    tmp_root = Path(tempfile.mkdtemp(prefix="wbp-native-window-", dir="/tmp"))
+    tmp_root = Path(tempfile.mkdtemp(prefix="wbp-cdx-native-window-", dir="/tmp"))
     layout: NativeProbeLayout = create_native_probe_layout(tmp_root)
     materialized = materialize_probe_profile(
         layout=layout,
@@ -6200,6 +6216,13 @@ def run_native_window_probe(
         original_deferred_packet=original_deferred,
     )
     window_proof_pass = window_observed and input_capable
+    blocked_reason_class = ""
+    if not launch_result["custom_process_observed"]:
+        blocked_reason_class = "native_custom_process_not_observed"
+    elif not window_observed:
+        blocked_reason_class = "pid_visible_but_accessible_window_absent"
+    elif not input_capable:
+        blocked_reason_class = "input_capable_window_not_proven_for_pid"
     summary = {
         "captured_at_utc": utc_now(),
         "status": "ok" if window_proof_pass else "blocked",
@@ -6211,11 +6234,7 @@ def run_native_window_probe(
         "window_observed": window_observed,
         "input_capable_ui_surface_observed": input_capable,
         "window_proof_pass": window_proof_pass,
-        "blocked_reason_class": "" if window_proof_pass else (
-            "input_capable_window_not_proven_for_pid" if window_observed and not input_capable
-            else "pid_visible_but_accessible_window_absent" if not window_observed
-            else "native_custom_window_not_proven"
-        ),
+        "blocked_reason_class": blocked_reason_class,
         "materialized_profile": materialized,
         "custom_native_launch_packet": custom_dispatch,
     }

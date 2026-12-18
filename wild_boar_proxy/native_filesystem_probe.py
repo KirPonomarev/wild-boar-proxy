@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from .official_codex_app import BUNDLED_CODEX_CLI_PATHS
 from .runtime import (
     CODEX_REMOTE_DEBUGGING_PORT,
     DETERMINISTIC_RUNTIME_PATH,
@@ -59,7 +60,7 @@ DEFAULT_CODEX_PROCESS_PATTERNS = (
     "/Applications/Codex.app/Contents/MacOS/Codex",
     "Codex WBP Clean.app/Contents/MacOS/Codex",
     "Codex Helper",
-    "Contents/Resources/codex app-server",
+    *(f"{path} app-server" for path in BUNDLED_CODEX_CLI_PATHS),
 )
 AGENT_RUNTIME_CONTEXT_FILENAME = "wbp-agent-runtime-context.json"
 REMOTE_DEBUGGING_PORT_FILENAME = "codex-remote-debugging-port.txt"
@@ -4858,6 +4859,8 @@ def launch_native_candidate(
             ACTIVE_PROJECT_ROOT_ENV: str(repo_root.resolve(strict=False)),
         }
     )
+    if external_models_dir := os.environ.get("WBP_EXTERNAL_MODELS_DIR"):
+        env["WBP_EXTERNAL_MODELS_DIR"] = external_models_dir
     stdout_handle = layout.launcher_stdout.open("w", encoding="utf-8")
     stderr_handle = layout.launcher_stderr.open("w", encoding="utf-8")
     process = subprocess.Popen(
@@ -4923,7 +4926,7 @@ def run_native_filesystem_probe(
 ) -> dict[str, Any]:
     real_runtime_paths = RuntimePaths.from_env()
     local_token = emit_local_token(real_runtime_paths)
-    tmp_root = Path(tempfile.mkdtemp(prefix="wbp-native-fs-", dir="/tmp"))
+    tmp_root = Path(tempfile.mkdtemp(prefix="wbp-cdx-native-fs-", dir="/tmp"))
     layout = create_native_probe_layout(tmp_root)
     materialized = materialize_probe_profile(
         layout=layout,

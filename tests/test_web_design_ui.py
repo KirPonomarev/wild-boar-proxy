@@ -2042,7 +2042,7 @@ if (node("codexCustomRecoveryChip").lastElementChild.textContent !== "dry-run on
         self.assertIn('id="quickStartChatModelSelect"', section)
         self.assertIn("<option value=\"\" selected>codex-auto-review</option>", section)
         self.assertIn('id="quickStartApiModelSelect"', section)
-        self.assertIn("<option value=\"\" selected>WBP deepseek-chat</option>", section)
+        self.assertIn("<option value=\"\" selected>DeepSeek Flash</option>", section)
         self.assertIn('id="quickStartApiReasoningOptionSelect"', section)
         self.assertIn("Мышление DeepSeek", section)
         self.assertIn("<option value=\"\" selected>по каталогу</option>", section)
@@ -18293,7 +18293,7 @@ if (
         logo_path = WEB_DESIGN_UI / "assets" / "boar_mark.png"
         image = Image.open(logo_path).convert("RGBA")
         alpha = image.getchannel("A")
-        transparent_pixels = sum(1 for value in alpha.getdata() if value == 0)
+        transparent_pixels = alpha.histogram()[0]
 
         self.assertGreaterEqual(image.width, 800)
         self.assertGreaterEqual(image.height, 800)

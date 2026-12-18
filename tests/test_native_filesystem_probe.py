@@ -286,6 +286,7 @@ class NativeFilesystemProbeTests(unittest.TestCase):
             stdout=(
                 " 101 /Applications/Codex.app/Contents/MacOS/Codex --user-data-dir=/Users/k/Library/Application Support/WildBoarProxy/CodexProfiles/wbp-custom-main/electron-user-data\n"
                 " 102 /Applications/Codex.app/Contents/Resources/codex app-server --listen stdio://\n"
+                " 105 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex app-server --listen stdio://\n"
                 " 104 /Users/k/Applications/Codex WBP Clean.app/Contents/MacOS/Codex --user-data-dir=/Users/k/Library/Application Support/WildBoarProxy/CodexProfiles/wbp-custom-main/electron-user-data\n"
                 " 103 /bin/zsh -c unrelated\n"
             ),
@@ -298,7 +299,7 @@ class NativeFilesystemProbeTests(unittest.TestCase):
             lines = native_fs_probe._collect_codex_process_lines()
 
         self.assertEqual(run.call_args.args[0], ["ps", "axww", "-o", "pid=,command="])
-        self.assertEqual(len(lines), 3)
+        self.assertEqual(len(lines), 4)
         self.assertIn("wbp-custom-main/electron-user-data", lines[0])
 
     def test_codex_process_inventory_keeps_helper_user_data_lines(self) -> None:

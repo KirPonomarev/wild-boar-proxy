@@ -3,21 +3,27 @@
 
 from __future__ import annotations
 
+import json
 import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import socket
 import tempfile
+import threading
 import unittest
 from unittest import mock
+from urllib import error, request
 
 from wild_boar_proxy import desktop_web_shell
+from wild_boar_proxy.packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
 from wild_boar_proxy.web_design_live_server import (
     FULL_ACTION_PHASE,
     LIVE_READONLY_ACTION_PHASE,
     SANDBOX_ACTION_PHASE,
     OWNER_STANDING_AUTHORIZATION_PHRASE,
+    WORKFLOW_ONLY_UI_ACTIONS,
 )
-from wild_boar_proxy.web_token import WEB_TOKEN_FILENAME
+from wild_boar_proxy.web_token import WEB_TOKEN_FILENAME, create_web_token
 
 
 class DesktopWebShellTest(unittest.TestCase):
@@ -39,6 +45,87 @@ class DesktopWebShellTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.env_patch.stop()
         self.temp_dir.cleanup()
+
+    def test_workflow_only_blocks_authenticated_client_actions_before_dispatch(self) -> None:
+        server, token = desktop_web_shell.build_desktop_web_shell_server(
+            port=0,
+            action_phase=FULL_ACTION_PHASE,
+            owner_authorization_phrase=OWNER_STANDING_AUTHORIZATION_PHRASE,
+            workflow_only=True,
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        with desktop_web_shell.NO_PROXY_OPENER.open(base + "/", timeout=5) as response:
+            page = response.read().decode("utf-8")
+        self.assertIn(f'class="window" data-desktop-version="{WORKFLOW_DESKTOP_RELEASE_VERSION}"', page)
+        headers = {
+            "Authorization": "Bearer " + token.token,
+            "X-WBP-CSRF": token.csrf_token,
+            "Origin": base,
+            "Content-Type": "application/json",
+        }
+        paths = (
+            "/api/action",
+            "/api/operator/run",
+            "/api/codex/original/launch",
+            "/api/codex/app-copy/launch",
+            "/api/codex/custom/native-launch",
+            "/api/codex/custom/show-window",
+            "/api/codex/custom/sessions",
+        )
+        with mock.patch.object(server.RequestHandlerClass, "_dispatch_post_route") as dispatch:
+            for path in paths:
+                with self.subTest(path=path):
+                    payload = (
+                        b'{"ui_action":"launch_custom_client_native"}'
+                        if path == "/api/action"
+                        else b"{}"
+                    )
+                    req = request.Request(base + path, data=payload, headers=headers)
+                    with self.assertRaises(error.HTTPError) as rejected:
+                        desktop_web_shell.NO_PROXY_OPENER.open(req, timeout=5)
+                    with rejected.exception as response:
+                        self.assertEqual(response.code, 403)
+                        self.assertEqual(json.load(response)["machine_error_code"], "WEB_WORKFLOW_ONLY_ROUTE_BLOCKED")
+            dispatch.assert_not_called()
+
+        req = request.Request(
+            base + "/api/action", headers=headers,
+            data=b'{"ui_action":"delegate_workflow_chat","session":"s","alias":"Codex","dip_role":"","text":"x","sequence":1}',
+        )
+        with self.assertRaises(error.HTTPError) as rejected:
+            desktop_web_shell.NO_PROXY_OPENER.open(req, timeout=5)
+        with rejected.exception as response:
+            self.assertEqual(response.code, 403)
+            self.assertEqual(json.load(response)["machine_error_code"], "WEB_WORKFLOW_ONLY_ROUTE_BLOCKED")
+
+        status = desktop_web_shell._fetch_json(base + "/api/workflow/status")
+        self.assertNotEqual(status.get("machine_error_code"), "WEB_WORKFLOW_ONLY_ROUTE_BLOCKED")
+        actions = desktop_web_shell._fetch_json(base + "/api/actions")
+        self.assertEqual(actions["action_phase"], "workflow_only")
+        self.assertEqual(set(actions["actions"]), WORKFLOW_ONLY_UI_ACTIONS)
+        with mock.patch(
+            "wild_boar_proxy.web_design_live_server.run_ui_action",
+            return_value={"status": "ok"},
+        ) as run_action:
+            req = request.Request(
+                base + "/api/action",
+                data=b'{"ui_action":"api_route_profile","route_id":"wbp-deepseek-chat"}',
+                headers=headers,
+            )
+            with desktop_web_shell.NO_PROXY_OPENER.open(req, timeout=5) as response:
+                self.assertEqual(json.load(response)["status"], "ok")
+            run_action.assert_called_once()
+            self.assertEqual(run_action.call_args.args[1]["ui_action"], "api_route_profile")
+        with self.assertRaises(error.HTTPError) as accounts:
+            desktop_web_shell._fetch_json(base + "/api/accounts-readonly")
+        with accounts.exception as response:
+            self.assertEqual(response.code, 403)
+            self.assertEqual(json.load(response)["machine_error_code"], "WEB_WORKFLOW_ONLY_ROUTE_BLOCKED")
 
     def test_smoke_proves_local_web_shell_and_web_guards(self) -> None:
         packet, exit_code = desktop_web_shell.run_desktop_web_shell_smoke()
@@ -91,6 +178,179 @@ class DesktopWebShellTest(unittest.TestCase):
         self.assertFalse(packet["package_boundary"]["evaluated_by_shell_smoke"])
         self.assertTrue(packet["package_boundary"]["requires_package_launchable_verify"])
         self.assertFalse((self.managed_dir / WEB_TOKEN_FILENAME).exists())
+
+    def _companion_server(self):
+        companion = mock.Mock(label="Separate account")
+        companion.label = "Separate account"
+        companion.open.return_value = {"status": "ok", "profile_bound": True, "session": "local-chat"}
+        server, token = desktop_web_shell.build_desktop_web_shell_server(
+            port=0, action_phase=FULL_ACTION_PHASE, workflow_companion=companion,
+            owner_authorization_phrase=OWNER_STANDING_AUTHORIZATION_PHRASE,
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        headers = {
+            "Authorization": "Bearer " + token.token,
+            "X-WBP-CSRF": token.csrf_token,
+            "Origin": base,
+            "Content-Type": "application/json",
+        }
+        self.assertEqual(desktop_web_shell._fetch_json(base + "/api/actions")["action_phase"], "workflow_companion")
+        return companion, base, headers
+
+    def test_companion_mode_rejects_profile_and_route_overrides(self) -> None:
+        companion, base, headers = self._companion_server()
+        for path, data in (
+            ("/api/action", b'{"ui_action":"open_workflow_companion","profile":"other"}'),
+            ("/api/action", b'{"ui_action":"open_workflow_chat","mode":"chatgpt_only","profile":"other"}'),
+            ("/api/action", b'{"ui_action":"message_workflow_chat","session":"s","alias":"DIP","role":"r",'
+                            b'"text":"hello","route_id":"other"}'),
+            ("/api/action", b'{"ui_action":"delegate_workflow_chat","session":"s","alias":"Codex","dip_role":"r",'
+                            b'"text":"hello","sequence":1,"route_id":"other"}'),
+            ("/api/action", b'{"ui_action":"launch_custom_client_native"}'),
+            ("/api/codex/custom/native-launch", b"{}"),
+        ):
+            request_open = request.Request(base + path, data=data, headers=headers)
+            with self.assertRaises(error.HTTPError) as rejected:
+                desktop_web_shell.NO_PROXY_OPENER.open(request_open, timeout=5)
+            with rejected.exception as response:
+                self.assertEqual(response.code, 403)
+                self.assertEqual(json.load(response)["machine_error_code"], "WEB_WORKFLOW_ONLY_ROUTE_BLOCKED")
+        companion.open.assert_not_called()
+        companion.open_chat.assert_not_called()
+        companion.message.assert_not_called()
+        companion.delegate.assert_not_called()
+
+    def test_restarted_panel_has_a_fresh_public_generation_and_rejects_prior_actions(self):
+        _, before, old = self._companion_server()
+        _, after, _ = self._companion_server()
+        identities = []
+        for origin in (before, after):
+            page = desktop_web_shell._fetch_text(origin + "/?screen=quick-start")
+            packet = desktop_web_shell._fetch_json(origin + "/api/actions")
+            identity = packet.get("panel_instance")
+            self.assertRegex(identity or "", r"^[0-9a-f]{32}$")
+            self.assertEqual(page.count(f'<meta name="wbp-panel-instance" content="{identity}">'), 1)
+            self.assertEqual(desktop_web_shell._fetch_json(origin + "/api/actions")["panel_instance"], identity)
+            self.assertNotIn(old["Authorization"].split()[-1], json.dumps(packet))
+            self.assertNotIn(old["X-WBP-CSRF"], json.dumps(packet))
+            identities.append(identity)
+        self.assertNotEqual(*identities)
+        req = request.Request(after + "/api/action", data=b'{"ui_action":"open_custom_settings"}',
+                              headers={**old, "Origin": after})
+        with mock.patch("wild_boar_proxy.custom_client.NativeClient.launch") as launch:
+            with self.assertRaises(error.HTTPError) as rejected:
+                desktop_web_shell.NO_PROXY_OPENER.open(req, timeout=5)
+            with rejected.exception as response:
+                self.assertEqual(response.code, 401)
+                self.assertEqual(json.load(response)["machine_error_code"], "WEB_INGRESS_WEB_TOKEN_REJECTED")
+            launch.assert_not_called()
+
+    def test_companion_browser_only_opens_the_native_client(self) -> None:
+        companion, base, headers = self._companion_server()
+        roles = {"Codex": "reviewer"}
+        with mock.patch("wild_boar_proxy.custom_client.NativeClient.launch", return_value={
+            "status": "ok", "window": 21, "pid": 42,
+        }) as launch:
+            action = {"ui_action": "open_custom_codex", "mode": "chatgpt_only", "roles": roles}
+            req = request.Request(base + "/api/action", data=json.dumps(action).encode(), headers=headers)
+            with desktop_web_shell.NO_PROXY_OPENER.open(req, timeout=5) as response:
+                self.assertEqual(json.load(response), {"status": "ok", "window": 21, "pid": 42})
+            for invalid in (
+                {**action, "profile": "other"}, {**action, "text": "test"},
+                {"ui_action": "open_workflow_chat", "mode": "chatgpt_only"},
+                {"ui_action": "message_workflow_chat", "session": "local", "alias": "Codex", "text": "test", "role": "r"},
+                {"ui_action": "delegate_workflow_chat", "session": "local", "alias": "Codex", "text": "test",
+                 "dip_role": "reviewer", "sequence": 1},
+                {"ui_action": "open_workflow_companion"},
+                {"ui_action": "ask_workflow_companion", "session": "local", "role": "tester", "text": "test"},
+                {"ui_action": "close_workflow_companion", "session": "local"},
+            ):
+                req = request.Request(base + "/api/action", data=json.dumps(invalid).encode(), headers=headers)
+                with self.assertRaises(error.HTTPError) as rejected:
+                    desktop_web_shell.NO_PROXY_OPENER.open(req, timeout=5)
+                self.assertEqual(rejected.exception.code, 403)
+            launch.assert_called_once_with("chatgpt_only", roles)
+        companion.ask.assert_not_called()
+        companion.message.assert_not_called()
+        companion.delegate.assert_not_called()
+        with self.assertRaises(ValueError):
+            desktop_web_shell.build_desktop_web_shell_server(
+                port=0, action_phase=FULL_ACTION_PHASE, workflow_only=True, workflow_companion=companion,
+                owner_authorization_phrase=OWNER_STANDING_AUTHORIZATION_PHRASE,
+            )
+
+    def test_workflow_only_health_check_reads_api_truth_instead_of_legacy_runtime(self) -> None:
+        server, token = desktop_web_shell.build_desktop_web_shell_server(
+            port=0, action_phase=FULL_ACTION_PHASE, workflow_only=True,
+            owner_authorization_phrase=OWNER_STANDING_AUTHORIZATION_PHRASE,
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        request_health = request.Request(
+            base + "/api/action",
+            data=b'{"ui_action":"refresh_health_detail"}',
+            headers={
+                "Authorization": "Bearer " + token.token,
+                "X-WBP-CSRF": token.csrf_token,
+                "Origin": base,
+                "Content-Type": "application/json",
+            },
+        )
+        workflow = {
+            "status": "ok",
+            "actor_slots": [{"route_id": "test-deepseek"}],
+            "workflow_execution_ready": True,
+            "writer": {"status": "free"},
+            "dispatch_modes_admitted": ["controlled", "live"],
+        }
+        route = {
+            "route_id": "test-deepseek",
+            "provider": "deepseek",
+            "upstream_model": "deepseek-flash",
+            "enabled": True,
+            "secret_status_label": "available",
+        }
+        cases = (
+            ({"primary_truth_ok": True, "routes": [route]}, "ok", "OK", "Настройка проверена"),
+            ({"primary_truth_ok": True, "routes": []},
+             "command_error", "WBP_WORKFLOW_SETUP_INCOMPLETE", "отсутствует"),
+            ({"primary_truth_ok": True, "routes": [{**route, "enabled": False}]},
+             "command_error", "WBP_WORKFLOW_SETUP_INCOMPLETE", "отключён"),
+            ({"primary_truth_ok": True, "routes": [{**route, "secret_status_label": "missing"}]},
+             "command_error", "WBP_WORKFLOW_SETUP_INCOMPLETE", "недоступен"),
+            ({"primary_truth_ok": False, "summary": {"machine_error_code": "UNREADABLE_REGISTRY"}},
+             "command_error", "UNREADABLE_REGISTRY", "Ошибка интеграции"),
+        )
+        server_module = "wild_boar_proxy.web_design_live_server"
+        with (
+            mock.patch(f"{server_module}.web_workflow_control.handle_admitted_workflow_request", return_value=workflow),
+            mock.patch(f"{server_module}.build_live_readonly_snapshot") as legacy,
+            mock.patch(f"{server_module}.build_api_connections_readonly_snapshot") as api,
+        ):
+            for catalog, status, code, message in cases:
+                with self.subTest(message=message):
+                    api.return_value = catalog
+                    snapshot = desktop_web_shell._fetch_json(base + "/api/live-readonly")
+                    with desktop_web_shell.NO_PROXY_OPENER.open(request_health, timeout=5) as response:
+                        action = json.load(response)
+                    self.assertEqual(snapshot["runtime"]["machine_error_code"], code)
+                    self.assertIn(message, " ".join(
+                        snapshot["runtime"][field] for field in ("status_label", "human_message")
+                    ))
+                    self.assertEqual(action["status"], status)
+                    self.assertEqual(action["result"]["machine_error_code"], code)
+                    self.assertEqual(action["result"]["changed_files"], [])
+                    self.assertEqual(snapshot.get("workflow_health", {}).get("live_configuration_ready", False), status == "ok")
+            legacy.assert_not_called()
 
     def test_smoke_can_admit_explicit_desktop_sandbox_actions(self) -> None:
         packet, exit_code = desktop_web_shell.run_desktop_web_shell_smoke(
@@ -384,6 +644,54 @@ class DesktopWebShellTest(unittest.TestCase):
             desktop_web_shell.DESKTOP_WEB_SHELL_BIND_ERROR,
         )
         self.assertFalse((self.managed_dir / WEB_TOKEN_FILENAME).exists())
+
+    def test_workflow_desktop_reopen_keeps_the_existing_panel_and_web_token(self) -> None:
+        server, token = desktop_web_shell.build_desktop_web_shell_server(port=0, workflow_only=True)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+
+        with mock.patch.object(desktop_web_shell.webbrowser, "open") as open_url:
+            code = desktop_web_shell.run_desktop_web_shell(port=server.server_port, workflow_only=True)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(token.token_path.read_text(encoding="utf-8"), token.token)
+        open_url.assert_called_once_with(f"http://127.0.0.1:{server.server_port}/?screen=workflows")
+
+    def test_workflow_desktop_never_reopens_a_listener_with_the_wrong_proof(self) -> None:
+        token = create_web_token(self.managed_dir)
+        requests = []
+
+        class OtherListener(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                requests.append((self.path, self.headers.get("Authorization")))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"action_phase":"workflow_only","reopen_proof":"wrong"}')
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), OtherListener)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+
+        with (
+            mock.patch.object(desktop_web_shell.webbrowser, "open") as open_url,
+            self.assertRaises(desktop_web_shell.DesktopWebShellError) as raised,
+        ):
+            desktop_web_shell.run_desktop_web_shell(port=server.server_port, workflow_only=True)
+
+        self.assertEqual(raised.exception.machine_error_code, desktop_web_shell.DESKTOP_WEB_SHELL_BIND_ERROR)
+        self.assertEqual(token.token_path.read_text(encoding="utf-8"), token.token)
+        self.assertEqual(len(requests), 1)
+        path, authorization = requests[0]
+        self.assertTrue(path.startswith("/api/actions?reopen_nonce="))
+        self.assertNotIn(token.token, path)
+        self.assertIsNone(authorization)
+        open_url.assert_not_called()
 
     def test_smoke_returns_packet_for_fetch_failure(self) -> None:
         with mock.patch.object(

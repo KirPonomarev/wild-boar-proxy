@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: 2026 Kirill Ponomarev
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: macOS DMG candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Candidate channel (no publishing)
+        required: true
+        default: beta
+        type: choice
+        options:
+          - beta
+          - stable
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      CHANNEL: ${{ inputs.channel }}
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Check packaging contract
+        run: |
+          test "$(uname -m)" = arm64
+          python3 -m unittest discover -s tests -p test_macos_dmg.py
+      - name: Fetch and verify the pinned CPython archive
+        run: |
+          python3 -c 'import compression.zstd'
+          curl --fail --silent --show-error --location --retry 2 --max-time 300 \
+            --proto '=https' --proto-redir '=https' \
+            'https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.14.11%2B20261211-aarch64-apple-darwin-pgo%2Blto-full.tar.zst' \
+            --output "$RUNNER_TEMP/cpython.tar.zst"
+          python3 -c 'from pathlib import Path; import sys; from wild_boar_proxy.mac_python import read_archive; read_archive(Path(sys.argv[1]))' "$RUNNER_TEMP/cpython.tar.zst"
+      - name: Build, mount and check the candidate
+        run: |
+          python3 -I -B tools/build_macos_dmg.py \
+            --expected-commit "$GITHUB_SHA" --channel "$CHANNEL" \
+            --archive "$RUNNER_TEMP/cpython.tar.zst" --output "$RUNNER_TEMP/candidate"
+          cd "$RUNNER_TEMP/candidate"
+          shasum -a 256 -c ./*.dmg.sha256
+      - name: Retain the three files for review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: WBP-arm64-${{ inputs.channel }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/candidate/*.dmg
+            ${{ runner.temp }}/candidate/*.dmg.sha256
+            ${{ runner.temp }}/candidate/*.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

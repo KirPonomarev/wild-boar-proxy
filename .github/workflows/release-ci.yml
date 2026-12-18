@@ -40,14 +40,5 @@ jobs:
       - run: |
           python3 -m pip install --upgrade pip build
           python3 -m build --wheel --sdist
-      - name: Verify artifact does not contain runtime data
-        run: |
-          set -euo pipefail
-          for artifact in dist/*; do
-            echo "checking $artifact"
-            if unzip -l "$artifact" 2>/dev/null | grep -qiE "(backend-registry|supervisor-state|auth-source|\.env|secret)"; then
-              echo "ERROR: artifact $artifact contains runtime/private data"
-              exit 1
-            fi
-          done
-          echo "package-smoke: artifacts clean"
+      - name: Verify wheel and sdist integrity and contents
+        run: python3 tools/check_python_artifacts.py dist

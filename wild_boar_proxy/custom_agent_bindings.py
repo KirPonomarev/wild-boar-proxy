@@ -81,6 +81,32 @@ def _has_forbidden_text_codepoint(text: str) -> bool:
     return any(unicodedata.category(character) in FORBIDDEN_TEXT_CATEGORIES for character in text)
 
 
+def contains_private_identity(value: object) -> bool:
+    """Check public names, identifiers and their JSON containers before projection."""
+    if isinstance(value, Mapping):
+        return any(contains_private_identity(k) or contains_private_identity(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(contains_private_identity(item) for item in value)
+    if not isinstance(value, str):
+        return False
+    # Import lazily because operator routing also consumes the bindings module.
+    from .api_transport_adapter import ApiTransportAdapter
+    from .custom_local import PRIVATE_CONTENT
+    from .operator_surface import SECRET_PATTERNS
+
+    text = _normalize_visible_text(value)
+    if PRIVATE_CONTENT.search(text) or ApiTransportAdapter._contains_secret_shaped_value(text):
+        return True
+    for pattern in SECRET_PATTERNS:
+        for match in pattern.finditer(text):
+            # A word ending in "sk" before a hyphen, e.g. Desk-Assistant,
+            # does not introduce a key. Still inspect any subsequent matches.
+            if match.group().startswith("sk-") and match.start() and text[match.start() - 1].isalnum():
+                continue
+            return True
+    return False
+
+
 def _canonical_alias_key(value: object) -> str:
     return _normalize_visible_text(value).casefold()
 
@@ -482,6 +508,8 @@ def validate_agent_bindings(
                 blocking_reasons.append(f"binding_{index}_route_registry_unavailable")
             elif route_id not in routes_by_id:
                 blocking_reasons.append(f"binding_{index}_route_id_not_server_issued")
+            elif contains_private_identity(routes_by_id[route_id].get("provider")):
+                return _private_bindings_packet()
         normalized.append(binding)
     if not any(
         binding.get("lane") == PRIMARY_CHATGPT_LANE and binding.get("enabled") is True
@@ -493,6 +521,10 @@ def validate_agent_bindings(
         for binding in normalized
     ):
         blocking_reasons.append("api_route_enabled_binding_missing")
+    # A rejected packet normally includes normalized rows and alias diagnostics.
+    # Do not echo private content, even when normalization created the match.
+    if contains_private_identity(raw_bindings) or contains_private_identity(normalized):
+        return _private_bindings_packet()
     status = "ok" if not blocking_reasons else "rejected"
     return _validation_packet(
         status=status,
@@ -500,6 +532,15 @@ def validate_agent_bindings(
         normalized_bindings=normalized,
         blocking_reasons=blocking_reasons,
         route_records=route_records,
+    )
+
+
+def _private_bindings_packet() -> dict[str, Any]:
+    return _validation_packet(
+        status="rejected",
+        machine_error_code="CUSTOM_AGENT_BINDINGS_INVALID",
+        normalized_bindings=[],
+        blocking_reasons=["private_binding_value"],
     )
 
 
@@ -667,6 +708,8 @@ def dry_run_agent_bindings_packet(
     require_api_route_binding: bool = False,
 ) -> dict[str, Any]:
     forbidden_fields = sorted(set(payload) - {"agent_bindings"})
+    if contains_private_identity(forbidden_fields):
+        return _private_bindings_packet()
     if forbidden_fields:
         return {
             "schema_version": AGENT_BINDINGS_SCHEMA_VERSION,
@@ -722,6 +765,8 @@ def write_agent_bindings_packet(
         packet["agent_bindings"],
         route_records=route_records,
     )
+    if contains_private_identity(canonical_document):
+        return _private_bindings_packet() | {"dry_run": False}
     document = {
         **canonical_document,
         "packet_kind": "codex_custom_agent_bindings_state",

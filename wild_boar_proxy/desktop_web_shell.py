@@ -6,11 +6,18 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
+import errno
+import hmac
+import http.client
+from http.server import BaseHTTPRequestHandler
 import ipaddress
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
+import stat
 import sys
 import tempfile
 import threading
@@ -35,7 +42,10 @@ from .web_token import (
     WEB_TOKEN_META_NAME,
     create_web_token,
     delete_web_token,
+    web_token_path,
+    workflow_panel_proof,
 )
+from .workflow_companion import COMPANION_PHASE, WorkflowCompanion
 
 NO_PROXY_OPENER = request.build_opener(request.ProxyHandler({}))
 DESKTOP_WEB_SHELL_SCHEMA_VERSION = 1
@@ -196,6 +206,8 @@ def build_desktop_web_shell_server(
     port: int = DESKTOP_WEB_SHELL_DEFAULT_PORT,
     action_phase: str = LIVE_READONLY_ACTION_PHASE,
     owner_authorization_phrase: str | None = None,
+    workflow_only: bool = False,
+    workflow_companion: WorkflowCompanion | None = None,
 ) -> tuple[LoopbackThreadingHTTPServer, Any]:
     admitted_host = validate_desktop_bind_host(host)
     if port < 0:
@@ -215,33 +227,69 @@ def build_desktop_web_shell_server(
             "Desktop web shell full action phase requires exact owner authorization phrase.",
             machine_error_code="DESKTOP_WEB_SHELL_OWNER_AUTHORIZATION_REQUIRED",
         )
-    web_token_state = create_web_token(RuntimePaths.from_env().managed_dir)
-    launch_copy_contract = _desktop_launch_copy_contract_for_phase(
-        action_phase=action_phase,
-        action_server_port=port,
-    )
+    server = None
     try:
         server = LoopbackThreadingHTTPServer(
-            (admitted_host, port),
-            build_handler(
-                action_phase=action_phase,
-                launch_copy_contract=launch_copy_contract,
-                owner_authorization_phrase=owner_authorization_phrase,
-                web_token_state=web_token_state,
-            ),
+            (admitted_host, port), BaseHTTPRequestHandler, bind_and_activate=False,
         )
+        server.server_bind()
+        server.server_activate()
     except OSError as exc:
-        delete_web_token(web_token_state)
-        _cleanup_desktop_sandbox_root_if_needed(action_phase)
+        if server is not None:
+            server.server_close()
         raise DesktopWebShellError(
             f"Desktop web shell failed to bind {admitted_host}:{port}.",
             machine_error_code=DESKTOP_WEB_SHELL_BIND_ERROR,
         ) from exc
+
+    web_token_state = None
+    try:
+        web_token_state = create_web_token(RuntimePaths.from_env().managed_dir)
+        launch_copy_contract = _desktop_launch_copy_contract_for_phase(
+            action_phase=action_phase,
+            action_server_port=int(server.server_port),
+        )
+        server.RequestHandlerClass = build_handler(
+            action_phase=action_phase,
+            launch_copy_contract=launch_copy_contract,
+            owner_authorization_phrase=owner_authorization_phrase,
+            web_token_state=web_token_state,
+            workflow_only=workflow_only,
+            workflow_companion=workflow_companion,
+        )
     except Exception:
         delete_web_token(web_token_state)
+        server.server_close()
         _cleanup_desktop_sandbox_root_if_needed(action_phase)
         raise
     return server, web_token_state
+
+
+def _is_running_workflow_panel(
+    host: str, port: int, managed_dir: Path, *, expected_phase: str = "workflow_only",
+) -> bool:
+    """Prove ownership of the listener without sending its web token."""
+    try:
+        with os.fdopen(os.open(web_token_path(managed_dir), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                return False
+            token = handle.read(128).strip()
+        if not token:
+            return False
+        nonce = secrets.token_urlsafe(24)
+        with closing(http.client.HTTPConnection(host, port, timeout=1.5)) as connection:
+            connection.request("GET", f"/api/actions?reopen_nonce={nonce}")
+            response = connection.getresponse()
+            if response.status != 200:
+                return False
+            packet = json.loads(response.read(65536))
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    if not isinstance(packet, dict) or packet.get("action_phase") != expected_phase:
+        return False
+    proof = packet.get("reopen_proof")
+    return isinstance(proof, str) and proof.isascii() and hmac.compare_digest(proof, workflow_panel_proof(token, nonce))
 
 
 def build_desktop_web_shell_packet(
@@ -256,6 +304,7 @@ def build_desktop_web_shell_packet(
     api_connections_readonly: dict[str, Any],
     action_metadata: dict[str, Any],
     unauthorized_post: dict[str, Any],
+    workflow_only: bool = False,
 ) -> dict[str, Any]:
     unauthorized_payload = unauthorized_post.get("payload")
     if not isinstance(unauthorized_payload, dict):
@@ -278,8 +327,19 @@ def build_desktop_web_shell_packet(
     api_summary = api_connections_readonly.get("summary")
     if not isinstance(api_summary, dict):
         api_summary = {}
-    live_readonly_endpoint_ok = "status" in live_readonly
-    accounts_readonly_endpoint_ok = "status" in accounts_readonly
+    status_truth_present = (
+        live_readonly.get("primary_truth_ok") is True
+        and isinstance(live_readonly.get("workflow_health"), dict)
+        if workflow_only
+        else isinstance(live_commands.get("status"), dict)
+    )
+    live_readonly_endpoint_ok = status_truth_present if workflow_only else "status" in live_readonly
+    accounts_readonly_endpoint_ok = "status" in accounts_readonly and not workflow_only
+    account_boundary_ok = (
+        accounts_readonly.get("machine_error_code") == "WEB_WORKFLOW_ONLY_ROUTE_BLOCKED"
+        if workflow_only
+        else accounts_readonly_endpoint_ok
+    )
     api_connections_readonly_endpoint_ok = "status" in api_connections_readonly
     actions_metadata = action_metadata.get("actions")
     if not isinstance(actions_metadata, dict):
@@ -302,7 +362,7 @@ def build_desktop_web_shell_packet(
         and csrf_meta_present
         and unauthorized_post_rejected
         and live_readonly_endpoint_ok
-        and accounts_readonly_endpoint_ok
+        and account_boundary_ok
         and api_connections_readonly_endpoint_ok
         and isinstance(action_metadata, dict)
         and action_metadata.get("status") == "ok"
@@ -317,7 +377,7 @@ def build_desktop_web_shell_packet(
             "strategy": DESKTOP_WEB_SHELL_STRATEGY,
             "entrypoint": DESKTOP_WEB_SHELL_ENTRYPOINT,
             "default_surface": "web_design_live_server",
-            "legacy_tk_shell_compatibility": True,
+            "legacy_tk_shell_compatibility": not workflow_only,
         },
         "server": {
             "host": host,
@@ -326,6 +386,7 @@ def build_desktop_web_shell_packet(
             "local_only_bind": True,
             "public_bind_allowed": False,
             "action_phase": action_phase,
+            "workflow_only": workflow_only,
             "full_action_phase_admitted_by_desktop_shell": action_phase
             == FULL_ACTION_PHASE,
         },
@@ -335,12 +396,13 @@ def build_desktop_web_shell_packet(
             "custom_launch_action_present": "quickStartCustomLaunchAction" in index_html,
             "agent_alias_packet_present": "quickStartAgentAliasPacket" in index_html,
             "live_readonly_endpoint_ok": live_readonly_endpoint_ok,
-            "status_truth_present": isinstance(live_commands.get("status"), dict),
+            "status_truth_present": status_truth_present,
             "healthcheck_truth_present": isinstance(
                 live_commands.get("healthcheck"), dict
             ),
             "mode_truth_present": isinstance(live_commands.get("mode_get"), dict),
             "accounts_readonly_endpoint_ok": accounts_readonly_endpoint_ok,
+            "account_reads_blocked": workflow_only and account_boundary_ok,
             "accounts_visible_count": accounts_summary.get("visible_count"),
             "accounts_machine_error_code": accounts_summary.get("machine_error_code"),
             "api_connections_readonly_endpoint_ok": api_connections_readonly_endpoint_ok,
@@ -390,6 +452,7 @@ def run_desktop_web_shell_smoke(
     port: int = 0,
     action_phase: str = LIVE_READONLY_ACTION_PHASE,
     owner_authorization_phrase: str | None = None,
+    workflow_only: bool = False,
 ) -> tuple[dict[str, Any], int]:
     try:
         server, web_token_state = build_desktop_web_shell_server(
@@ -397,6 +460,7 @@ def run_desktop_web_shell_smoke(
             port=port,
             action_phase=action_phase,
             owner_authorization_phrase=owner_authorization_phrase,
+            workflow_only=workflow_only,
         )
     except DesktopWebShellError as exc:
         return (
@@ -427,10 +491,16 @@ def run_desktop_web_shell_smoke(
             f"{base_url}/api/live-readonly",
             timeout_seconds=_remaining_smoke_timeout(smoke_deadline),
         )
-        accounts_readonly = _fetch_json(
-            f"{base_url}/api/accounts-readonly",
-            timeout_seconds=_remaining_smoke_timeout(smoke_deadline),
-        )
+        try:
+            accounts_readonly = _fetch_json(
+                f"{base_url}/api/accounts-readonly",
+                timeout_seconds=_remaining_smoke_timeout(smoke_deadline),
+            )
+        except error.HTTPError as exc:
+            if not workflow_only or exc.code != 403:
+                raise
+            with exc:
+                accounts_readonly = json.load(exc)
         api_connections_readonly = _fetch_json(
             f"{base_url}/api/api-connections-readonly",
             timeout_seconds=_remaining_smoke_timeout(smoke_deadline),
@@ -456,6 +526,7 @@ def run_desktop_web_shell_smoke(
             api_connections_readonly=api_connections_readonly,
             action_metadata=action_metadata,
             unauthorized_post=unauthorized_post,
+            workflow_only=workflow_only,
         )
         return packet, 0 if packet["status"] == "ok" else 1
     except Exception as exc:
@@ -476,8 +547,8 @@ def run_desktop_web_shell_smoke(
     finally:
         server.shutdown()
         thread.join(timeout=5)
-        server.server_close()
         delete_web_token(web_token_state)
+        server.server_close()
         _cleanup_desktop_sandbox_root_if_needed(action_phase)
 
 
@@ -488,24 +559,49 @@ def run_desktop_web_shell(
     open_browser: bool = True,
     action_phase: str = LIVE_READONLY_ACTION_PHASE,
     owner_authorization_phrase: str | None = None,
+    workflow_only: bool = False,
+    workflow_companion: WorkflowCompanion | None = None,
 ) -> int:
-    server, web_token_state = build_desktop_web_shell_server(
-        host=host,
-        port=port,
-        action_phase=action_phase,
-        owner_authorization_phrase=owner_authorization_phrase,
-    )
+    restricted_workflow = workflow_only or workflow_companion is not None
+    entry_screen = "quick-start" if workflow_companion else "workflows"
+    try:
+        server, web_token_state = build_desktop_web_shell_server(
+            host=host,
+            port=port,
+            action_phase=action_phase,
+            owner_authorization_phrase=owner_authorization_phrase,
+            workflow_only=workflow_only,
+            workflow_companion=workflow_companion,
+        )
+    except DesktopWebShellError as exc:
+        cause = exc.__cause__
+        if not (
+            restricted_workflow and exc.machine_error_code == DESKTOP_WEB_SHELL_BIND_ERROR
+            and isinstance(cause, OSError) and cause.errno == errno.EADDRINUSE
+            and _is_running_workflow_panel(
+                host, port, RuntimePaths.from_env().managed_dir,
+                expected_phase=COMPANION_PHASE if workflow_companion else "workflow_only",
+            )
+        ):
+            raise
+        base_url = _base_url(validate_desktop_bind_host(host), port)
+        print(base_url, flush=True)
+        if open_browser:
+            webbrowser.open(f"{base_url}/?screen={entry_screen}")
+        return 0
     base_url = _base_url(validate_desktop_bind_host(host), int(server.server_port))
     print(base_url, flush=True)
     try:
         if open_browser:
-            webbrowser.open(base_url)
+            webbrowser.open(f"{base_url}/?screen={entry_screen}" if restricted_workflow else base_url)
         server.serve_forever()
     except KeyboardInterrupt:
         return 0
     finally:
-        server.server_close()
+        if workflow_companion is not None:
+            workflow_companion.close()
         delete_web_token(web_token_state)
+        server.server_close()
         _cleanup_desktop_sandbox_root_if_needed(action_phase)
     return 0
 
@@ -522,13 +618,20 @@ def main(argv: list[str] | None = None) -> int:
         choices=DESKTOP_WEB_SHELL_ACTION_PHASES,
     )
     parser.add_argument("--owner-authorization-phrase", default=None)
+    parser.add_argument(
+        "--workflow-only",
+        action="store_true",
+        help="Serve the API workflow without authority to launch or control Codex clients.",
+    )
     args = parser.parse_args(argv)
+    workflow_options = {"workflow_only": True} if args.workflow_only else {}
     if args.smoke_json:
         packet, exit_code = run_desktop_web_shell_smoke(
             host=args.host,
             port=args.port if args.port is not None else 0,
             action_phase=args.action_phase,
             owner_authorization_phrase=args.owner_authorization_phrase,
+            **workflow_options,
         )
         print(json.dumps(packet, ensure_ascii=False, sort_keys=True))
         return exit_code
@@ -539,6 +642,7 @@ def main(argv: list[str] | None = None) -> int:
             open_browser=not args.no_open_browser,
             action_phase=args.action_phase,
             owner_authorization_phrase=args.owner_authorization_phrase,
+            **workflow_options,
         )
     except DesktopWebShellError as exc:
         print(f"{exc.machine_error_code}: {exc}", file=sys.stderr)

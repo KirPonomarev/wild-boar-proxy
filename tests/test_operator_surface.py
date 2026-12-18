@@ -81,11 +81,17 @@ def _runtime_context(*, route_id: str = "wbp-deepseek-chat") -> dict[str, object
 
 
 class OperatorSurfaceTests(unittest.TestCase):
-    def test_default_codex_binary_uses_unified_official_chatgpt_bundle(self) -> None:
-        self.assertEqual(
-            surface.DEFAULT_CODEX_BIN,
-            "/Applications/ChatGPT.app/Contents/Resources/codex",
-        )
+    def test_default_codex_binary_uses_attested_current_bundle_layout(self) -> None:
+        current_cli = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
+        with mock.patch.object(
+            surface, "resolve_official_codex_cli", return_value=current_cli
+        ) as resolve:
+            packet = surface.attest_operator_codex_binary(OperatorSurfaceConfig())
+
+        resolve.assert_called_once_with(None)
+        self.assertEqual(packet["status"], "ok")
+        self.assertTrue(packet["signed_official_app_proven"])
+        self.assertEqual(packet["codex_bin"], current_cli.resolve())
 
     def test_operator_codex_binary_attestation_fails_closed(self) -> None:
         config = OperatorSurfaceConfig(codex_bin=Path("/tmp/untrusted-codex"))

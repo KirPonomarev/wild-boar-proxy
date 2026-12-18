@@ -95,6 +95,7 @@ class RegistryBoundApiWorkflowDispatcher:
     registry_document: Mapping[str, Any]
     adapter: ApiTransportAdapter
     execution_mode: str
+    free_role: bool = False
 
     def __call__(
         self,
@@ -163,7 +164,10 @@ class RegistryBoundApiWorkflowDispatcher:
                 provider=step.provider,
             )
 
-        prompt = _compose_prompt(step, context)
+        if self.free_role and (step.role_instruction or context.visible_context
+                               or step.context_policy != workflow.CONTEXT_POLICY_FRESH):
+            return _error(WAD_IDENTITY_DRIFT, "Free role requires a single fresh task.", provider=step.provider)
+        prompt = step.prompt if self.free_role else _compose_prompt(step, context)
         if not prompt.strip() or len(prompt) > MAX_DISPATCH_PROMPT_CHARS:
             return _error(
                 WAD_PROMPT_OVERSIZED,
@@ -249,6 +253,8 @@ def run_registry_bound_api_workflow(
     live_dispatch_authorized: bool = False,
     lease_root: Path | str | None = None,
     workflow_run_id: str | None = None,
+    single_chat_turn: bool = False,
+    free_role: bool = False,
 ) -> dict[str, Any]:
     """Run a workflow through the canonical API transport boundary.
 
@@ -301,16 +307,25 @@ def run_registry_bound_api_workflow(
                 "live_provider_called": False,
             },
         )
+    if free_role and (free_role is not True or single_chat_turn is not True or len(steps) != 1):
+        return build_command_payload(
+            ok=False, human_message="Free role requires one explicit chat turn.",
+            machine_error_code=WAD_MODE_INVALID, liveness="healthy", severity="error",
+            operator_action="user_action", changed_files=[], exit_code=1,
+            extra={"schema_version": WORKFLOW_API_DISPATCH_SCHEMA_VERSION},
+        )
     dispatcher = RegistryBoundApiWorkflowDispatcher(
         registry_document=registry_document,
         adapter=adapter,
         execution_mode=execution_mode,
+        free_role=free_role,
     )
     packet = workflow.run_sequential_workflow(
         steps,
         dispatch_with_context=dispatcher,
         lease_root=lease_root,
         workflow_run_id=workflow_run_id,
+        single_chat_turn=single_chat_turn,
     )
     packet["execution_mode"] = execution_mode
     packet["controlled"] = execution_mode == EXECUTION_MODE_CONTROLLED

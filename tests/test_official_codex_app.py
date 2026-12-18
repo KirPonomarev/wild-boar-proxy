@@ -13,7 +13,13 @@ from wild_boar_proxy import official_codex_app
 
 
 class OfficialCodexAppTests(unittest.TestCase):
-    def _app(self, root: Path, *, bundle_id: str = "com.openai.codex") -> Path:
+    def _app(
+        self,
+        root: Path,
+        *,
+        bundle_id: str = "com.openai.codex",
+        bundled_cli: str = "Contents/Resources/codex",
+    ) -> Path:
         app = root / "ChatGPT.app"
         (app / "Contents/MacOS").mkdir(parents=True)
         (app / "Contents/Resources").mkdir(parents=True)
@@ -29,8 +35,9 @@ class OfficialCodexAppTests(unittest.TestCase):
             )
         for path in (
             app / "Contents/MacOS/ChatGPT",
-            app / "Contents/Resources/codex",
+            app / bundled_cli,
         ):
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             path.chmod(0o755)
         return app
@@ -58,6 +65,65 @@ class OfficialCodexAppTests(unittest.TestCase):
         self.assertTrue(packet["team_id_proven"])
         self.assertTrue(packet["codesign_valid"])
         self.assertTrue(packet["cli_executable"])
+        self.assertEqual(packet["cli_path"], str(app.resolve() / "Contents/Resources/codex"))
+
+    @mock.patch.object(official_codex_app, "_codesign_valid", return_value=(True, ""))
+    @mock.patch.object(
+        official_codex_app,
+        "_codesign_team_id",
+        return_value=(official_codex_app.OFFICIAL_CODEX_TEAM_ID, ""),
+    )
+    def test_current_wrapper_and_explicit_nested_cli_attest_the_outer_app(
+        self, _team_id: mock.Mock, signature: mock.Mock
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            app = self._app(root, bundled_cli="Contents/Resources/codex-cli/bin/codex")
+            wrapper = app / "Contents/Resources/codex-cli/bin/codex"
+            nested = app / "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+            nested.parent.mkdir(parents=True)
+            nested.write_bytes(wrapper.read_bytes())
+            nested.chmod(0o755)
+
+            self.assertEqual(
+                official_codex_app.resolve_official_codex_cli(
+                    {"WBP_CODEX_APP_PATH": str(app)}
+                ),
+                wrapper,
+            )
+            signature.assert_called_once_with(app)
+            signature.reset_mock()
+            self.assertEqual(
+                official_codex_app.resolve_official_codex_cli(
+                    {"WBP_CODEX_BIN": str(nested)}
+                ),
+                nested,
+            )
+            signature.assert_called_once_with(app)
+
+    @mock.patch.object(official_codex_app, "_codesign_valid", return_value=(True, ""))
+    @mock.patch.object(
+        official_codex_app,
+        "_codesign_team_id",
+        return_value=(official_codex_app.OFFICIAL_CODEX_TEAM_ID, ""),
+    )
+    def test_missing_in_bundle_executable_failure_survives_absent_fallback(
+        self, _team_id: mock.Mock, _signature: mock.Mock
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = self._app(root, bundled_cli="Contents/Resources/codex-cli/bin/codex")
+            wrapper = app / "Contents/Resources/codex-cli/bin/codex"
+            external_cli = root / "outside-codex"
+            wrapper.rename(external_cli)
+            wrapper.symlink_to(external_cli)
+            packet = official_codex_app.resolve_official_codex_app(
+                {}, candidates=(app, root / "Missing.app")
+            )
+
+        self.assertEqual(packet["status"], "blocked")
+        self.assertEqual(packet["machine_error_code"], "OFFICIAL_CODEX_APP_EXECUTABLE_MISSING")
+        self.assertEqual(packet["cli_path"], "")
 
     def test_bundle_id_collision_fails_before_signature_claim(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

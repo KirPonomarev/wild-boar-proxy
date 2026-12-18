@@ -43,9 +43,13 @@ WF_DISPATCH_FAILED = "WORKFLOW_DISPATCH_FAILED"
 WF_DISPATCH_EXCEPTION = "WORKFLOW_DISPATCH_EXCEPTION"
 WF_FORK_TARGET_UNKNOWN = "WORKFLOW_FORK_TARGET_UNKNOWN"
 WF_CONTEXT_DELIVERY_UNPROVEN = "WORKFLOW_CONTEXT_DELIVERY_UNPROVEN"
+WF_OUTPUT_LIMIT = "WORKFLOW_OUTPUT_LIMIT"
+WF_CONTEXT_LIMIT = "WORKFLOW_CONTEXT_LIMIT"
 
 MAX_WORKFLOW_OUTPUT_CHARS = 32_768
 MAX_VISIBLE_CONTEXT_CHARS = 49_152
+MAX_CHAT_REPLY_CHARS = 65_536
+MAX_CHAT_REPLY_BYTES = 98_304
 
 
 def _digest(payload: str) -> str:
@@ -285,6 +289,7 @@ def run_sequential_workflow(
     dispatch_with_context: ContextDispatchCallable | None = None,
     lease_root: Path | str | None = None,
     workflow_run_id: str | None = None,
+    single_chat_turn: bool = False,
 ) -> dict[str, Any]:
     """Execute the sequential workflow.
 
@@ -310,6 +315,10 @@ def run_sequential_workflow(
     validation = _validate_steps(steps)
     if validation is not None:
         return validation
+    # Native turns use a separate ledger and an explicit file/context grant.
+    # A browser workflow cannot request the larger single-reply allowance.
+    chat = single_chat_turn is True and len(steps) == 1 and steps[0].context_policy == CONTEXT_POLICY_FRESH
+    output_limit = MAX_CHAT_REPLY_CHARS if chat else MAX_WORKFLOW_OUTPUT_CHARS
 
     run = WorkflowRun(workflow_run_id=workflow_run_id or uuid.uuid4().hex)
     digest_by_step: dict[str, str] = {}
@@ -418,6 +427,13 @@ def run_sequential_workflow(
         if error is not None:
             error["intermediate_receipts"] = run.receipts
             terminal_packet = error
+            break
+
+        if len(visible_context) > MAX_VISIBLE_CONTEXT_CHARS:
+            # A fresh step can proceed independently. Continue/fork must
+            # never pay for a request with an undisclosed partial prefix.
+            run.stop_reason = WF_CONTEXT_LIMIT
+            run.stopped_at_step = step.step_request_id
             break
 
         if step.repo_touching:
@@ -574,17 +590,25 @@ def run_sequential_workflow(
                 )
                 break
 
-        output_text = _bounded_redacted(
-            result.get("output_text", result.get("response_text", "")),
-            limit=MAX_WORKFLOW_OUTPUT_CHARS,
-        )
-        material = _bounded_redacted(
+        output_text = redact_text(str(result.get("output_text", result.get("response_text", "")) or ""))
+        if len(output_text) > output_limit or (chat and len(output_text.encode("utf-8")) > MAX_CHAT_REPLY_BYTES):
+            run.stop_reason = WF_OUTPUT_LIMIT
+            run.stopped_at_step = step.step_request_id
+            run.receipts.append({
+                **base_receipt(step, context),
+                **result_proof_fields(result),
+                "status": "error",
+                "machine_error_code": WF_OUTPUT_LIMIT,
+                "reason": "The complete reply exceeds the output limit.",
+                "delivered": False,
+            })
+            break
+        material = redact_text(
             (
                 f"{visible_context}\n\n" if visible_context else ""
             )
             + f"Step {step.step_request_id} task:\n{step.prompt}\n\n"
-            + f"Step {step.step_request_id} response:\n{output_text}",
-            limit=MAX_VISIBLE_CONTEXT_CHARS,
+            + f"Step {step.step_request_id} response:\n{output_text}"
         )
         out_digest = _digest(material)
         digest_by_step[step.step_request_id] = out_digest
@@ -669,6 +693,8 @@ __all__ = [
     "DispatchCallable",
     "MAX_VISIBLE_CONTEXT_CHARS",
     "MAX_WORKFLOW_OUTPUT_CHARS",
+    "MAX_CHAT_REPLY_CHARS",
+    "MAX_CHAT_REPLY_BYTES",
     "WorkflowAmbiguityError",
     "WorkflowDispatchContext",
     "WorkflowRun",

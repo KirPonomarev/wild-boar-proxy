@@ -23,6 +23,7 @@ code contour provides the full structured dispatch path:
 
 from __future__ import annotations
 
+from contextlib import suppress
 import hashlib
 import json
 from pathlib import Path
@@ -112,11 +113,9 @@ def canonical_payload_digest(payload: object) -> str:
     ).hexdigest()
 
 
-def _admitted_provider(provider_id: str) -> bool:
-    return provider_id in RELEASE_PROVIDERS or provider_id in COMPATIBILITY_PROVIDERS
-
-
 class ApiTransportAdapter:
+    preserve_reply_whitespace = False
+
     def __init__(
         self,
         *,
@@ -126,15 +125,19 @@ class ApiTransportAdapter:
     ) -> None:
         self.external_models_dir = Path(
             external_models_dir
-            or ExternalModelsPaths().external_models_dir
+            or ExternalModelsPaths.from_env().root_dir
         )
         self.routes_file = Path(
-            routes_file or ExternalModelsPaths(external_models_dir=self.external_models_dir).routes_file
+            routes_file or self._external_models_paths().routes_file
         )
         self.managed_dir = Path(managed_dir) if managed_dir else None
         self._sessions: dict[str, str] = {}  # binding_id -> transport_session_id
 
     # -- route admission ---------------------------------------------------
+
+    @staticmethod
+    def _admitted_provider(provider_id: str) -> bool:
+        return provider_id in RELEASE_PROVIDERS or provider_id in COMPATIBILITY_PROVIDERS
 
     def _load_routes(self) -> dict[str, dict[str, Any]]:
         try:
@@ -162,7 +165,7 @@ class ApiTransportAdapter:
         provider_id = str(dispatch_plan.get("provider_id") or "")
         route_id = str(dispatch_plan.get("route_id") or "")
         model_id = str((dispatch_plan.get("model_policy") or {}).get("model_id") or "")
-        if not _admitted_provider(provider_id):
+        if not self._admitted_provider(provider_id):
             return self._admission_packet(
                 "blocked", "PROVIDER_NOT_ADMITTED", dispatch_plan,
                 reason=f"provider {provider_id} not in release/compatibility set",
@@ -249,7 +252,7 @@ class ApiTransportAdapter:
             return True, "route_auth_none"
         try:
             status = external_credentials.credential_status(
-                self.external_models_dir,
+                self._external_models_paths(),
                 provider=provider_id,
             )
         except Exception:  # noqa: BLE001 - presence probe must never crash
@@ -583,6 +586,18 @@ class ApiTransportAdapter:
             model_id=model_id,
         )
 
+    def _completion_options(self) -> dict[str, Any]:
+        """Transport-owned wait policy. Never take options from the dispatch payload."""
+        return {}
+
+    def _completion_observer(self):
+        """Only an owning native worker can opt in, never a dispatch payload."""
+        return None
+
+    def _completion_headers(self, route):
+        from .external_models.validate import _provider_headers
+        return _provider_headers(route, self._external_models_paths())
+
     def _live_dispatch(self, **kwargs: Any) -> dict[str, Any]:
         """B07_LIVE seam: real provider HTTP dispatch (credential-gated).
 
@@ -612,12 +627,9 @@ class ApiTransportAdapter:
             )
         try:
             from .external_models.http_client import request_json
-            from .external_models.validate import _provider_headers, _completion_url
+            from .external_models.validate import _completion_url
 
-            # _provider_headers requires paths — use the external models dir
-            # from the adapter instance.
-            paths = self._external_models_paths()
-            headers = _provider_headers(kwargs["route"], paths)
+            headers = self._completion_headers(kwargs["route"])
             completion_url = _completion_url(kwargs["route"])
         except Exception as exc:  # noqa: BLE001 - classified without exposing text
             return self._dispatch_failure_packet(
@@ -628,14 +640,29 @@ class ApiTransportAdapter:
                 controlled=False,
                 upstream_error_code=self._classify_live_error(exc),
             )
+        observer = self._completion_observer()
         try:
+            options = self._completion_options()
+            if kwargs["route"]["provider"] == "compatible":
+                options["public_only"] = True
+            if observer is not None:
+                # A failed observation cannot suppress the actual POST or
+                # turn a known provider result into ambiguous delivery.
+                with suppress(Exception):
+                    observer.begin(kwargs["dispatch_id"])
             response = request_json(
                 url=completion_url,
                 method="POST",
                 headers=headers,
                 payload=kwargs["payload"],
+                **options,
             )
         except Exception as exc:  # noqa: BLE001 - request may have been delivered
+            reason = self._classify_live_error(exc)
+            if observer is not None:
+                with suppress(Exception):
+                    observer.failed(timeout=reason == ERR_TIMEOUT or isinstance(exc, TimeoutError),
+                                    interrupted=isinstance(exc, InterruptedError))
             return self._dispatch_failure_packet(
                 dispatch_plan=kwargs["dispatch_plan"],
                 request=kwargs["request"],
@@ -645,7 +672,7 @@ class ApiTransportAdapter:
                 dispatch_attempted=True,
                 response_observed=False,
                 live_provider_called=True,
-                upstream_error_code=self._classify_live_error(exc),
+                upstream_error_code=reason,
             )
         try:
             status_code = int(response.status_code)
@@ -661,6 +688,9 @@ class ApiTransportAdapter:
                 live_provider_called=True,
                 upstream_error_code=ERR_INVALID_UPSTREAM_RESPONSE,
             )
+        if observer is not None:
+            with suppress(Exception):
+                observer.response(status_code, getattr(response, "latency_ms", None))
         if status_code < 200 or status_code >= 300:
             error_code = self._classify_http_status(status_code)
             return self._dispatch_failure_packet(
@@ -675,10 +705,27 @@ class ApiTransportAdapter:
                 provider_http_status=status_code,
                 upstream_error_code=error_code,
             )
+        upstream = getattr(response, "payload", None)
+        choices = upstream.get("choices") if isinstance(upstream, dict) else None
+        if (isinstance(choices, list) and choices and isinstance(choices[0], dict)
+                and "finish_reason" in choices[0]
+                and choices[0]["finish_reason"] not in ("stop", "end_turn", "completed")):
+            # Even valid JSON or source code can be an unfinished prefix.
+            return self._dispatch_failure_packet(
+                dispatch_plan=kwargs["dispatch_plan"], request=kwargs["request"],
+                dispatch_id=kwargs["dispatch_id"], error_code=ERR_STREAM_INCOMPLETE,
+                controlled=False, dispatch_attempted=True, response_observed=True,
+                live_provider_called=True, provider_http_status=status_code,
+                upstream_error_code=ERR_STREAM_INCOMPLETE,
+            )
         try:
             response_text, _ = external_transforms.extract_check_response(
-                kwargs["route"], response.payload
+                kwargs["route"], response.payload, preserve_whitespace=self.preserve_reply_whitespace
             )
+            # A provider may echo an opaque credential with no familiar prefix.
+            bearer = headers.get("Authorization", "").removeprefix("Bearer ")
+            if bearer and bearer in response_text:
+                raise ValueError("Invalid upstream content")
         except Exception:  # noqa: BLE001 - raw provider body is never emitted
             return self._dispatch_failure_packet(
                 dispatch_plan=kwargs["dispatch_plan"],
@@ -718,6 +765,8 @@ class ApiTransportAdapter:
 
     @staticmethod
     def _classify_live_error(exc: Exception) -> str:
+        if getattr(exc, "code", "") in ("WBP_KEY_MISSING", "WBP_KEY_ACCESS", "WBP_CUSTOM_KEY"):
+            return ERR_INVALID_CREDENTIAL
         machine_code = str(getattr(exc, "machine_error_code", "") or "").lower()
         message = str(exc).lower()
         combined = f"{machine_code} {message}"
@@ -752,7 +801,7 @@ class ApiTransportAdapter:
             return ERR_MODEL_NOT_AVAILABLE
         if status_code == 408:
             return ERR_TIMEOUT
-        if status_code == 429:
+        if status_code in {402, 429}:
             return ERR_QUOTA_EXHAUSTED
         if status_code >= 500:
             return ERR_NETWORK_FAILED

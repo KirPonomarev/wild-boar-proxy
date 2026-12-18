@@ -22,7 +22,7 @@ All operator commands must support `--json`.
 - `actors migrate --apply --json`
 - `dispatch resolve <alias> --json`
 - `sync --json`
-- `launch client --json`
+- `launch client --client-path <path> --json`
 - `healthcheck --json`
 - `healthcheck --repair --json`
 - `rollback --latest --dry-run --json`
@@ -62,7 +62,8 @@ All operator commands must support `--json`.
 - `companion uninstall --json`
 - `package experimental build --output-dir <path> --json`
 - `package experimental verify --manifest <path> --json`
-- `package launchable build --output-dir <path> [--runtime-executable <path>] --json`
+- `package launchable build --output-dir <path> [--workflow-release] [--runtime-executable <path>] --json`
+- `package launchable build --output-dir <path> --workflow-release --bundled-python-archive <path> --json`
 - `package launchable verify --manifest <path> --json`
 
 ## Auxiliary working-tool surfaces
@@ -705,6 +706,9 @@ Current `read` surfaces:
 
 - `invariant-check --json`
 - `status --json`
+- `actors list --json`
+- `actors migrate --dry-run --json`
+- `dispatch resolve <alias> --json`
 - `mode get --json`
 - `rollback --latest --dry-run --json`
 - `accounts list --json`
@@ -850,25 +854,46 @@ artifact existence + checksum verification from the manifest.
 
 ## Additional launchable package owner surface
 
-`package launchable build --output-dir <path> [--runtime-executable <path>] --json`
-is the owner surface for local launchable desktop package materialization.
+Use `package launchable build --output-dir <path> [--workflow-release] [--runtime-executable <path>] --json`
+to select an external runtime. To embed the pinned runtime on Apple Silicon,
+use `package launchable build --output-dir <path> --workflow-release --bundled-python-archive <path> --json`.
+The archive requires a macOS workflow build and excludes `--runtime-executable`.
 
 It must emit:
 
 - one launchable desktop artifact path
 - a checksum manifest for the artifact
 - metadata with the selected runtime executable and runtime-capability probe
-- runtime dependency truth:
-  `runtime_dependency_strategy=external_selected_runtime`,
-  `standalone_runtime_embedded=false`, and
-  `cross_machine_portability_claim=not_made`
+- default runtime dependency truth
+  `runtime_dependency_strategy=external_selected_runtime` and
+  `standalone_runtime_embedded=false`
+- with `--workflow-release --bundled-python-archive` on native Apple Silicon,
+  `runtime_dependency_strategy=embedded_cpython_arm64`,
+  `standalone_runtime_embedded=true`, the bundle-relative `runtime_executable`,
+  the archive name and SHA-256, and the independent installed-tree SHA-256
+- `cross_machine_portability_claim=not_made` for both variants
 - integrity binding for both the artifact and the companion metadata used for
   launchability claims
 - an installer-stage admission packet for the bounded `.app` bundle strategy,
   with production release claims explicitly absent until the release gate admits
   signing and notarization
-- only allowlisted repo source/docs material plus the minimal launcher/bundle
-  scaffolding required for packaged launch
+- only allowlisted repo source/docs material, the launcher and, when explicitly
+  selected, the pinned interpreter, standard library and third-party notices
+
+The embedded variant takes a local archive. It never downloads a runtime.
+Reject a missing or unrecognized archive, incompatible host, mixed interpreter
+options or an absent workflow flag with `PACKAGE_PYTHON_ARCHIVE_INVALID`.
+The verifier checks the fixed bootstrap script and pinned runtime tree without
+executing any code from the package. Unexpected contents invalidate the package
+even if the adjacent checksums have been regenerated.
+
+The local Apple Silicon image builder `tools/build_macos_dmg.py` separately
+checks POSIX modes on the read-only mounted DMG before the startup probe.
+The application tree digest covers relative names and bytes. The media
+check requires 0755 for directories and the listed programs, and 0644 for
+resources and notices. A mismatch stops the build with `WBP_DMG_FAILED`.
+The receipt retains `signature=ad-hoc` and `notarized=false`. macOS
+distribution assessment and first launch require separate verification.
 
 The launchable package surface must not include runtime/private data such as
 auth files, runtime dumps, logs, `.env`, or `~/.codex-custom-cli` material.
@@ -880,7 +905,7 @@ remain bounded to:
 - `strategy=app_bundle_only`
 - `production_release_claim=not_made`
 - `production_release_status=deferred_by_release_gate`
-- `signing_status=not_signed`
+- `signing_status=ad_hoc` for the native macOS launcher, otherwise `not_signed`
 - `notarization_status=not_notarized`
 - `dmg_status=not_built`
 - `pkg_status=not_built`
@@ -1246,10 +1271,21 @@ command must not write runtime truth state.
   (`ACTOR_REGISTRY_MIGRATION_VALIDATION_FAILED` blocks)
 - `machine_error_code=ACTOR_REGISTRY_MIGRATED` on success; migration
   machinery failures surface the underlying state-migration
-  `machine_error_code` with `rollback_available=true`
+  `machine_error_code`. On failure, `rollback_available=true` requires
+  a newly written backup matching the exact validated source. Failure
+  before a verified backup exists leaves rollback unavailable.
 
 Both surfaces must remain strict JSON, use the command payload envelope, and
 never expose secret values, raw backend details, or registry paths.
+
+### Restored legacy sessions
+
+Session creation rejects a retired model in any slot with
+`STALE_ROUTE_REJECTED`, even when an outdated provider snapshot lists
+it. An old secondary slot can remain visible in history. Reloaded slots
+require revalidation before dispatch. A failed revalidation also revokes
+the current in-memory admission. A historical selection digest alone
+cannot establish the identity of the current account.
 
 ## Additional dispatch resolution owner surface
 
@@ -1269,6 +1305,7 @@ Readiness results:
   `cross_provider_fallback=false`, and `legacy_projection_used` when the
   legacy v1 bindings projection was used
 - `ALIAS_UNKNOWN` when the alias is not bound (fail closed)
+- `ALIAS_AMBIGUOUS` when multiple legacy participants have the same alias
 - `ACTOR_REGISTRY_INVALID` / `ACTOR_REGISTRY_UNAVAILABLE` when the canonical
   registry cannot be used
 - `BINDING_UNRESOLVED` / `ACTOR_UNRESOLVED` / `ASSIGNMENT_UNRESOLVED` on
@@ -1374,7 +1411,7 @@ Successful route validation/check packets should expose:
 
 ## Additional launch-client owner surface
 
-`launch client --json` is the owner surface for bounded external host-client
+`launch client --client-path <path> --json` is the owner surface for bounded external host-client
 dispatch truth.
 
 Launch success must not be inferred from OS invocation alone as end-to-end
@@ -1388,7 +1425,7 @@ Successful owner packets must prove, machine-readably:
 - bounded dispatch observation at the OS invocation layer only
 - no stronger claim than dispatch truth
 
-`launch client --json` may expose a nested `client_launch_result` surface.
+`launch client --client-path <path> --json` may expose a nested `client_launch_result` surface.
 Preferred fields include:
 
 - `status`
@@ -1417,7 +1454,7 @@ Canonical launch-client outcomes include:
 - `dispatch_failed`
 - `unsupported_launch_shape`
 
-`launch client --json` remains separate from:
+`launch client --client-path <path> --json` remains separate from:
 
 - runtime health ownership in `healthcheck --json`
 - read-only runtime snapshot readout in `status --json`
@@ -2655,3 +2692,152 @@ core command packet wrapping the proof summary. Every scenario packet passes
 key value (`sk-...`) appears in any packet body.
 
 Live exact-response proof is reserved for W13.
+
+### Personal desktop connection settings
+
+The launcher status may include an optional display hint on an unavailable
+API participant. The only values of `actors[].connectionHint` are `key_missing`
+(no active key binding at the chosen destination) and `disabled` (route
+disabled). The hint requires a coherent roster. It reads no key material,
+grants no access and never changes readiness, routing or profile consent.
+
+The private AppKit pipe accepts `connectionKey` with exactly `provider`,
+`region`, `workspace`, `base`, `operation`, `revision` and `size`. Add and
+replace use a separate bounded descriptor. Check, disable, enable and delete
+have size zero. The server verifies the displayed destination, current profile
+and team revision under the writer lock. These actions have no network effect.
+The settings reply exposes destination, enabled state and affected names.
+Presence of a reference does not prove access or a successful model call.
+Model listing and generation use the exact same approved destination.
+Legacy file admission is unavailable on this channel in Keychain mode.
+
+The private native `serviceKey` variant adds a public `name` field. Its
+`register` operation saves a named destination with no credential or network
+access. It accepts a preset with its unchanged address or an explicit HTTPS
+base for a compatible Chat Completions service. `discoverService` binds a
+manual catalogue lookup to that name, service, region, workspace, base
+and revision. A participant may select a registered service by name and
+base. Editing a participant cannot authorize a destination. Only the
+service settings pipe may register or change a binding.
+
+On the WBP launcher pipe, `settings_export` emits WBP.settings version 2
+only for teams with named services. `settings_preview` requires each named
+service to exist locally with its matching name, provider, region and
+address digest, and shows its local destination. `settings_apply` requires
+the same connection selection as the preview, including for services
+outside the current team. Cancellation, changed bindings and missing
+access never create a service, reveal a credential or dispatch a prompt.
+
+An interactive `settings_preview` can offer `localChoices`, `importChoices`
+and an `unavailable` list when a team exceeds capacity, includes CLI
+participants or lacks a local service. A named destination with no binding
+is excluded from the selectable rows. This proposal cannot be applied.
+`settings_select` consumes its confirmation and accepts sorted, unique,
+zero-based `keep` and `take` lists for the respective visible rows. Select
+at least one incoming actor and at most three in total. Review the new
+summary and use its fresh confirmation for `settings_apply` or `settings_cancel`.
+
+`settings_backup` takes the same fields as `settings_export` and returns
+a preview. A matching `settings_apply` writes a private, versioned copy
+for this profile. `settings_backups` lists opaque identifiers and dates.
+`settings_restore` takes one identifier in `backup` and previews a complete
+roster replacement. It accepts no path. Recheck the local copy, account,
+roster, key revision and available roles before committing a restore.
+
+### Portable mode settings
+
+The private settings_export and settings_backup packets accept an optional
+directRoles dictionary keyed by exactly the external names. With that
+field, roles describes the joint choices and schema 3 records each API
+participant's directRole, thinking and automaticName too. Verify both
+sets before preview and apply. Show custom text from either mode before
+export or import. Preserve local connection options on a name match.
+The settings_apply result contains importedDirectRoles for schema 3.
+Older files remain valid and do not imply a second role choice. Only
+verified scope, preset IDs and chart bits can enter launcher preferences.
+
+### Manual comparison and selected quotes in the joint desktop window
+
+Only a verified chatgpt_plus_api session exposes preview and ask_step.
+preview accepts first, task and optional second, quote and rule. It resolves
+the whole ordered roster before any external call. The reply contains the
+canonical names, models, roles, exact shared text, one or two planned calls,
+an unknown price and a short-lived preview ID. A quote is pasted explicitly.
+Never read the thread or infer permission from a mention within a quote.
+
+The client shows the preview and asks for consent. Each ask_step repeats
+the canonical preview inputs with the preview ID and integer step (1 or 2).
+The desktop prompts separately for each paid tool call. Use the existing
+single-dispatch path. No automatic continuation, retry or forwarding of
+an earlier reply. One active preview per launch, at most ten minutes,
+invalidated by replacement, role change, failed verification, cancellation
+via discard_preview or a failed step. Store only transient fingerprints,
+order progress, time and the opaque ID. A rejected format preserves the
+real reply and receipt, stops the preview and adds no chat history.
+Supported checks are none, line, json, contains, carry and same. The last
+three use the supplied quote. Keep indentation and trailing line breaks
+from the submitted quote. The same check compares the untrimmed response
+to that quote. Do not silently strip or repair an answer.
+For unambiguous single tasks without a preview, ask remains supported.
+
+### Single recipient in the API-only desktop window
+
+The Responses picker selects a single participant. A leading address is
+a check against that selection. Never use it to switch model or provider.
+As of 0.9.30 the desktop editor accepts a leading @, a multiword public
+name and up to three explicit aliases per participant. Match by NFKC,
+collapsed spaces and Unicode case folding. Preserve accents and distinct
+letters. In direct mode match the longest complete configured name at the
+start or after a greeting. A comma or colon terminates an address. The
+model picker remains authoritative. Never normalize the task payload.
+
+Check the current roster before consuming the turn ID, recovering history
+or calling the external adapter. Unknown names introduced with @, a colon,
+a comma, a dash or a line break stop locally. Ordinary greetings, sentence
+openers, quoted text, numbers in expressions and times remain ordinary
+text. Check configured names before treating an opener as prose.
+
+A list of recipients at the start of a task returns WBP_DIRECT_AMBIGUOUS.
+A missing name returns WBP_DIRECT_UNKNOWN and a different participant
+returns WBP_DIRECT_DIFFERENT. The local HTTP response is 400 and the
+adapter receives no request. The user can correct the name or selection
+and send one task. Preserve the accepted message exactly in free mode.
+
+The direct bridge handles standalone `/team`, `/status`, `/model`, `/roles`
+and `/help` locally with an optional `$wbp` prefix. These replies have no
+provider receipt or billing event. For one step use a roster role command,
+`@name` and the task. For `/custom` place a JSON string or a single pair
+of «» or “” quotes around the instruction before the task. A missing task
+or an ambiguous recipient stops before dispatch. One-step turns never
+change the saved role or enter later provider context.
+
+In 0.9.28 a short standalone continuation without a matching recent
+exchange can return `WBP_DIRECT_CONTEXT`. The user must supply the quote
+or a self-contained question. One-step roles always start without history.
+For a paid direct call WBP rechecks the approved profile, then reserves a
+digest of the canonical thread and turn UUIDs under an exclusive lock.
+`WBP_DIRECT_REPLAY` blocks a repeated pair. `WBP_DIRECT_JOURNAL` blocks
+the send when the private record cannot be verified or updated, another
+writer holds the lock or the retention limit is reached. All three are
+local refusals. A timeout after reservation still consumes that attempt.
+Local information commands remain available without this record.
+In 0.9.29 both local information commands and sends verify the current
+profile and roster first. If verification fails, the direct bridge reports
+`WBP_DESKTOP_CHANGED` locally and sends a bounded instruction over HTTP.
+It consumes no turn ID and records no external attempt in that case.
+
+### Provider errors in the desktop chat
+
+The desktop `ask` tool and direct Responses bridge keep
+`WBP_DESKTOP_UNPROVEN` for failed deliveries. Only a single matching live
+dispatch with an observed error, no substitution, no fallback and no
+delivery can supply a provider-specific hint. Build the hint from local
+messages using the normalized error class. Ignore upstream bodies. A
+credential refusal suggests checking the key, permissions and region.
+Check the model ID and destination for a missing model, or billing and
+limits for HTTP 402/429. On timeout, transport failure, unrecognized
+output or insufficient evidence the outcome remains uncertain.
+
+Neither path resends the task, adds a successful delivery or asserts
+that a failed request was free. A model listing failure is a separate
+GET. It never tests generation or requests a key for a public catalogue.

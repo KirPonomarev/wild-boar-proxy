@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
 import shlex
+import stat
 import subprocess
 import tempfile
 import threading
@@ -18,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from wild_boar_proxy import state_store
 from wild_boar_proxy.operator_surface import redact_text
 
 from wild_boar_proxy.active_project_root import (
@@ -43,7 +46,7 @@ from wild_boar_proxy.codex_model_registry import (
     build_dual_lane_model_selection_ui_packet,
     model_lane_classification_from_registry,
 )
-from wild_boar_proxy.custom_agent_bindings import FORBIDDEN_STALE_ROUTE_IDS
+from wild_boar_proxy.custom_agent_bindings import FORBIDDEN_STALE_ROUTE_IDS, contains_private_identity
 
 PRIMARY_MODEL_SLOT = "primary_model_slot"
 CODING_AGENT_MODEL_SLOT = "coding_agent_model_slot"
@@ -474,6 +477,98 @@ def _actor_registry_reference_from_payload(payload: Any) -> tuple[dict[str, Any]
     if "binding_id" not in reference and "slot_id" not in reference:
         return None, "ACTOR_REGISTRY_REFERENCE_INVALID"
     return reference, None
+
+
+def _session_value(value):
+    # object_pairs_hook handles every dictionary. Arrays can themselves
+    # contain arrays or primitive values without another object hook.
+    if isinstance(value, list):
+        for item in value:
+            _session_value(item)
+    elif isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("Invalid session number")
+    elif isinstance(value, str) and contains_private_identity(value):
+        raise ValueError("Private session value")
+
+
+def _session_record(pairs):
+    """Reject ambiguous JSON and private carrier fields at every nesting level."""
+    doc = {}
+    for key, value in pairs:
+        if key in doc or re.sub("[^a-z0-9]", "", key.casefold()) in {
+            "token", "accesstoken", "refreshtoken", "idtoken", "apikey", "apikeys",
+            "authorization", "password", "privatekey", "auth", "cookie", "cookies",
+            "clientsecret", "secret", "secretref", "secretvalue", "credentials", "credentialvalue",
+        }:
+            raise ValueError("Invalid session field")
+        _session_value(key)
+        _session_value(value)
+        doc[key] = value
+    return doc
+
+
+def _persisted_reference(session):
+    raw = session.get("actor_registry_reference")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or raw.get("actor_registry_reference_present") is not True:
+        raise ValueError("Invalid actor reference")
+    reference, error = _actor_registry_reference_from_payload(
+        {"actor_registry_" + k: v for k, v in raw.items()}
+    )
+    if error or reference != raw:
+        raise ValueError("Invalid actor reference")
+    return reference
+
+
+def _session_format(payload, public, name):
+    if (public.get("session_id") != name or not SESSION_ID_RE.fullmatch(name)
+            or payload.keys() - {"session_schema_version", "session", "ledger"}):
+        raise ValueError("Invalid session identity")
+    model = public.get("model_id")
+    if not isinstance(model, str) or not model.strip() or model in FORBIDDEN_STALE_ROUTE_IDS:
+        raise ValueError("Invalid session model")
+    ledger = payload.get("ledger", [])
+    for field in ("prompt_admission_count", "ledger_entry_count"):
+        count = public.get(field, 0)
+        if type(count) is not int or count < 0:
+            raise ValueError("Invalid session counter")
+    if (not isinstance(public.get("status", ""), str)
+            or ("ledger_entry_count" in public and (not isinstance(ledger, list)
+                or public["ledger_entry_count"] != len(ledger)))):
+        raise ValueError("Invalid session metadata")
+    if "agent_alias_binding" in public:
+        binding = public["agent_alias_binding"]
+        labels = binding.get("labels") if isinstance(binding, dict) else None
+        if not isinstance(labels, dict) or not all(isinstance(v, str) for v in labels.values()):
+            raise ValueError("Invalid agent aliases")
+    if not isinstance(ledger, list) or not all(
+        isinstance(entry, dict) and isinstance(entry.get("event"), str)
+        and entry.get("session_id", name) == name for entry in ledger
+    ):
+        raise ValueError("Invalid session ledger")
+    if "session_schema_version" not in public and "session_schema_version" not in payload:
+        if ("role_slots" in public or "actor_registry_reference" in public
+                or public.get("model_server_issued") is not True):
+            raise ValueError("Unrecognized legacy session")
+        return None
+    for record in (payload, public):
+        version = record.get("session_schema_version")
+        if type(version) is not int or version != SESSION_SCHEMA_VERSION:
+            raise ValueError("Unsupported session schema")
+    roles = public.get("role_slots")
+    if not isinstance(roles, dict) or roles.keys() != set(ROLE_SLOT_IDS):
+        raise ValueError("Incomplete session roles")
+    for slot_id, slot in roles.items():
+        if not isinstance(slot, dict) or slot.get("slot_id") != slot_id:
+            raise ValueError("Invalid session role")
+        selected = slot.get("model_id")
+        if (not isinstance(selected, str) or (selected and not selected.strip())
+                or slot.get("binding_status") != ("bound" if selected else "unbound")
+                or slot.get("server_issued") is not bool(selected)
+                or (slot_id == PRIMARY_MODEL_SLOT and selected != model)):
+            raise ValueError("Invalid session binding")
+    return roles
 
 
 def _canonical_role_slots(
@@ -1224,6 +1319,8 @@ class CodexCustomSessionManager:
         selection: dict[str, Any] | None = None,
         api_snapshot: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if contains_private_identity(payload):
+            return self._rejected("PRIVATE_SESSION_VALUE_REJECTED", [])
         forbidden = forbidden_session_create_fields(payload)
         if forbidden:
             return self._rejected("FORBIDDEN_BROWSER_FIELD", forbidden)
@@ -1237,6 +1334,8 @@ class CodexCustomSessionManager:
                 "next_action": "repair_actor_registry_reference",
             }
         slot_model_ids = _slot_model_ids_from_payload(payload)
+        if FORBIDDEN_STALE_ROUTE_IDS.intersection(slot_model_ids.values()):
+            return {**self._base_packet("rejected", "STALE_ROUTE_REJECTED"), "session_created": False}
         primary_model_id = slot_model_ids.get(PRIMARY_MODEL_SLOT, "")
         if not primary_model_id:
             return {
@@ -1267,6 +1366,9 @@ class CodexCustomSessionManager:
             operator_status,
             api_snapshot=api_snapshot,
         )
+        # Provider labels and display names can also come from the catalogue.
+        if contains_private_identity(slot_bindings) or contains_private_identity(slot_error):
+            return self._rejected("PRIVATE_SESSION_VALUE_REJECTED", [])
         if slot_error is not None:
             return slot_error
         primary_slot = slot_bindings[PRIMARY_MODEL_SLOT]
@@ -1411,10 +1513,11 @@ class CodexCustomSessionManager:
         session = self._sessions.get(session_id)
         if not session:
             return self._unknown_session()
-        forbidden = forbidden_agent_alias_binding_fields(payload)
-        if forbidden:
+        private = contains_private_identity(payload)
+        forbidden = [] if private else forbidden_agent_alias_binding_fields(payload)
+        if private or forbidden:
             return {
-                **self._rejected("FORBIDDEN_BROWSER_FIELD", forbidden),
+                **self._rejected("PRIVATE_SESSION_VALUE_REJECTED" if private else "FORBIDDEN_BROWSER_FIELD", forbidden),
                 "session_id": session_id,
                 "packet_kind": "codex_custom_agent_alias_runtime_binding",
                 "alias_runtime_binding_present": False,
@@ -1789,7 +1892,9 @@ class CodexCustomSessionManager:
             if slot.get("binding_status") != "bound":
                 continue
             model_id = str(slot.get("model_id") or "")
-            entry = selector_index.get(model_id)
+            # Keep the display history of an old secondary model readable.
+            # A retired route cannot be reactivated even by a stale catalogue.
+            entry = None if model_id in FORBIDDEN_STALE_ROUTE_IDS else selector_index.get(model_id)
             if entry is None:
                 failures.append(
                     {
@@ -1927,6 +2032,9 @@ class CodexCustomSessionManager:
                 continue
 
         if failures:
+            # A previously admitted session loses authority immediately.
+            # Loading from disk already requires a fresh catalogue check.
+            session["slot_catalog_revalidated"] = False
             return {
                 **self._base_packet("blocked", str(failures[0]["machine_error_code"])),
                 "session_id": session_id,
@@ -4807,30 +4915,32 @@ class CodexCustomSessionManager:
 
     def _load_existing_sessions(self) -> None:
         for session_root in sorted(self.root.iterdir()):
-            if not session_root.is_dir():
+            if session_root.is_symlink() or not session_root.is_dir():
                 continue
             session_file = session_root / "session.json"
             if not session_file.exists():
                 continue
             try:
                 session = self._load_session_state(session_root)
-            except (OSError, ValueError, json.JSONDecodeError):
+            except (OSError, ValueError, TypeError, RecursionError, state_store.StateStoreError):
                 continue
             session_id = str(session.get("session_id") or "")
             if session_id:
                 self._sessions[session_id] = session
 
     def _load_session_state(self, session_root: Path) -> dict[str, Any]:
-        payload = json.loads((session_root / "session.json").read_text(encoding="utf-8"))
+        path = session_root / "session.json"
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+                or session_root.stat().st_uid != os.getuid()):
+            raise ValueError("Session file not owned")
+        original = path.read_bytes()
+        payload = json.loads(original.decode("utf-8"), object_pairs_hook=_session_record)
         public_session = payload.get("session") if isinstance(payload, dict) else None
         if not isinstance(public_session, dict):
             raise ValueError("session payload missing public session")
-        ledger = payload.get("ledger") if isinstance(payload.get("ledger"), list) else []
-        public_role_slots = (
-            public_session.get("role_slots")
-            if isinstance(public_session.get("role_slots"), dict)
-            else None
-        )
+        public_role_slots = _session_format(payload, public_session, session_root.name)
+        ledger = payload.get("ledger", [])
         migrated = public_role_slots is None
         bound_slots: dict[str, dict[str, Any]] = {}
         if isinstance(public_role_slots, dict):
@@ -4860,15 +4970,31 @@ class CodexCustomSessionManager:
                         ),
                     }
         else:
-            legacy_model_id = str(public_session.get("model_id") or "")
-            if legacy_model_id:
-                bound_slots[PRIMARY_MODEL_SLOT] = _bound_slot(
-                    slot_id=PRIMARY_MODEL_SLOT,
-                    model_id=legacy_model_id,
-                    lane_kind=str(public_session.get("selected_source_class") or "unknown"),
-                    binding_source="legacy_single_model_migration",
-                    selection=public_session,
-                )
+            # The single-model writer stored public digests, not slot refs.
+            # Keep the original selection until the current catalogue is checked.
+            source = public_session.get("selected_source_class")
+            backend = public_session.get("selected_backend_digest", "")
+            route = public_session.get("selected_route_digest", "")
+            if (
+                "selected_backend_ref" in public_session or "selected_route_ref" in public_session
+                or not isinstance(backend, str) or not isinstance(route, str)
+                or (backend and source != "gpt_account")
+                or (route and source != "route_backed")
+                or (source == "route_backed") != (public_session.get("route_provenance_required") is True)
+            ):
+                raise ValueError("Invalid legacy selection")
+            lane_kind = "unknown"
+            if source == "gpt_account" and backend:
+                lane_kind = "codex_native"
+            elif source == "route_backed" and route:
+                lane_kind = "wbp_api"
+            bound_slots[PRIMARY_MODEL_SLOT] = _bound_slot(
+                slot_id=PRIMARY_MODEL_SLOT,
+                model_id=public_session["model_id"],
+                lane_kind=lane_kind,
+                binding_source="legacy_single_model_migration",
+                selection={**public_session, "selected_backend_ref": backend, "selected_route_ref": route},
+            )
         role_slots = _canonical_role_slots(bound_slots)
         primary_model_id = _primary_model_id_from_role_slots(role_slots)
         session = {
@@ -4880,7 +5006,8 @@ class CodexCustomSessionManager:
             "migration_status": (
                 "legacy_single_model_migrated" if migrated else str(public_session.get("migration_status") or "native_multi_slot_schema")
             ),
-            "legacy_single_model_migrated": migrated,
+            "legacy_single_model_migrated": migrated or public_session.get("legacy_single_model_migrated") is True,
+            "actor_registry_reference": _persisted_reference(public_session),
             "role_slots": role_slots,
             "current_execution_slot_id": str(
                 public_session.get("current_execution_slot_id") or PRIMARY_MODEL_SLOT
@@ -4954,7 +5081,17 @@ class CodexCustomSessionManager:
             ),
         }
         if migrated:
-            self._write_session(session)
+            # Only the manifest changes format. Preserve both ledger views byte
+            # for byte. Commit after validating the complete new representation.
+            updated = {"session_schema_version": SESSION_SCHEMA_VERSION,
+                       "session": self._public_session(session), "ledger": ledger}
+            staged = (json.dumps(updated, sort_keys=True, indent=2, ensure_ascii=False,
+                                 allow_nan=False) + "\n").encode()
+            check = json.loads(staged, object_pairs_hook=_session_record)
+            _session_format(check, check["session"], session_root.name)
+            if not os.path.samestat(info, path.lstat()) or path.read_bytes() != original:
+                raise ValueError("Session changed during migration")
+            state_store.write_bytes(path, staged, mode=0o600)
         return session
 
     def _role_slot_binding_packet(self, session: dict[str, Any]) -> dict[str, Any]:
@@ -5389,7 +5526,11 @@ class CodexCustomSessionManager:
     def _rejected(self, machine_error_code: str, forbidden: list[str]) -> dict[str, Any]:
         return {
             **self._base_packet("rejected", machine_error_code),
-            "human_message": "Codex Custom session payload contains forbidden browser fields.",
+            "human_message": (
+                "Remove credentials from session names and identifiers."
+                if machine_error_code == "PRIVATE_SESSION_VALUE_REJECTED"
+                else "Codex Custom session payload contains forbidden browser fields."
+            ),
             "forbidden_fields": forbidden,
             "session_created": False,
             "model_auto_selected": False,

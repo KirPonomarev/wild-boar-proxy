@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import argparse
 import base64
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -45,6 +46,7 @@ from .router_hook_entry import (
     load_runtime_context_packet,
     runtime_context_path,
 )
+from .official_codex_app import BUNDLED_CODEX_CLI_PATHS
 from .runtime import RuntimePaths, write_executable_text_atomic, write_json_atomic, write_text_atomic
 from .wbp_dip_tool import _exact_plain_reply_requested
 
@@ -207,16 +209,15 @@ def _codex_app_server_candidate_strings() -> tuple[str, ...]:
     return (
         os.environ.get(CODEX_APP_SERVER_BIN_ENV, ""),
         os.environ.get(CODEX_BIN_ENV, ""),
-        str(
-            Path.home()
-            / "Applications"
-            / "Codex WBP Clean.app"
-            / "Contents"
-            / "Resources"
-            / "codex"
+        *(
+            str(app / path)
+            for app in (
+                Path.home() / "Applications/Codex WBP Clean.app",
+                Path("/Applications/ChatGPT.app"),
+                Path("/Applications/Codex.app"),
+            )
+            for path in BUNDLED_CODEX_CLI_PATHS
         ),
-        "/Applications/ChatGPT.app/Contents/Resources/codex",
-        "/Applications/Codex.app/Contents/Resources/codex",
     )
 
 
@@ -327,6 +328,29 @@ def _extract_hook_current_hash(
     return "", ""
 
 
+@contextmanager
+def _hook_connection(
+    process: subprocess.Popen[bytes], socket_path: Path, deadline: float,
+) -> Iterator[socket.socket | None]:
+    # bind() can publish the path before listen(). Retry only the initial
+    # connection to this child. Never replay a handshake or a command.
+    while (remaining := deadline - time.monotonic()) > 0 and process.poll() is None:
+        if socket_path.exists():
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(min(remaining, 2.0))
+                try:
+                    sock.connect(str(socket_path))
+                except (ConnectionRefusedError, FileNotFoundError):
+                    pass
+                else:
+                    yield sock
+                    return
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(0.05, remaining))
+    yield None
+
+
 def _probe_codex_hook_current_hash(
     *,
     paths: RuntimePaths,
@@ -369,18 +393,13 @@ def _probe_codex_hook_current_hash(
             stderr=subprocess.DEVNULL,
         )
         deadline = time.monotonic() + timeout_seconds
-        while time.monotonic() < deadline:
-            if socket_path.exists():
-                break
-            if process.poll() is not None:
-                metadata["codex_hook_current_hash_error_code"] = "codex_app_server_exited"
+        with _hook_connection(process, socket_path, deadline) as sock:
+            if sock is None:
+                metadata["codex_hook_current_hash_error_code"] = (
+                    "codex_app_server_exited" if process.poll() is not None
+                    else "codex_app_server_socket_timeout"
+                )
                 return metadata
-            time.sleep(0.05)
-        if not socket_path.exists():
-            metadata["codex_hook_current_hash_error_code"] = "codex_app_server_socket_timeout"
-            return metadata
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.connect(str(socket_path))
             if not _websocket_upgrade(sock, timeout_seconds=2.0):
                 metadata["codex_hook_current_hash_error_code"] = "websocket_upgrade_failed"
                 return metadata
@@ -1426,11 +1445,19 @@ def _command_uses_wbp_isolated_user_data(command: str) -> bool:
 
 
 def _command_class(executable_path: str, command: str = "") -> str:
-    if _path_has_suffix(
-        executable_path,
-        "Codex WBP Clean.app/Contents/Resources/codex",
-    ) and command.startswith(executable_path + " app-server"):
-        return "wbp_clean_app_server"
+    app_server_command = executable_path + " app-server"
+    if command == app_server_command or command.startswith(app_server_command + " "):
+        if any(
+            _path_has_suffix(executable_path, f"Codex WBP Clean.app/{path}")
+            for path in BUNDLED_CODEX_CLI_PATHS
+        ):
+            return "wbp_clean_app_server"
+        if any(
+            _path_has_suffix(executable_path, f"Applications/{app}/{path}")
+            for app in ("ChatGPT.app", "Codex.app")
+            for path in BUNDLED_CODEX_CLI_PATHS
+        ):
+            return "official_codex_app_server"
     if _path_has_suffix(
         executable_path,
         "Codex WBP Clean.app/Contents/MacOS/Codex",
@@ -1438,16 +1465,6 @@ def _command_class(executable_path: str, command: str = "") -> str:
         return "wbp_clean_app_root"
     if "/Codex WBP Clean.app/Contents/Frameworks/" in executable_path:
         return "wbp_clean_app_helper"
-    if _path_has_suffix(
-        executable_path,
-        "Applications/ChatGPT.app/Contents/Resources/codex",
-    ) and command.startswith(executable_path + " app-server"):
-        return "official_codex_app_server"
-    if _path_has_suffix(
-        executable_path,
-        "Applications/Codex.app/Contents/Resources/codex",
-    ) and command.startswith(executable_path + " app-server"):
-        return "official_codex_app_server"
     if _path_has_suffix(
         executable_path,
         "Applications/ChatGPT.app/Contents/MacOS/ChatGPT",

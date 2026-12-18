@@ -41,13 +41,13 @@
   snapshot surface and must mark live attestation as not run by status
 - the current stable-runtime activation implementation is limited to the
   `launch smoke` seam
-- `launch client --json` may exist as a separate bounded external host-client
+- `launch client --client-path <path> --json` may exist as a separate bounded external host-client
   dispatch owner surface
-- `launch client --json` must not become a new owner of runtime health,
+- `launch client --client-path <path> --json` must not become a new owner of runtime health,
   fallback, or recovery truth
-- `launch client --json` may verify runtime preconditions before dispatch and
+- `launch client --client-path <path> --json` may verify runtime preconditions before dispatch and
   may report that delegated runtime readout honestly
-- `launch client --json` success must remain bounded to explicit OS-level
+- `launch client --client-path <path> --json` success must remain bounded to explicit OS-level
   dispatch truth and must not imply internal host-client session success,
   profile-selection success, or runtime connectivity success by itself
 - generated stable runtime config materialization must not rewrite baseline
@@ -335,8 +335,9 @@ API adapter truth rules:
   `retry_permitted=false`
 - a returned non-2xx HTTP response is an observed typed error, never successful
   actor output; 401/403 map to `invalid_credential`, 404 to
-  `model_not_available`, 408 to `timeout`, 429 to `quota_exhausted`, and 5xx to
-  `network_failed`
+  `model_not_available`, 408 to `timeout`, 402/429 to `quota_exhausted`, and
+  5xx to `network_failed`. A billing or rate refusal cannot establish a
+  balance, a charge amount or when to retry.
 - result classification gives an error code precedence over
   `response_observed`; observation alone can never turn an error into `ok`
 - `LIVE_PROVEN` requires a 2xx response and a non-empty normalized provider

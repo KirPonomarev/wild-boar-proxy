@@ -16,6 +16,7 @@ from __future__ import annotations
 import http.server
 import inspect
 import json
+import socket
 import threading
 import unittest
 import urllib.request
@@ -38,6 +39,25 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
 
 class LoopbackThreadingHTTPServerTests(unittest.TestCase):
+    def test_cold_desktop_burst_is_queued_even_while_accept_is_pending(self) -> None:
+        # Queue a burst before letting the handler accept it. Checking a
+        # single localhost GET never reproduced the missing status request.
+        with LoopbackThreadingHTTPServer(("127.0.0.1", 0), _Handler) as server:
+            clients = []
+            try:
+                for _ in range(16):
+                    client = socket.create_connection(server.server_address, timeout=3)
+                    clients.append(client)
+                    client.sendall(b"GET / HTTP/1.0\r\n\r\n")
+                server.timeout = 2
+                for _ in clients:
+                    server.handle_request()
+                for client in clients:
+                    self.assertIn(b"200 OK", client.recv(256))
+            finally:
+                for client in clients:
+                    client.close()
+
     def test_stdlib_server_bind_still_calls_getfqdn(self) -> None:
         # Meta-guard: if stdlib ever drops getfqdn from server_bind, revisit
         # whether this class is still needed instead of silently drifting.
