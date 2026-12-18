@@ -942,6 +942,17 @@ struct StartChecks {
     static func main() throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let args = CommandLine.arguments
+        if args.count == 4 && args[1] == "--install-location" {
+            let mounted = URL(fileURLWithPath: args[2], isDirectory: true)
+            let installed = URL(fileURLWithPath: args[3], isDirectory: true)
+            guard let alert = installationAlert(for: mounted) else {
+                require(false, "a read-only image must show installation instructions")
+                return
+            }
+            require(alert.messageText.contains("«Программы»") && alert.buttons.count == 2)
+            require(installationAlert(for: installed) == nil, "a relocated copy must proceed to profile checks")
+            return
+        }
         if args.count == 3 && args[1] == "--personal" { checkSetup(args[2]); return }
         if args.count == 3 && args[1] == "--lifecycle" { checkSetup(args[2], lifecycle: true); return }
         if args.count == 2 && args[1] == "--exit-observer-target" { observedChild(); return }

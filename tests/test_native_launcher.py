@@ -707,6 +707,22 @@ class NativeMacTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             exe = Path(folder) / "start"
             compile_start(exe)
+            media, mount = Path(folder) / "image", Path(folder) / "mounted image"
+            app = "WildBoarProxy.app"
+            (media / app).mkdir(parents=True)
+            mount.mkdir()
+            image = Path(folder) / "fixture.dmg"
+            installed = Path(folder) / "Local copy" / app
+            hdi = "/usr/bin/hdiutil"
+            subprocess.run([hdi, "create", "-quiet", "-format", "UDZO", "-fs", "HFS+", "-srcfolder", media, image],
+                           check=True, timeout=30)
+            subprocess.run([hdi, "attach", "-quiet", "-readonly", "-nobrowse", "-mountpoint", mount, image],
+                           check=True, timeout=30)
+            try:
+                shutil.copytree(mount / app, installed)
+                subprocess.run([exe, "--install-location", mount / app, installed], cwd=folder, check=True, timeout=15)
+            finally:
+                subprocess.run([hdi, "detach", "-quiet", mount], check=True, timeout=30)
             script = Path(folder) / "setup simulator"
             imports = [str(Path(panel.__file__).resolve().parents[1]), str(Path(__file__).resolve().parents[1])]
             fixture = ("import sys; sys.path[:0]=" + repr(imports) + "; "

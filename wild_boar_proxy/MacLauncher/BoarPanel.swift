@@ -1056,6 +1056,8 @@ final class BoarPanel: Surface {
 
     func details() {
         let sheet = NSAlert()
+        let system = ProcessInfo.processInfo.operatingSystemVersionString
+        let release = "Wild Boar Proxy \(WBPUpdates.current) · macOS \(system)"
         if !setupCode.isEmpty {
             sheet.messageText = "Проверка установки WBP"
             let help: String
@@ -1073,7 +1075,7 @@ final class BoarPanel: Surface {
             default:
                 help = "Для этой сборки требуется предварительная настройка отдельного профиля. Основной вход ChatGPT не используется."
             }
-            sheet.informativeText = [ProcessInfo.processInfo.operatingSystemVersionString, note, help]
+            sheet.informativeText = [release, "Код проверки    " + setupCode, note, help]
                 .joined(separator: "\n\n")
             sheet.addButton(withTitle: "Готово")
             if clientMissing {
@@ -1090,6 +1092,7 @@ final class BoarPanel: Surface {
         let name = valid ? profile.stringValue : "Не подтверждён"
         let api = !valid ? "Не проверено" : snapshot.b("apiReady") ? "Настроено" : "Проверьте подключения"
         sheet.informativeText = [
+            release,
             "Профиль    " + name, "Подключение API    " + api,
             valid ? "Последняя проверка    " + checkedAt : "",
             info.toolTip ?? info.stringValue,

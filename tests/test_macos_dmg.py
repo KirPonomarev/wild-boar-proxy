@@ -40,6 +40,7 @@ class DiskImageTests(unittest.TestCase):
         native = plistlib.loads(render_launchable_package_info_plist(
             workflow_release=True, native_launcher=True).encode())
         self.assertIn("диктов", native.get("NSMicrophoneUsageDescription", ""))
+        self.assertEqual(native.get("LSMinimumSystemVersion"), packaging.MACOS_DEPLOYMENT_TARGET)
         for release in (False, True):
             other = plistlib.loads(render_launchable_package_info_plist(workflow_release=release).encode())
             self.assertNotIn("NSMicrophoneUsageDescription", other)
@@ -67,10 +68,12 @@ class DiskImageTests(unittest.TestCase):
 
     def make_image(self, app, change=None):
         def fake_hdi(cmd, cwd, env):
-            if cmd[1] == "attach":
+            if cmd[0] == "/usr/bin/ditto":
+                shutil.copytree(cmd[1], cmd[2])
+            elif cmd[1] == "attach":
                 self.assertIn("-readonly", cmd)
                 mount = self.root / "mounted"
-                shutil.copytree(self.root / "media", mount, dirs_exist_ok=True)
+                shutil.copytree(self.root / "media", mount, symlinks=True, dirs_exist_ok=True)
                 if change:
                     change(mount / dmg.APP)
 
@@ -83,13 +86,31 @@ class DiskImageTests(unittest.TestCase):
             self.make_image(self.private_app())
             verify.assert_called_once()
         mount = self.root / "mounted"
+        self.assertEqual((mount / "Applications").readlink(), Path("/Applications"))
+        installed = verify.call_args.args[0]
+        self.assertNotEqual(installed, mount / dmg.APP)
+        self.assertEqual(installed.parent.name, "Applications")
+        self.assertEqual((installed / dmg.LAUNCHER).read_bytes(),
+                         (mount / dmg.APP / dmg.LAUNCHER).read_bytes())
         self.assertEqual(stat.S_IMODE((mount / dmg.APP / "Contents/MacOS/WildBoarProxy").stat().st_mode), 0o755)
-        for item in mount.rglob("*"):
+        for item in (mount / dmg.APP).rglob("*"):
             executable = item.name in {"WildBoarProxy", "CodexCustom", "Workflow.sh", "python3.14",
                                        "wbp_codex_auth_command.py"}
             self.assertEqual(stat.S_IMODE(item.stat().st_mode), 0o755 if item.is_dir() or executable else 0o644,
                              str(item.relative_to(self.root)))
         self.assertEqual(stat.S_IMODE(self.root.stat().st_mode), 0o700)
+
+    def test_retargeted_applications_shortcut_blocks_the_image(self):
+        elsewhere = self.root / "other"
+        elsewhere.mkdir(mode=0o700)
+        def change(app):
+            shortcut = app.parent / "Applications"
+            shortcut.unlink(missing_ok=True)
+            shortcut.symlink_to(elsewhere)
+        with patch.object(dmg, "verify_app") as verify, self.assertRaisesRegex(ValueError, "Applications"):
+            self.make_image(self.private_app(), change)
+        verify.assert_not_called()
+        self.assertEqual(stat.S_IMODE(elsewhere.stat().st_mode), 0o700)
 
     def test_mode_drift_on_remount_stops_before_app_probe(self):
         with patch.object(dmg, "verify_app") as verify, self.assertRaisesRegex(ValueError, "mode"):

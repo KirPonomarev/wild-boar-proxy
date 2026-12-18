@@ -28,7 +28,7 @@ The project does not replace the proxy engine. It owns the control layer:
 ## Current status
 
 The Python package is version **0.2.1**. The separate local macOS workflow
-candidate is **0.9.43**. Its [desktop instructions](#local-desktop-build-and-rollback)
+candidate is **0.9.44**. Its [desktop instructions](#local-desktop-build-and-rollback)
 cover launching, choosing recipients, using roles and rolling back.
 
 This is an experimental project in active development. The codebase includes:
@@ -112,7 +112,7 @@ completed evidence.
 
 ### Local desktop build and rollback
 
-**0.9.43 · Graphite Compact for macOS.** The Apple Silicon DMG targets
+**0.9.44 · Graphite Compact for macOS.** The Apple Silicon DMG targets
 macOS 14.0 for both WBP interfaces. This is a compilation target.
 The separately installed official Codex client has its own requirements.
 Keep an existing approved
@@ -998,7 +998,9 @@ in the background. An empty release list means there is no public build there.
    come from the filename. WBP never mounts the download or installs it.
    Cancel at any point to keep the current installation unchanged.
 3. For an approved build, let requests finish, save drafts and close Custom
-   and WBP. Keep the previous compatible image. Drag the app to Applications.
+   and WBP. Keep the previous compatible image. Drag the app to the
+   Applications shortcut, eject the image and open the installed copy.
+   Check its version in **О программе** or **Диагностика**.
    The bundle has a local ad hoc signature and no Apple notarization. See
    [Apple’s guidance](https://support.apple.com/ru-ru/102445) for a trusted
    first launch. Stop on a damage or malware warning or a failed checksum.
@@ -1025,12 +1027,10 @@ It has read-only access to the code and no release step. The image includes
 the AGPL license, third-party notices and installation instructions.
 Keep technical manifests and local deployment files private.
 
-Starting with 0.9.23 the DMG builder sets predictable access modes on
-the staged application and notices, including both native launchers.
-It checks them again after mounting the image read-only. Private build
-directories and user profiles keep their original permissions. This
-fixes a packaging problem with restrictive build masks. Gatekeeper can
-still block the ad hoc build on a different Mac.
+The DMG builder checks access modes on the mounted image, copies the app,
+detaches the image and verifies the relocated copy. At startup from a
+read-only volume, WBP asks you to copy it before the profile check.
+Gatekeeper can still block the ad hoc build on a different Mac.
 
 ### Building and restoring a local version
 

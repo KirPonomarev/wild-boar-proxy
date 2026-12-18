@@ -76,7 +76,7 @@ enum WBPUpdates {
         }
     }
 
-    private static var current: String {
+    static var current: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
     }
 

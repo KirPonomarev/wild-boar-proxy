@@ -6678,9 +6678,9 @@ def probe_runtime_tk_support(runtime_executable: Path) -> dict[str, Any]:
 def render_launchable_package_info_plist(
     *, workflow_release: bool = False, release_version: str | None = None, native_launcher: bool = False,
 ) -> str:
-    if workflow_release:
-        from .packaging import WORKFLOW_DESKTOP_RELEASE_VERSION
+    from .packaging import MACOS_DEPLOYMENT_TARGET, WORKFLOW_DESKTOP_RELEASE_VERSION
 
+    if workflow_release:
         identifier_suffix = "workflow"
         version = release_version or WORKFLOW_DESKTOP_RELEASE_VERSION
     else:
@@ -6691,6 +6691,8 @@ def render_launchable_package_info_plist(
   <string>{version}</string>
   <key>CFBundleIconFile</key>
   <string>WildBoarProxy.icns</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>{MACOS_DEPLOYMENT_TARGET}</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSPrincipalClass</key>

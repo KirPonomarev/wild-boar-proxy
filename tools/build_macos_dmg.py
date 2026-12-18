@@ -21,6 +21,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = "WildBoarProxy.app"
+APPLICATIONS = Path("/Applications")
 SOURCE = "https://github.com/KirPonomarev/wild-boar-proxy"
 INPUTS = ("wild_boar_proxy", "wbp_codex_auth_command.py", "CANON.md", "README.md",
           "LICENSE", "NETWORK_SOURCE_OFFER.md", "THIRD_PARTY_NOTICES.md", "EXPERIMENT_NOTICE.md")
@@ -135,6 +136,7 @@ def verify_app(app, src, status, env):
     require(info["CFBundleShortVersionString"] == info["CFBundleVersion"] == status["version"]
             and info["CFBundleIdentifier"] == "com.kirponomarev.wildboarproxy.workflow",
             "Wrong app or version")
+    require(info.get("LSMinimumSystemVersion") == MIN_MACOS, "Wrong macOS minimum in Info.plist")
     # macOS can attribute dictation in the child to its originating launcher.
     # Check the actual outer bundle as mounted, before accepting the image.
     usage = info.get("NSMicrophoneUsageDescription")
@@ -169,7 +171,12 @@ def guide(version, channel, sha):
    закройте отдельное окно Custom. Если в меню «Файл» есть пункт
    «Сохранить настройки команды…», проверьте содержимое копии перед записью.
    Закройте WBP. Оставьте прежний образ для возврата.
-3. Перетащите WildBoarProxy.app в «Приложения». Откройте его оттуда.
+3. Перетащите WildBoarProxy.app на ярлык Applications в образе
+   или в папку «Программы» в Finder. При обновлении замените прежнюю
+   копию. Если названия файлов различаются, проверьте версии через ⌘I
+   и оставьте в «Программах» одну актуальную копию. Извлеките образ.
+   Запустите Кабана из «Программ» и проверьте версию в меню
+   «Wild Boar Proxy → О программе» или в «Диагностике».
    Подпись локальная (ad hoc), без проверки издателя Apple. Если macOS
    не может проверить разработчика, прочтите инструкцию Apple для
    доверенных загрузок. https://support.apple.com/ru-ru/102445
@@ -215,6 +222,7 @@ def media_permissions(media, *, prepare=False):
 
 def disk_image(src, temp, env, app, status, target, instructions):
     media, mount = temp / "media", temp / "mounted"
+    installed = temp / "Install Check/Applications"
     media.mkdir()
     media.chmod(0o755)
     mount.mkdir()
@@ -222,6 +230,7 @@ def disk_image(src, temp, env, app, status, target, instructions):
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         shutil.copyfile(src / name, media / name)
     (media / GUIDE).write_text(instructions, encoding="utf-8")
+    (media / APPLICATIONS.name).symlink_to(APPLICATIONS, target_is_directory=True)
     media_permissions(media, prepare=True)
     hdi = "/usr/bin/hdiutil"
     run([hdi, "create", "-quiet", "-volname", "WBP " + status["version"], "-srcfolder", str(media),
@@ -229,12 +238,19 @@ def disk_image(src, temp, env, app, status, target, instructions):
     run([hdi, "verify", "-quiet", str(target)], temp, env)
     run([hdi, "attach", "-quiet", "-readonly", "-nobrowse", "-mountpoint", str(mount), str(target)], temp, env)
     try:
+        shortcut = mount / APPLICATIONS.name
+        require(shortcut.is_symlink() and os.readlink(shortcut) == str(APPLICATIONS),
+                "Unexpected Applications shortcut")
         media_permissions(mount)
+        installed.mkdir(parents=True)
         for name in NOTICES:
             require(digest(mount / name) == digest(media / name), "Missing or changed notice")
-        verify_app(mount / APP, src, status, env)
+            shutil.copy2(mount / name, installed / name)
+        run(["/usr/bin/ditto", str(mount / APP), str(installed / APP)], temp, env)
     finally:
         run([hdi, "detach", "-quiet", str(mount)], temp, env)
+    media_permissions(installed)
+    verify_app(installed / APP, src, status, env)
 
 
 def index(image, status, channel, sha):

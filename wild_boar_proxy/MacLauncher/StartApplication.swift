@@ -324,6 +324,17 @@ final class ExitReview {
     }
 }
 
+func installationAlert(for bundle: URL) -> NSAlert? {
+    let values = try? bundle.resourceValues(forKeys: [.volumeIsReadOnlyKey])
+    guard values?.volumeIsReadOnly == true else { return nil }
+    let alert = NSAlert()
+    alert.messageText = "Перенесите Кабана в «Программы»"
+    alert.informativeText = "Перетащите WildBoarProxy из окна образа или распакованной папки в «Программы». Если открыли DMG, извлеките его после копирования. Затем запустите Кабана из «Программ»."
+    alert.addButton(withTitle: "Открыть «Программы»")
+    alert.addButton(withTitle: "Готово")
+    return alert
+}
+
 final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let area = BoarPanel(frame: NSRect(origin:.zero, size:Graphite.windowSize()))
     private var expandedFrame: NSRect?
@@ -380,6 +391,10 @@ final class StartApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         area.presetDefaults = .standard
         let bar = NSMenu(), app = NSMenu(), actions = NSMenu(title: "Файл"), edit = NSMenu(title: "Правка")
         bar.addItem(withTitle: "Wild Boar Proxy", action: nil, keyEquivalent: "").submenu = app
+        let about = app.addItem(withTitle: "О программе", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+                                keyEquivalent: "")
+        about.target = NSApp
+        app.addItem(.separator())
         app.addItem(withTitle: "Настройки…", action: #selector(settings), keyEquivalent: ",").target = self
         app.addItem(withTitle: "Обновления WBP…", action: #selector(updates), keyEquivalent: "").target = self
         app.addItem(.separator())
@@ -652,6 +667,13 @@ struct WildBoarProxy {
         signal(SIGPIPE, SIG_IGN)
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
+        if let alert = installationAlert(for: Bundle.main.bundleURL) {
+            app.activate(ignoringOtherApps: true)
+            if alert.runModal() == .alertFirstButtonReturn {
+                NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications", isDirectory: true))
+            }
+            return
+        }
         let delegate = StartApplication(executable)
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
